@@ -3,6 +3,7 @@ import {
   Award,
   BarChart3,
   Bell,
+  BookOpen,
   Bot,
   Box,
   Building2,
@@ -69,6 +70,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'inbox', label: 'Chat Pembeli & Supplier', icon: MessageSquare },
       { id: 'customers', label: 'Data Pelanggan', icon: Users },
+      { id: 'marketing-guide', label: 'Panduan Pemasaran', icon: BookOpen },
       { id: 'marketing', label: 'Promosi & Konten', icon: Megaphone },
     ],
   },
@@ -102,6 +104,7 @@ const PAGE_TITLES: Record<NavPage, { group: string; title: string }> = {
   channels: { group: 'Persiapan Toko & Mitra', title: 'Kanal Penjualan' },
   inbox: { group: 'Pelanggan & Promosi', title: 'Chat Pembeli & Supplier' },
   customers: { group: 'Pelanggan & Promosi', title: 'Data Pelanggan' },
+  'marketing-guide': { group: 'Pelanggan & Promosi', title: 'Panduan Pemasaran Dropship' },
   marketing: { group: 'Pelanggan & Promosi', title: 'Promosi & Konten' },
   finance: { group: 'Keuangan & Laporan', title: 'Keuangan & Laba Rugi' },
   analytics: { group: 'Keuangan & Laporan', title: 'Laporan Analitik' },

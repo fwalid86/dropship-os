@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Calendar, Megaphone, Plus, Sparkles } from 'lucide-react';
+import { BookOpen, Calendar, Megaphone, Plus, Sparkles } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { formatIDR, formatPercent } from '../utils/formatters';
 import {
@@ -17,6 +17,7 @@ export function MarketingPage() {
   const addCampaign = useAppStore((s) => s.addCampaign);
   const toggleCampaignStatus = useAppStore((s) => s.toggleCampaignStatus);
   const addContentItem = useAppStore((s) => s.addContentItem);
+  const setActivePage = useAppStore((s) => s.setActivePage);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [cmpModalOpen, setCmpModalOpen] = useState(false);
@@ -134,10 +135,16 @@ export function MarketingPage() {
             Pantau anggaran iklan, ROAS, kalender konten, serta generator materi promosi berbasis AI.
           </p>
         </div>
-        <Button size="sm" onClick={() => setCmpModalOpen(true)}>
-          <Plus className="w-3.5 h-3.5" />
-          <span>Buat Kampanye</span>
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={() => setActivePage('marketing-guide')}>
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>Buka Panduan Pemasaran</span>
+          </Button>
+          <Button size="sm" onClick={() => setCmpModalOpen(true)}>
+            <Plus className="w-3.5 h-3.5" />
+            <span>Buat Kampanye</span>
+          </Button>
+        </div>
       </div>
 
       {/* Marketing KPI Strip */}

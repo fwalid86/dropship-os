@@ -627,7 +627,7 @@ const initialData = getInitialData();
 
 export const useAppStore = create<AppStore>((set, get) => ({
   ...initialData,
-  activePage: 'overview',
+  activePage: 'marketing-guide',
   selectedSupplierId: null,
   selectedOrderId: null,
   selectedProgressOrderId: null,

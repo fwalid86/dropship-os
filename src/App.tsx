@@ -15,6 +15,7 @@ import { FinancePage } from './pages/FinancePage';
 import { FulfillmentPage } from './pages/FulfillmentPage';
 import { InboxPage } from './pages/InboxPage';
 import { IntegrationsPage } from './pages/IntegrationsPage';
+import { MarketingGuidePage } from './pages/MarketingGuidePage';
 import { MarketingPage } from './pages/MarketingPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { OverviewPage } from './pages/OverviewPage';
@@ -74,6 +75,8 @@ export default function App() {
         return <ChannelsPage />;
       case 'marketing':
         return <MarketingPage />;
+      case 'marketing-guide':
+        return <MarketingGuidePage />;
       case 'inbox':
         return <InboxPage />;
       case 'analytics':

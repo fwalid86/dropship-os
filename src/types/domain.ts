@@ -9,6 +9,7 @@ export type NavPage =
   | 'customers'
   | 'channels'
   | 'marketing'
+  | 'marketing-guide'
   | 'inbox'
   | 'integrations'
   | 'analytics'
