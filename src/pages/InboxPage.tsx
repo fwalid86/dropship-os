@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
+  Bot,
   CheckCircle2,
+  GitBranch,
   MessageSquare,
   Plus,
   RefreshCw,
@@ -12,11 +15,16 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import {
+  AiAgentDetectedIntent,
   CommunicationChannelId,
   CommunicationPartyType,
   WaIntentCategory,
   WhatsAppProviderId,
 } from '../types/domain';
+import {
+  DEFAULT_AI_CHAT_AGENT_CONFIG,
+  isConversationAiActive,
+} from '../utils/aiChatAgent';
 import {
   buildBuyerInvoiceMessage,
   buildBuyerOrderStatusMessage,
@@ -88,7 +96,15 @@ export function InboxPage() {
   const startOrOpenPartyConversation = useAppStore((s) => s.startOrOpenPartyConversation);
   const updateCommunicationConfig = useAppStore((s) => s.updateCommunicationConfig);
   const updateConversationMeta = useAppStore((s) => s.updateConversationMeta);
+  const aiAgentConfig = useAppStore((s) => s.aiAgentConfig) || DEFAULT_AI_CHAT_AGENT_CONFIG;
+  const aiAgentLogs = useAppStore((s) => s.aiAgentLogs) || [];
+  const serverAiAvailable = useAppStore((s) => s.serverAiAvailable);
+  const toggleAiAgentGlobal = useAppStore((s) => s.toggleAiAgentGlobal);
+  const toggleConversationAi = useAppStore((s) => s.toggleConversationAi);
+  const updateAiAgentConfig = useAppStore((s) => s.updateAiAgentConfig);
+  const confirmCustomerPaymentClaim = useAppStore((s) => s.confirmCustomerPaymentClaim);
   const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
+  const setSelectedProgressOrderId = useAppStore((s) => s.setSelectedProgressOrderId);
   const setActivePage = useAppStore((s) => s.setActivePage);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -126,14 +142,20 @@ export function InboxPage() {
     () => communicationLogs.filter((l) => l.businessId === activeBusinessId),
     [communicationLogs, activeBusinessId]
   );
+  const bizAiLogs = useMemo(
+    () => aiAgentLogs.filter((l) => l.businessId === activeBusinessId),
+    [aiAgentLogs, activeBusinessId]
+  );
 
-  const [tab, setTab] = useState<'inbox' | 'logs' | 'gateway'>('inbox');
+  const [tab, setTab] = useState<'inbox' | 'ai-logs' | 'logs' | 'gateway'>('inbox');
   const [partyFilter, setPartyFilter] = useState<'ALL' | CommunicationPartyType>('ALL');
   const [channelFilter, setChannelFilter] = useState('ALL');
   const [replyText, setReplyText] = useState('');
   const [selectedIntent, setSelectedIntent] = useState<WaIntentCategory>('KIRIM_STATUS_PESANAN');
   const [contextOrderId, setContextOrderId] = useState<string>('');
   const [sending, setSending] = useState(false);
+  const [simScenario, setSimScenario] = useState<string>('AUTO');
+  const [simulating, setSimulating] = useState(false);
 
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [newChatPartyType, setNewChatPartyType] = useState<CommunicationPartyType>('SUPPLIER');
@@ -368,29 +390,51 @@ export function InboxPage() {
     }
   };
 
-  const handleSimulateInboundReply = () => {
+  const handleSimulateInboundReply = async () => {
     if (!activeConv) return;
     const isSup = activePartyType === 'SUPPLIER';
-    const sampleReply = isSup
-      ? `READY STOK AMAN untuk ${activeOrder?.orderNumber || 'pesanan ini'}, siap packing hari ini sebelum jam 15.00 WIB.`
-      : `SIAP TERIMA kak, uang tunai sudah disiapkan di rumah (${activeOrder?.orderNumber || 'order aktif'}).`;
+    const orderCode = activeOrder?.orderNumber || 'pesanan ini';
+    let sampleReply = isSup
+      ? `READY STOK AMAN 20 unit untuk ${orderCode}, siap packing hari ini sebelum jam 15.00 WIB.`
+      : `SIAP TERIMA kak, uang tunai sudah disiapkan di rumah (${orderCode}).`;
 
-    simulateOrIngestInboundMessage({
-      partyType: activePartyType,
-      partyId: isSup ? activeConv.supplierId : activeConv.customerId,
-      conversationId: activeConv.id,
-      senderName: activeConv.customerName,
-      phone:
-        activeConv.phone ||
-        activeSupplier?.whatsapp ||
-        activeCustomer?.whatsapp ||
-        activeCustomer?.phone ||
-        '628120000000',
-      text: sampleReply,
-      orderId: activeOrder?.id,
-      intent: selectedIntent,
-      provider: communicationConfig.activeWhatsappProvider,
-    });
+    if (simScenario === 'CUST_PAYMENT_CLAIM') {
+      sampleReply = `Kak saya sudah transfer pembayaran untuk ${orderCode} ke rekening BCA barusan, mohon dicek & diproses ya.`;
+    } else if (simScenario === 'CUST_COD_READY') {
+      sampleReply = `SIAP TERIMA kak, nanti kurir kabari saja kalau sudah dekat (${orderCode}).`;
+    } else if (simScenario === 'CUST_STATUS_INQUIRY') {
+      sampleReply = `Halo kak, pesanan ${orderCode} saya sudah dikirim belum ya? Boleh minta nomor resinya?`;
+    } else if (simScenario === 'SUP_STOCK_READY') {
+      sampleReply = `Stok READY aman 25 unit untuk ${orderCode}, siap diproses dan dikirim hari ini.`;
+    } else if (simScenario === 'SUP_STOCK_EMPTY') {
+      sampleReply = `Maaf kak, untuk ${orderCode} stok sedang KOSONG / habis semua di gudang hari ini.`;
+    } else if (simScenario === 'SUP_STOCK_PARTIAL') {
+      sampleReply = `Stok kurang kak, untuk ${orderCode} saat ini cuma sisa 1 unit saja.`;
+    } else if (simScenario === 'SUP_TRACKING') {
+      sampleReply = `Sudah di-pickup kurir JNE untuk ${orderCode}, nomor resi JNE8829100234 ya kak.`;
+    }
+
+    setSimulating(true);
+    try {
+      await simulateOrIngestInboundMessage({
+        partyType: activePartyType,
+        partyId: isSup ? activeConv.supplierId : activeConv.customerId,
+        conversationId: activeConv.id,
+        senderName: activeConv.customerName,
+        phone:
+          activeConv.phone ||
+          activeSupplier?.whatsapp ||
+          activeCustomer?.whatsapp ||
+          activeCustomer?.phone ||
+          '628120000000',
+        text: sampleReply,
+        orderId: activeOrder?.id,
+        intent: selectedIntent,
+        provider: communicationConfig.activeWhatsappProvider,
+      });
+    } finally {
+      setSimulating(false);
+    }
   };
 
   const handleStartNewChat = (e: React.FormEvent) => {
@@ -435,6 +479,7 @@ export function InboxPage() {
             {(
               [
                 ['inbox', `Kotak Masuk (${bizConvs.length})`, MessageSquare],
+                ['ai-logs', `Log Agen AI (${bizAiLogs.length})`, Bot],
                 ['logs', `Log Kirim (${bizLogs.length})`, Activity],
                 ['gateway', 'Gateway & Channel', Settings2],
               ] as const
@@ -444,6 +489,7 @@ export function InboxPage() {
                 type="button"
                 role="tab"
                 aria-selected={tab === k}
+                data-testid={`inbox-tab-${k}`}
                 onClick={() => setTab(k)}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer transition-colors ${
                   tab === k
@@ -475,6 +521,101 @@ export function InboxPage() {
       {/* TAB 1: CENTRALIZED CONVERSATIONS */}
       {tab === 'inbox' && (
         <div className="space-y-3">
+          {/* AI Chat Agent Infrastructure Control Bar */}
+          <Surface className="p-3.5 space-y-2.5" data-testid="ai-agent-control-bar">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Bot className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 flex flex-wrap items-center gap-2">
+                    <span>Agen AI Chat Pembeli &amp; Supplier</span>
+                    <span
+                      className={`font-mono text-[11px] ${
+                        aiAgentConfig.enabled
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-400'
+                      }`}
+                    >
+                      · {aiAgentConfig.enabled ? 'AKTIF' : 'NONAKTIF'} (
+                      {serverAiAvailable ? 'Gemini + Rule' : 'Rule Engine'})
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Klaim bayar pembeli ditandai Menunggu Konfirmasi Admin; balasan stok supplier otomatis memperbarui alur PO.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Button
+                  size="sm"
+                  variant={aiAgentConfig.enabled ? 'primary' : 'secondary'}
+                  data-testid="toggle-ai-global-inbox"
+                  onClick={() => toggleAiAgentGlobal(!aiAgentConfig.enabled)}
+                >
+                  <Bot className="w-3.5 h-3.5" />
+                  <span>{aiAgentConfig.enabled ? 'Agen AI: ON' : 'Agen AI: OFF'}</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => setActivePage('integrations')}
+                >
+                  <span>Panduan Integrasi</span>
+                </Button>
+              </div>
+            </div>
+
+            {aiAgentConfig.enabled && (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-300">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={aiAgentConfig.autoReplyCustomer}
+                    onChange={(e) =>
+                      updateAiAgentConfig({ autoReplyCustomer: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Balas otomatis pembeli</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={aiAgentConfig.autoProcessPaymentClaim}
+                    onChange={(e) =>
+                      updateAiAgentConfig({ autoProcessPaymentClaim: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Deteksi klaim bayar (Cek Admin)</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={aiAgentConfig.autoParseSupplierStock}
+                    onChange={(e) =>
+                      updateAiAgentConfig({ autoParseSupplierStock: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Deteksi stok supplier</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={aiAgentConfig.autoExtractTrackingNumber}
+                    onChange={(e) =>
+                      updateAiAgentConfig({ autoExtractTrackingNumber: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Ekstrak resi supplier</span>
+                </label>
+              </div>
+            )}
+          </Surface>
+
           {/* Filter Bar */}
           <Surface className="p-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -586,39 +727,92 @@ export function InboxPage() {
             <Surface className="lg:col-span-6 flex flex-col overflow-hidden">
               {activeConv ? (
                 <>
-                  <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div>
-                      <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
-                        <span>{activeConv.customerName}</span>
-                        <span className="text-[11px] font-mono font-normal text-slate-500">
-                          ({activePartyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'})
+                  <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+                          <span>{activeConv.customerName}</span>
+                          <span className="text-[11px] font-mono font-normal text-slate-500">
+                            ({activePartyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'})
+                          </span>
+                        </div>
+                        <div className="text-slate-500 dark:text-slate-400">
+                          {activeConv.channel} ({activeProviderLabel}) ·{' '}
+                          <span className="font-mono">
+                            {normalizeIndonesianPhone(
+                              activeConv.phone ||
+                                activeSupplier?.whatsapp ||
+                                activeCustomer?.whatsapp ||
+                                activeCustomer?.phone ||
+                                ''
+                            ) || '-'}
+                          </span>{' '}
+                          · {activeConv.label}
+                        </div>
+                      </div>
+
+                      <Button
+                        size="sm"
+                        variant={isConversationAiActive(aiAgentConfig, activeConv.id) ? 'secondary' : 'ghost'}
+                        data-testid="toggle-ai-conv"
+                        disabled={!aiAgentConfig.enabled}
+                        onClick={() => toggleConversationAi(activeConv.id)}
+                      >
+                        <Bot className="w-3.5 h-3.5 text-blue-500" />
+                        <span>
+                          {!aiAgentConfig.enabled
+                            ? 'AI Global Mati'
+                            : isConversationAiActive(aiAgentConfig, activeConv.id)
+                              ? 'AI Chat Ini: Aktif'
+                              : 'AI Chat Ini: Mati'}
                         </span>
-                      </div>
-                      <div className="text-slate-500 dark:text-slate-400">
-                        {activeConv.channel} ({activeProviderLabel}) ·{' '}
-                        <span className="font-mono">
-                          {normalizeIndonesianPhone(
-                            activeConv.phone ||
-                              activeSupplier?.whatsapp ||
-                              activeCustomer?.whatsapp ||
-                              activeCustomer?.phone ||
-                              ''
-                          ) || '-'}
-                        </span>{' '}
-                        · {activeConv.label}
-                      </div>
+                      </Button>
                     </div>
 
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      onClick={handleSimulateInboundReply}
-                    >
-                      <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
-                      <span>
-                        Simulasikan Balasan {activePartyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'}
-                      </span>
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                      <select
+                        value={simScenario}
+                        onChange={(e) => setSimScenario(e.target.value)}
+                        aria-label="Pilih skenario simulasi chat masuk"
+                        data-testid="sim-inbound-scenario"
+                        className="flex-1 min-w-[200px] px-2.5 py-1.5 text-[11px] rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                      >
+                        <option value="AUTO">
+                          Skenario Otomatis ({activePartyType === 'SUPPLIER' ? 'Supplier Stok Ready' : 'Pembeli SIAP TERIMA COD'})
+                        </option>
+                        {activePartyType === 'CUSTOMER' ? (
+                          <>
+                            <option value="CUST_PAYMENT_CLAIM">
+                              Pembeli: Klaim Sudah Transfer (Butuh Konfirmasi Admin)
+                            </option>
+                            <option value="CUST_COD_READY">Pembeli: Balas SIAP TERIMA COD</option>
+                            <option value="CUST_STATUS_INQUIRY">Pembeli: Tanya Status / Resi</option>
+                          </>
+                        ) : (
+                          <>
+                            <option value="SUP_STOCK_READY">Supplier: Balas Stok READY Aman</option>
+                            <option value="SUP_STOCK_EMPTY">Supplier: Balas Stok KOSONG / Habis</option>
+                            <option value="SUP_STOCK_PARTIAL">Supplier: Balas Stok Kurang / Parsial</option>
+                            <option value="SUP_TRACKING">Supplier: Kirim Nomor Resi JNE</option>
+                          </>
+                        )}
+                      </select>
+
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        data-testid="btn-simulate-inbound"
+                        disabled={simulating}
+                        onClick={() => void handleSimulateInboundReply()}
+                      >
+                        <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
+                        <span>
+                          {simulating
+                            ? 'Memproses...'
+                            : `Simulasikan Balasan ${activePartyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'}`}
+                        </span>
+                      </Button>
+                    </div>
                   </div>
 
                   {/* Messages Thread */}
@@ -646,6 +840,7 @@ export function InboxPage() {
                           </div>
                           <span className="text-[10px] text-slate-400 font-mono mt-1">
                             {m.senderName}
+                            {m.handledByAi ? ` · Agen AI (${m.aiIntent || 'AUTO'})` : ''}
                             {m.intent ? ` · ${formatWaIntentLabel(m.intent)}` : ''}
                             {m.gatewayMessageId ? ` · ${m.gatewayMessageId}` : ''} ·{' '}
                             {formatDateID(m.timestamp, true)}
@@ -813,16 +1008,23 @@ export function InboxPage() {
                       <div className="font-mono text-slate-500">
                         {formatIDR(activeOrder.totalOrderValue)}
                       </div>
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          setSelectedOrderId(activeOrder.id);
-                          setActivePage('orders');
-                        }}
-                      >
-                        Buka Detail Pesanan
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => setSelectedOrderId(activeOrder.id)}
+                        >
+                          Detail Pesanan
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setSelectedProgressOrderId(activeOrder.id)}
+                        >
+                          <GitBranch className="w-3 h-3" />
+                          <span>Wizard</span>
+                        </Button>
+                      </div>
                     </div>
                   )}
                 </div>
@@ -830,6 +1032,154 @@ export function InboxPage() {
             </Surface>
           </div>
         </div>
+      )}
+
+      {/* TAB: AI AGENT EXECUTION LOGS & ADMIN CONFIRMATIONS */}
+      {tab === 'ai-logs' && (
+        <Surface className="overflow-hidden" data-testid="ai-logs-panel">
+          <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Log Eksekusi Agen AI Chat &amp; Antrean Konfirmasi Admin
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Riwayat deteksi intent otomatis dari pesan masuk pembeli &amp; supplier beserta aksi yang membutuhkan pengesahan Admin.
+              </p>
+            </div>
+            <Button
+              size="sm"
+              variant={aiAgentConfig.enabled ? 'primary' : 'secondary'}
+              onClick={() => toggleAiAgentGlobal(!aiAgentConfig.enabled)}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span>{aiAgentConfig.enabled ? 'Agen AI Aktif' : 'Agen AI Nonaktif'}</span>
+            </Button>
+          </div>
+
+          {bizAiLogs.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-400">
+              Belum ada aktivitas Agen AI Chat. Simulasikan balasan pembeli/supplier di Kotak Masuk saat Agen AI aktif.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+              {bizAiLogs.map((log) => {
+                const linkedOrder = log.relatedOrderId
+                  ? bizOrders.find((o) => o.id === log.relatedOrderId)
+                  : undefined;
+                const needsAdminConfirm =
+                  Boolean(log.requiresAdminConfirm) &&
+                  linkedOrder?.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' &&
+                  linkedOrder.paymentStatus !== 'PAID';
+
+                const intentLabels: Record<AiAgentDetectedIntent, string> = {
+                  CUSTOMER_PAYMENT_CONFIRMATION: 'Klaim Pembayaran Pembeli',
+                  CUSTOMER_COD_READY: 'Konfirmasi Siap Terima COD',
+                  CUSTOMER_ORDER_STATUS: 'Pertanyaan Status / Resi',
+                  CUSTOMER_STOCK_INQUIRY: 'Pertanyaan Stok Pembeli',
+                  CUSTOMER_CANCEL_OR_COMPLAINT: 'Komplain / Batal Pembeli',
+                  SUPPLIER_STOCK_READY: 'Supplier: Stok Ready',
+                  SUPPLIER_STOCK_EMPTY: 'Supplier: Stok Kosong',
+                  SUPPLIER_STOCK_PARTIAL: 'Supplier: Stok Kurang',
+                  SUPPLIER_TRACKING_NUMBER: 'Supplier: Kirim Nomor Resi',
+                  SUPPLIER_PO_CONFIRMED: 'Supplier: Konfirmasi PO',
+                  GENERAL: 'Pesan Umum',
+                };
+
+                return (
+                  <div key={log.id} className="p-4 space-y-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
+                          <span>{log.partyName}</span>
+                          <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
+                            {intentLabels[log.detectedIntent] || log.detectedIntent}
+                          </span>
+                          {log.relatedOrderNumber && (
+                            <span className="font-mono text-[11px] text-slate-500">
+                              · {log.relatedOrderNumber}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          {formatDateID(log.timestamp, true)} · {log.engine} · Akurasi{' '}
+                          {Math.round(log.confidence * 100)}%
+                        </div>
+                      </div>
+
+                      {linkedOrder && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {needsAdminConfirm && (
+                            <>
+                              <Button
+                                size="sm"
+                                data-testid={`ai-log-confirm-${linkedOrder.orderNumber}`}
+                                onClick={() =>
+                                  confirmCustomerPaymentClaim(
+                                    linkedOrder.id,
+                                    true,
+                                    'Mutasi pembayaran disahkan Admin melalui Log Agen AI.'
+                                  )
+                                }
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Sahkan Lunas (Admin)</span>
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="danger"
+                                onClick={() =>
+                                  confirmCustomerPaymentClaim(
+                                    linkedOrder.id,
+                                    false,
+                                    'Klaim pembayaran ditolak Admin.'
+                                  )
+                                }
+                              >
+                                <span>Tolak Klaim</span>
+                              </Button>
+                            </>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setSelectedProgressOrderId(linkedOrder.id)}
+                          >
+                            <GitBranch className="w-3 h-3" />
+                            <span>Buka Wizard</span>
+                          </Button>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1">
+                      <div className="text-slate-700 dark:text-slate-200">
+                        <span className="font-semibold">Pesan Masuk:</span> &ldquo;{log.inboundText}&rdquo;
+                      </div>
+                      {log.autoReplySent && (
+                        <div className="text-slate-500 dark:text-slate-400">
+                          <span className="font-semibold">Balasan Otomatis AI:</span> {log.autoReplySent}
+                        </div>
+                      )}
+                      {log.actionsTaken.length > 0 && (
+                        <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
+                          Aksi: {log.actionsTaken.join(' | ')}
+                        </div>
+                      )}
+                      {needsAdminConfirm && (
+                        <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400 pt-1">
+                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Menunggu konfirmasi manual Admin sebelum pesanan dinyatakan lunas.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Surface>
       )}
 
       {/* TAB 2: DISPATCH & WEBHOOK LOGS */}

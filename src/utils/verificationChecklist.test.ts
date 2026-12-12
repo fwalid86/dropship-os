@@ -283,3 +283,37 @@ test('executeOrderVerificationProcess accepts WhatsApp supplier stock confirmati
   assert.equal(res.verificationChecklist.supplier_stock, true);
   assert.equal(res.verificationEvidence.supplier_stock?.evidenceRef, 'WA-FNT-9001');
 });
+
+test('evaluateOrderVerificationChecks blocks supplier_stock while waiting for supplier WA reply or when stock is empty', () => {
+  const waitingOrder = makeOrder({
+    stockCheckStatus: 'WAITING_SUPPLIER',
+    stockCheckRequestedAt: '2026-12-12T09:10:00.000Z',
+  });
+  const waitingAudits = evaluateOrderVerificationChecks({
+    order: waitingOrder,
+    allBusinessOrders: [waitingOrder],
+    customer: customerOk,
+    suppliers: [supplierOk],
+    products: [productOk],
+  });
+  const waitingStock = waitingAudits.find((a) => a.key === 'supplier_stock');
+  assert.equal(waitingStock?.autoPassed, false);
+  assert.match(waitingStock?.auditDetail || '', /menunggu/i);
+
+  const emptyOrder = makeOrder({
+    stockCheckStatus: 'STOCK_EMPTY',
+    stockCheckRespondedAt: '2026-12-12T09:15:00.000Z',
+    stockCheckSummary: 'Supplier membalas stok sedang kosong.',
+  });
+  const emptyAudits = evaluateOrderVerificationChecks({
+    order: emptyOrder,
+    allBusinessOrders: [emptyOrder],
+    customer: customerOk,
+    suppliers: [supplierOk],
+    products: [productOk],
+  });
+  const emptyStock = emptyAudits.find((a) => a.key === 'supplier_stock');
+  assert.equal(emptyStock?.autoPassed, false);
+  assert.match(emptyStock?.auditDetail || '', /kosong/i);
+});
+

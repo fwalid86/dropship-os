@@ -284,7 +284,7 @@ export function SingleOrderProgress2D({
         </div>
       </div>
 
-      {/* Per-Stage Operational Control & Centralized WhatsApp Panel */}
+      {/* Per-Stage Operational Control & Workflow Panel */}
       {!compact && (
         <OrderStageControlPanel
           order={order}
@@ -296,8 +296,6 @@ export function SingleOrderProgress2D({
           purchaseOrders={purchaseOrders}
           onAdvanceStatus={onAdvanceStatus}
           onGeneratePo={onGeneratePo}
-          onOpenDetail={onOpenDetail}
-          onOpenInvoice={onOpenInvoice}
           onLaunchWa={handleLaunchWa}
         />
       )}

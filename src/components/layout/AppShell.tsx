@@ -16,6 +16,7 @@ import {
   MessageSquare,
   Moon,
   Package,
+  Plug,
   Plus,
   Search,
   Settings,
@@ -84,6 +85,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: 'team', label: 'Tim & Tugas', icon: UserCheck },
       { id: 'assistant', label: 'Asisten Bisnis', icon: Bot },
       { id: 'achievements', label: 'Target & Level', icon: Award },
+      { id: 'integrations', label: 'Integrasi Platform', icon: Plug },
       { id: 'settings', label: 'Pengaturan', icon: Settings },
     ],
   },
@@ -106,6 +108,7 @@ const PAGE_TITLES: Record<NavPage, { group: string; title: string }> = {
   team: { group: 'Tim & Pengaturan', title: 'Tim & Tugas' },
   assistant: { group: 'Tim & Pengaturan', title: 'Asisten Bisnis' },
   achievements: { group: 'Tim & Pengaturan', title: 'Target & Level' },
+  integrations: { group: 'Tim & Pengaturan', title: 'Integrasi Platform & Panduan' },
   settings: { group: 'Tim & Pengaturan', title: 'Pengaturan Sistem' },
 };
 

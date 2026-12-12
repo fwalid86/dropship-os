@@ -76,9 +76,11 @@ export function PaymentCodRiskPage() {
   const automationLogs = useAppStore((s) => s.automationLogs) ?? [];
   const advanceOrderStatus = useAppStore((s) => s.advanceOrderStatus);
   const updateOrderPaymentValidation = useAppStore((s) => s.updateOrderPaymentValidation);
+  const confirmCustomerPaymentClaim = useAppStore((s) => s.confirmCustomerPaymentClaim);
   const updatePaymentAutomationConfig = useAppStore((s) => s.updatePaymentAutomationConfig);
   const runPaymentAutomationBatch = useAppStore((s) => s.runPaymentAutomationBatch);
   const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
+  const setSelectedProgressOrderId = useAppStore((s) => s.setSelectedProgressOrderId);
   const setActivePage = useAppStore((s) => s.setActivePage);
   const setQuickCreateOrderOpen = useAppStore((s) => s.setQuickCreateOrderOpen);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -197,6 +199,9 @@ export function PaymentCodRiskPage() {
   const prePoValidationCount = useMemo(
     () =>
       bizOrders.filter((o) => {
+        if (o.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' && o.paymentStatus !== 'PAID') {
+          return true;
+        }
         if (o.fulfillmentStatus === 'VERIFICATION') return true;
         if (o.fulfillmentStatus === 'NEW') {
           return o.paymentMethod === 'COD' ? !o.codVerifiedAt : o.paymentStatus !== 'PAID';
@@ -213,9 +218,12 @@ export function PaymentCodRiskPage() {
         const ev = evaluationMap.get(o.id);
         if (!ev) return false;
         const isPrePoStage = o.fulfillmentStatus === 'NEW' || o.fulfillmentStatus === 'VERIFICATION';
+        const isAiClaimPending =
+          o.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' && o.paymentStatus !== 'PAID';
 
         if (queueFilter === 'NEEDS_ACTION') {
           const needsVal =
+            isAiClaimPending ||
             o.fulfillmentStatus === 'VERIFICATION' ||
             (o.fulfillmentStatus === 'NEW' &&
               (o.paymentMethod === 'COD' ? !o.codVerifiedAt : o.paymentStatus !== 'PAID'));
@@ -225,7 +233,9 @@ export function PaymentCodRiskPage() {
         } else if (queueFilter === 'COD_MEDIUM') {
           if (!isPrePoStage || ev.paymentMethod !== 'COD' || ev.riskLevel !== 'MEDIUM') return false;
         } else if (queueFilter === 'MANUAL_TRANSFER') {
-          if (ev.paymentMethod !== 'TRANSFER_BANK' || o.paymentStatus === 'PAID') return false;
+          if (!isAiClaimPending && (ev.paymentMethod !== 'TRANSFER_BANK' || o.paymentStatus === 'PAID')) {
+            return false;
+          }
         } else if (queueFilter === 'COD_SETTLEMENT') {
           if (
             ev.paymentMethod !== 'COD' ||
@@ -961,6 +971,12 @@ export function PaymentCodRiskPage() {
                               {o.codVerifiedAt ? ' · WA Terkonfirmasi' : ''}
                               {o.downPaymentAmount ? ` · DP ${formatIDR(o.downPaymentAmount)}` : ''}
                             </div>
+                            {o.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' &&
+                              o.paymentStatus !== 'PAID' && (
+                                <div className="text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                                  Klaim Bayar via Chat AI · Cek Admin
+                                </div>
+                              )}
                           </td>
                           <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums">
                             {formatIDR(o.totalOrderValue)}
@@ -981,13 +997,35 @@ export function PaymentCodRiskPage() {
                           </td>
                           <td className="py-2.5 px-3 min-w-[190px]">
                             <div className="font-medium text-slate-800 dark:text-slate-200 leading-snug">
-                              {ev.recommendedActionLabel}
+                              {o.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' &&
+                              o.paymentStatus !== 'PAID'
+                                ? 'Pembeli klaim transfer via WA · Wajib konfirmasi Admin'
+                                : ev.recommendedActionLabel}
                             </div>
                           </td>
                           <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                            <Button size="sm" variant="secondary" onClick={() => openAuditModal(o)}>
-                              Audit & Aksi
-                            </Button>
+                            <div className="inline-flex items-center gap-1.5">
+                              {o.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' &&
+                                o.paymentStatus !== 'PAID' && (
+                                  <Button
+                                    size="sm"
+                                    data-testid={`payment-confirm-claim-${o.orderNumber}`}
+                                    onClick={() =>
+                                      confirmCustomerPaymentClaim(
+                                        o.id,
+                                        true,
+                                        'Mutasi klaim pembeli disahkan Admin dari antrean Cek Bayar.'
+                                      )
+                                    }
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                    <span>Sahkan Lunas</span>
+                                  </Button>
+                                )}
+                              <Button size="sm" variant="secondary" onClick={() => openAuditModal(o)}>
+                                Audit & Aksi
+                              </Button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1428,6 +1466,54 @@ export function PaymentCodRiskPage() {
               </div>
             </div>
 
+            {/* AI Payment Claim Admin Confirmation Banner */}
+            {auditOrder.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' &&
+              auditOrder.paymentStatus !== 'PAID' && (
+                <div className="p-3.5 rounded-lg bg-amber-500/10 border border-amber-500/30 space-y-2">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-semibold text-amber-800 dark:text-amber-300">
+                        Klaim Pembayaran Terdeteksi Agen AI Chat — Memerlukan Konfirmasi Manual Admin
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                        {auditOrder.paymentClaimNote || 'Pembeli mengirim konfirmasi transfer melalui chat.'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        confirmCustomerPaymentClaim(
+                          auditOrder.id,
+                          true,
+                          paymentRefDraft.trim() || 'Mutasi disahkan manual oleh Admin.'
+                        );
+                        setAuditOrderId(null);
+                      }}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Sahkan Pembayaran Lunas (Admin)</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => {
+                        confirmCustomerPaymentClaim(
+                          auditOrder.id,
+                          false,
+                          paymentRefDraft.trim() || 'Dana transfer belum masuk ke rekening.'
+                        );
+                        setAuditOrderId(null);
+                      }}
+                    >
+                      <span>Tolak Klaim</span>
+                    </Button>
+                  </div>
+                </div>
+              )}
+
             {/* Recommendation Callout */}
             <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-start gap-2.5">
               {auditEval.riskLevel === 'HIGH' ? (
@@ -1656,17 +1742,29 @@ export function PaymentCodRiskPage() {
                   )}
                 </div>
 
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    setSelectedOrderId(auditOrder.id);
-                    setActivePage('orders');
-                    setAuditOrderId(null);
-                  }}
-                >
-                  <span>Buka di Pesanan ({ORDER_STATUS_META[auditOrder.fulfillmentStatus].label})</span>
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setSelectedProgressOrderId(auditOrder.id);
+                      setAuditOrderId(null);
+                    }}
+                  >
+                    <GitBranch className="w-3.5 h-3.5" />
+                    <span>Buka Wizard</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      setSelectedOrderId(auditOrder.id);
+                      setAuditOrderId(null);
+                    }}
+                  >
+                    <span>Detail Pesanan ({ORDER_STATUS_META[auditOrder.fulfillmentStatus].label})</span>
+                  </Button>
+                </div>
               </div>
             </div>
           </div>

@@ -14,6 +14,12 @@ import type {
   BackendProviderId,
   InboundWebhookMessage,
 } from './server/channels/types';
+import {
+  getRajaOngkirStatus,
+  isRajaOngkirConfigured,
+  queryRajaOngkirCost,
+} from './server/logistics/rajaongkir';
+import { RAJAONGKIR_CITIES, SupportedCourierCode } from './src/utils/rajaongkir';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -46,8 +52,55 @@ app.get('/api/health', (_req, res) => {
     aiConfigured: Boolean(ai),
     fonnteConfigured: fonnteAdapter.isConfigured(),
     whatsappCloudConfigured: whatsappCloudAdapter.isConfigured(),
+    rajaongkirConfigured: isRajaOngkirConfigured(),
     timezone: 'Asia/Jakarta',
   });
+});
+
+app.get('/api/logistics/rajaongkir/status', (_req, res) => {
+  res.json(getRajaOngkirStatus());
+});
+
+app.get('/api/logistics/rajaongkir/cities', (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const items = q
+    ? RAJAONGKIR_CITIES.filter(
+        (c) =>
+          c.cityName.toLowerCase().includes(q) ||
+          c.province.toLowerCase().includes(q)
+      )
+    : RAJAONGKIR_CITIES;
+  res.json({ items, mode: isRajaOngkirConfigured() ? 'LIVE' : 'SANDBOX' });
+});
+
+app.post('/api/logistics/rajaongkir/cost', async (req, res) => {
+  const {
+    originCityId,
+    destinationCityId,
+    weightGrams = 500,
+    courier = 'ALL',
+  } = (req.body || {}) as {
+    originCityId?: string;
+    destinationCityId?: string;
+    weightGrams?: number;
+    courier?: SupportedCourierCode | 'ALL';
+  };
+
+  if (!originCityId || !destinationCityId) {
+    res.status(400).json({
+      error: 'MISSING_CITIES',
+      message: 'Kota asal supplier dan kota tujuan pembeli wajib dipilih.',
+    });
+    return;
+  }
+
+  const result = await queryRajaOngkirCost({
+    originCityId,
+    destinationCityId,
+    weightGrams: Number(weightGrams) || 500,
+    courier,
+  });
+  res.json(result);
 });
 
 app.get('/api/communication/status', async (_req, res) => {
@@ -319,6 +372,93 @@ Jangan gunakan klaim palsu atau berlebihan.`,
     res.status(502).json({
       error: 'GEMINI_UPSTREAM_ERROR',
       message: err instanceof Error ? err.message : 'Gagal menghasilkan konten AI.',
+    });
+  }
+});
+
+app.post('/api/ai/agent-process', async (req, res) => {
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'GEMINI_API_KEY_UNCONFIGURED',
+      message: 'GEMINI_API_KEY belum dikonfigurasi di server.',
+    });
+    return;
+  }
+
+  try {
+    const { text, partyType, partyName, orderContext } = req.body as {
+      text: string;
+      partyType: 'CUSTOMER' | 'SUPPLIER';
+      partyName: string;
+      orderContext?: Record<string, unknown>;
+    };
+
+    if (!text || typeof text !== 'string') {
+      res.status(400).json({ error: 'INVALID_REQUEST', message: 'Teks pesan wajib diisi.' });
+      return;
+    }
+
+    const systemInstruction = `Kamu adalah Agen AI Operasional Chat untuk Dropship OS Indonesia.
+Tugasmu menganalisis pesan masuk dari ${partyType === 'SUPPLIER' ? 'SUPPLIER' : 'PELANGGAN'} dan menentukan intent serta balasan otomatis dalam Bahasa Indonesia yang sopan, singkat, dan akurat.
+
+ATURAN WAJIB:
+1. Jika PELANGGAN mengirim konfirmasi/bukti pembayaran atau mengaku sudah transfer, pilih intent "CUSTOMER_PAYMENT_CONFIRMATION", set markPaymentClaimPendingAdmin=true, requiresAdminConfirm=true. JANGAN pernah menganggap pembayaran langsung lunas tanpa verifikasi mutasi manual admin — sampaikan di balasan bahwa klaim sudah dicatat dan sedang menunggu konfirmasi manual admin.
+2. Jika SUPPLIER membalas tentang stok:
+   - Jika stok siap/tersedia -> "SUPPLIER_STOCK_READY", supplierStockOutcome="READY"
+   - Jika stok habis/kosong/tidak ready -> "SUPPLIER_STOCK_EMPTY", supplierStockOutcome="EMPTY", requiresAdminConfirm=true
+   - Jika stok kurang / hanya sebagian -> "SUPPLIER_STOCK_PARTIAL", supplierStockOutcome="PARTIAL", requiresAdminConfirm=true
+3. Jika SUPPLIER mengirim nomor resi -> "SUPPLIER_TRACKING_NUMBER" dan isi extractedTrackingNumber.
+4. Jika PELANGGAN menyatakan siap COD ("siap terima") -> "CUSTOMER_COD_READY" dan markCodReady=true.
+
+KONTEKS PESANAN:
+${JSON.stringify(orderContext || {}, null, 2)}`;
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Pengirim (${partyType} - ${partyName}): "${text}"`,
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            detectedIntent: { type: Type.STRING },
+            confidence: { type: Type.NUMBER },
+            summary: { type: Type.STRING },
+            markPaymentClaimPendingAdmin: { type: Type.BOOLEAN },
+            markCodReady: { type: Type.BOOLEAN },
+            supplierStockOutcome: { type: Type.STRING },
+            supplierAvailableQty: { type: Type.NUMBER },
+            extractedTrackingNumber: { type: Type.STRING },
+            markPoConfirmed: { type: Type.BOOLEAN },
+            requiresAdminConfirm: { type: Type.BOOLEAN },
+            suggestedAutoReply: { type: Type.STRING },
+          },
+          required: [
+            'detectedIntent',
+            'confidence',
+            'summary',
+            'markPaymentClaimPendingAdmin',
+            'markCodReady',
+            'supplierStockOutcome',
+            'requiresAdminConfirm',
+            'suggestedAutoReply',
+          ],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? '{}').trim());
+    res.json({
+      source: 'GEMINI_AI',
+      ...parsed,
+    });
+  } catch (err) {
+    console.error('Gemini agent-process error:', err);
+    res.status(502).json({
+      error: 'GEMINI_UPSTREAM_ERROR',
+      message: err instanceof Error ? err.message : 'Gagal memproses pesan dengan Gemini AI.',
     });
   }
 });

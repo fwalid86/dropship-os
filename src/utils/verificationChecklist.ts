@@ -52,6 +52,8 @@ export function evaluateOrderVerificationChecks(params: {
       Boolean(order.codVerifiedAt) ||
       payEval.riskLevel === 'LOW');
   const isPaid = order.paymentStatus === 'PAID' || isCodApproved;
+  const isClaimPendingAdmin =
+    order.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' && order.paymentStatus !== 'PAID';
   const paymentDetail =
     payEval.paymentPath === 'COD'
       ? `Metode COD · Skor Risiko ${payEval.riskScore}/100 (${
@@ -63,7 +65,9 @@ export function evaluateOrderVerificationChecks(params: {
         }) — ${payEval.recommendedActionLabel}.`
       : order.paymentStatus === 'PAID'
         ? `Pembayaran ${methodLabel} lunas (PAID) terkonfirmasi.`
-        : `Metode ${methodLabel} berstatus ${order.paymentStatus} — ${payEval.recommendedActionSummary}`;
+        : isClaimPendingAdmin
+          ? `Pelanggan mengklaim sudah membayar (${order.paymentClaimNote || 'via chat AI'}) — wajib konfirmasi mutasi manual oleh Admin sebelum rilis PO.`
+          : `Metode ${methodLabel} berstatus ${order.paymentStatus} — ${payEval.recommendedActionSummary}`;
 
   // 2. Duplicate & Customer History
   const otherOrders = allBusinessOrders.filter((o) => o.id !== order.id);
@@ -106,36 +110,58 @@ export function evaluateOrderVerificationChecks(params: {
   const hasSupplierWaStockProof =
     evidence.supplier_stock?.verified === true &&
     evidence.supplier_stock.method === 'WA_SUPPLIER_STOCK';
+  const stockCheckStatus = order.stockCheckStatus;
   let stockPassed = order.items.length > 0;
   const stockNotes: string[] = [];
-  for (const item of order.items) {
-    const sup = suppliers.find((s) => s.id === item.supplierId);
-    const prod = products.find((p) => p.id === item.productId);
-    const variant = prod?.variants.find((v) => v.id === item.variantId);
-    const link = prod?.supplierLinks.find((l) => l.supplierId === item.supplierId);
-    const availableStock = link?.stockAvailable ?? variant?.supplierStock;
 
-    if (sup && sup.status !== 'ACTIVE') {
-      stockPassed = false;
-      stockNotes.push(`${sup.name} berstatus ${sup.status}`);
-    } else if (typeof availableStock === 'number' && availableStock < item.quantity) {
-      if (hasSupplierWaStockProof) {
-        stockNotes.push(
-          `${sup?.name || 'Supplier'} dikonfirmasi READY via WA (${evidence.supplier_stock?.evidenceRef})`
-        );
-      } else {
+  if (stockCheckStatus === 'WAITING_SUPPLIER') {
+    stockPassed = false;
+    stockNotes.push(
+      'Menunggu balasan cek stok dari supplier via WhatsApp (AI Agent siap mendeteksi Ready/Kosong)'
+    );
+  } else if (stockCheckStatus === 'STOCK_EMPTY') {
+    stockPassed = false;
+    stockNotes.push(
+      order.stockCheckSummary ||
+        'Supplier mengabarkan stok KOSONG/HABIS — PO ditahan. Alihkan ke supplier cadangan atau hubungi pembeli.'
+    );
+  } else if (stockCheckStatus === 'STOCK_PARTIAL') {
+    stockPassed = false;
+    stockNotes.push(
+      order.stockCheckSummary ||
+        `Stok supplier hanya tersedia ${order.stockCheckAvailableQty ?? 0} unit (kurang dari kebutuhan pesanan).`
+    );
+  } else {
+    for (const item of order.items) {
+      const sup = suppliers.find((s) => s.id === item.supplierId);
+      const prod = products.find((p) => p.id === item.productId);
+      const variant = prod?.variants.find((v) => v.id === item.variantId);
+      const link = prod?.supplierLinks.find((l) => l.supplierId === item.supplierId);
+      const availableStock = link?.stockAvailable ?? variant?.supplierStock;
+
+      if (sup && sup.status !== 'ACTIVE') {
         stockPassed = false;
-        stockNotes.push(`Stok ${item.sku} sisa ${availableStock} (butuh ${item.quantity})`);
+        stockNotes.push(`${sup.name} berstatus ${sup.status}`);
+      } else if (typeof availableStock === 'number' && availableStock < item.quantity) {
+        if (hasSupplierWaStockProof) {
+          stockNotes.push(
+            `${sup?.name || 'Supplier'} dikonfirmasi READY via WA (${evidence.supplier_stock?.evidenceRef})`
+          );
+        } else {
+          stockPassed = false;
+          stockNotes.push(`Stok ${item.sku} sisa ${availableStock} (butuh ${item.quantity})`);
+        }
+      } else if (typeof availableStock === 'number') {
+        stockNotes.push(`${sup?.name || 'Supplier'} siap (${availableStock} stok)`);
+      } else {
+        stockNotes.push(`${sup?.name || 'Supplier'} tersedia`);
       }
-    } else if (typeof availableStock === 'number') {
-      stockNotes.push(`${sup?.name || 'Supplier'} siap (${availableStock} stok)`);
-    } else {
-      stockNotes.push(`${sup?.name || 'Supplier'} tersedia`);
+    }
+    if (hasSupplierWaStockProof) {
+      stockPassed = order.items.length > 0;
     }
   }
-  if (hasSupplierWaStockProof) {
-    stockPassed = order.items.length > 0;
-  }
+
   const supplierDetail =
     stockNotes.length > 0 ? stockNotes.join(' · ') : 'Belum ada item supplier tertaut.';
 

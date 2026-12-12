@@ -2,9 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   CheckSquare,
   Download,
-  FileText,
   GitBranch,
-  MessageCircle,
   Plus,
   Search,
   ShieldAlert,
@@ -15,15 +13,14 @@ import { useAppStore } from '../stores/useAppStore';
 import { Order, OrderStatus } from '../types/domain';
 import { getNextAllowedStatuses } from '../utils/businessLogic';
 import { filterOrdersByHub, filterPurchaseOrdersByHub } from '../utils/hubFilter';
-import { isVerificationChecklistComplete } from '../utils/verificationChecklist';
 import { formatDateID, formatIDR, ORDER_STATUS_META } from '../utils/formatters';
 import {
   WhatsAppQuickLaunchContext,
   WhatsAppQuickModal,
 } from '../components/communication/WhatsAppQuickModal';
 import { HubSupplierFilter } from '../components/logistics/HubSupplierFilter';
-import { OrderProgress2D, SingleOrderProgress2D } from '../components/orders/OrderProgress2D';
-import { VerificationChecklistPanel } from '../components/orders/VerificationChecklistPanel';
+import { OrderInvoicePreviewModal } from '../components/orders/OrderDetailModal';
+import { OrderProgress2D } from '../components/orders/OrderProgress2D';
 import {
   Button,
   EmptyState,
@@ -32,11 +29,9 @@ import {
   Surface,
 } from '../components/ui/Primitives';
 
-import { ArrowRight } from 'lucide-react';
 import {
   formatPaymentMethodLabel,
   formatPaymentStatusLabel,
-  getOrderNextGuidance,
   ORDER_CORE_FILTER_GROUPS,
 } from '../utils/processFlow';
 
@@ -45,11 +40,9 @@ type OrderGroupFilterId = (typeof ORDER_CORE_FILTER_GROUPS)[number]['id'];
 export function OrdersPage() {
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
   const orders = useAppStore((s) => s.orders);
-  const selectedOrderId = useAppStore((s) => s.selectedOrderId);
   const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
+  const setSelectedProgressOrderId = useAppStore((s) => s.setSelectedProgressOrderId);
   const advanceOrderStatus = useAppStore((s) => s.advanceOrderStatus);
-  const updateOrderNotes = useAppStore((s) => s.updateOrderNotes);
-  const executeVerificationProcess = useAppStore((s) => s.executeVerificationProcess);
   const setQuickCreateOrderOpen = useAppStore((s) => s.setQuickCreateOrderOpen);
   const createOrder = useAppStore((s) => s.createOrder);
   const customers = useAppStore((s) => s.customers);
@@ -69,8 +62,6 @@ export function OrdersPage() {
   const [statusFilter, setStatusFilter] = useState<OrderGroupFilterId>('ALL');
   const [channelFilter, setChannelFilter] = useState<string>('ALL');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [trackingInput, setTrackingInput] = useState('');
-  const [noteDraft, setNoteDraft] = useState('');
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
   const [waModalCtx, setWaModalCtx] = useState<WhatsAppQuickLaunchContext | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -116,25 +107,6 @@ export function OrdersPage() {
       );
     });
   }, [hubOrders, search, statusFilter, channelFilter]);
-
-  const activeOrder = useMemo(
-    () => bizOrders.find((o) => o.id === selectedOrderId) || null,
-    [bizOrders, selectedOrderId]
-  );
-
-  const activeOrderHasPo = useMemo(
-    () =>
-      Boolean(
-        activeOrder &&
-          bizPos.some((po) => po.items.some((item) => item.orderId === activeOrder.id))
-      ),
-    [activeOrder, bizPos]
-  );
-
-  const activeOrderGuidance = useMemo(
-    () => (activeOrder ? getOrderNextGuidance(activeOrder, activeOrderHasPo) : null),
-    [activeOrder, activeOrderHasPo]
-  );
 
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) =>
@@ -292,9 +264,7 @@ export function OrdersPage() {
             onAdvanceStatus={advanceOrderStatus}
             onGeneratePo={(supplierId, ordIds) => generatePurchaseOrder(supplierId, ordIds)}
             onOpenOrderDetail={(ordId) => {
-              const ord = bizOrders.find((x) => x.id === ordId);
               setSelectedOrderId(ordId);
-              setNoteDraft(ord?.internalNotes || '');
             }}
             onOpenInvoice={(ord) => setInvoiceOrder(ord)}
             onLaunchWa={(ctx) => setWaModalCtx(ctx)}
@@ -397,17 +367,17 @@ export function OrdersPage() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-900/50">
-                  <th className="py-2.5 px-3 w-8">
+                  <th className="py-2.5 px-2 w-8">
                     <span className="sr-only">Pilih</span>
                   </th>
-                  <th className="py-2.5 px-3">No. Pesanan</th>
-                  <th className="py-2.5 px-3">Pelanggan</th>
-                  <th className="py-2.5 px-3">Produk</th>
-                  <th className="py-2.5 px-3">Kanal</th>
-                  <th className="py-2.5 px-3 text-right">Total</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-3">Resi / Kurir</th>
-                  <th className="py-2.5 px-3 text-right">Aksi</th>
+                  <th className="py-2.5 px-2">No. Pesanan</th>
+                  <th className="py-2.5 px-2">Pelanggan</th>
+                  <th className="py-2.5 px-2">Produk</th>
+                  <th className="py-2.5 px-2 hidden 2xl:table-cell">Kanal</th>
+                  <th className="py-2.5 px-2 text-right">Total</th>
+                  <th className="py-2.5 px-2">Status</th>
+                  <th className="py-2.5 px-2">Kurir</th>
+                  <th className="py-2.5 px-2 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
@@ -420,7 +390,7 @@ export function OrdersPage() {
                       key={o.id}
                       className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
                     >
-                      <td className="py-2.5 px-3">
+                      <td className="py-2.5 px-2">
                         <input
                           type="checkbox"
                           checked={selectedIds.includes(o.id)}
@@ -428,52 +398,66 @@ export function OrdersPage() {
                           aria-label={`Pilih ${o.orderNumber}`}
                         />
                       </td>
-                      <td className="py-2.5 px-3">
+                      <td className="py-2.5 px-2 whitespace-nowrap">
                         <button
                           type="button"
-                          onClick={() => {
-                            setSelectedOrderId(o.id);
-                            setNoteDraft(o.internalNotes);
-                          }}
+                          onClick={() => setSelectedOrderId(o.id)}
                           className="font-mono font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                         >
                           {o.orderNumber}
                         </button>
                         <div className="text-[11px] text-slate-400 font-mono">
-                          {formatDateID(o.orderDate)}
+                          {formatDateID(o.orderDate)} <span className="2xl:hidden">· {o.channelType}</span>
                         </div>
                       </td>
-                      <td className="py-2.5 px-3">
-                        <div className="font-medium text-slate-900 dark:text-slate-100">
+                      <td className="py-2.5 px-2 max-w-[140px]">
+                        <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
                           {o.customerName}
                         </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                           {formatPaymentMethodLabel(o.paymentMethod)} · {formatPaymentStatusLabel(o.paymentStatus)}
                         </div>
+                        {o.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' &&
+                          o.paymentStatus !== 'PAID' && (
+                            <div className="text-[10px] font-medium text-amber-600 dark:text-amber-400 truncate">
+                              Klaim transfer via AI · Cek Admin
+                            </div>
+                          )}
                       </td>
-                      <td className="py-2.5 px-3 max-w-[220px]">
+                      <td className="py-2.5 px-2 max-w-[150px]">
                         <div className="truncate font-medium">{firstItem?.productName}</div>
-                        <div className="text-[11px] text-slate-400">
+                        <div className="text-[11px] text-slate-400 truncate">
                           {firstItem?.variantName} · {firstItem?.quantity}x
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">
+                      <td className="py-2.5 px-2 text-slate-600 dark:text-slate-300 whitespace-nowrap hidden 2xl:table-cell">
                         {o.channelType}
                       </td>
-                      <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums">
+                      <td className="py-2.5 px-2 text-right font-mono font-semibold tabular-nums whitespace-nowrap">
                         {formatIDR(o.totalOrderValue)}
                       </td>
-                      <td className="py-2.5 px-3 whitespace-nowrap">
+                      <td className="py-2.5 px-2 whitespace-nowrap">
                         <OrderStatusText status={o.fulfillmentStatus} />
+                        {o.stockCheckStatus === 'WAITING_SUPPLIER' && (
+                          <div className="text-[10px] font-medium text-blue-600 dark:text-blue-400">
+                            Menunggu WA Stok
+                          </div>
+                        )}
+                        {(o.stockCheckStatus === 'STOCK_EMPTY' ||
+                          o.stockCheckStatus === 'STOCK_PARTIAL') && (
+                          <div className="text-[10px] font-medium text-rose-600 dark:text-rose-400">
+                            {o.stockCheckStatus === 'STOCK_EMPTY' ? 'Stok Supplier Habis' : 'Stok Kurang'}
+                          </div>
+                        )}
                       </td>
-                      <td className="py-2.5 px-3">
-                        <div className="text-[11px]">{o.shippingProvider}</div>
-                        <div className="font-mono text-[11px] text-slate-400">
+                      <td className="py-2.5 px-2 max-w-[115px]">
+                        <div className="text-[11px] truncate">{o.shippingProvider}</div>
+                        <div className="font-mono text-[11px] text-slate-400 truncate">
                           {o.trackingNumber || '-'}
                         </div>
                       </td>
-                      <td className="py-2.5 px-3 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
+                      <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
                           {primaryNext && (
                             <Button
                               size="sm"
@@ -486,11 +470,18 @@ export function OrdersPage() {
                           )}
                           <Button
                             size="sm"
+                            variant="secondary"
+                            data-testid={`btn-progress-${o.orderNumber}`}
+                            onClick={() => setSelectedProgressOrderId(o.id)}
+                          >
+                            <GitBranch className="w-3 h-3" />
+                            <span>Progress</span>
+                          </Button>
+                          <Button
+                            size="sm"
                             variant="ghost"
-                            onClick={() => {
-                              setSelectedOrderId(o.id);
-                              setNoteDraft(o.internalNotes);
-                            }}
+                            data-testid={`btn-detail-${o.orderNumber}`}
+                            onClick={() => setSelectedOrderId(o.id)}
                           >
                             Detail
                           </Button>
@@ -507,323 +498,10 @@ export function OrdersPage() {
         </>
       )}
 
-      {/* Order Detail Modal */}
-      <Modal
-        open={Boolean(activeOrder)}
-        onClose={() => setSelectedOrderId(null)}
-        title={activeOrder ? `Detail Pesanan ${activeOrder.orderNumber}` : ''}
-        subtitle={
-          activeOrder
-            ? `${activeOrder.channelType} · ${formatDateID(activeOrder.orderDate, true)}`
-            : undefined
-        }
-        maxWidth="max-w-4xl"
-      >
-        {activeOrder && (
-          <div className="space-y-5">
-            {activeOrderGuidance && (
-              <div
-                data-testid="order-next-guidance"
-                className="p-3.5 rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="space-y-0.5 text-xs">
-                  <div className="font-semibold text-blue-700 dark:text-blue-300">
-                    {activeOrderGuidance.stepLabel}
-                  </div>
-                  <div className="font-bold text-slate-900 dark:text-white">
-                    {activeOrderGuidance.title}
-                  </div>
-                  <div className="text-slate-600 dark:text-slate-300">
-                    {activeOrderGuidance.description}
-                  </div>
-                </div>
-                <Button
-                  size="sm"
-                  className="shrink-0"
-                  onClick={() => {
-                    const target = activeOrderGuidance.targetPage;
-                    setSelectedOrderId(null);
-                    setActivePage(target);
-                  }}
-                >
-                  <span>{activeOrderGuidance.actionLabel}</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </Button>
-              </div>
-            )}
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-              <SingleOrderProgress2D
-                order={activeOrder}
-                suppliers={suppliers.filter((s) => s.businessId === activeBusinessId)}
-                purchaseOrders={purchaseOrders.filter((p) => p.businessId === activeBusinessId)}
-                onAdvanceStatus={advanceOrderStatus}
-                onGeneratePo={(supplierId, ordIds) => generatePurchaseOrder(supplierId, ordIds)}
-                onOpenInvoice={(ord) => setInvoiceOrder(ord)}
-                onLaunchWa={(ctx) => setWaModalCtx(ctx)}
-                compact
-              />
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1 text-xs">
-                <div className="font-semibold text-slate-800 dark:text-slate-200">
-                  Informasi Pelanggan & Pengiriman
-                </div>
-                <div>{activeOrder.customerName}</div>
-                <div className="text-slate-500 dark:text-slate-400">
-                  {activeOrder.shippingAddress}
-                </div>
-                <div className="pt-1 font-mono text-slate-500">
-                  Kurir: {activeOrder.shippingProvider} · Resi:{' '}
-                  {activeOrder.trackingNumber || 'Belum ada'}
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1 text-xs">
-                <div className="font-semibold text-slate-800 dark:text-slate-200">
-                  Ringkasan Finansial Pesanan
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Subtotal Produk</span>
-                  <span className="font-mono tabular-nums">{formatIDR(activeOrder.subtotal)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Diskon</span>
-                  <span className="font-mono tabular-nums">-{formatIDR(activeOrder.discount)}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Ongkos Kirim</span>
-                  <span className="font-mono tabular-nums">
-                    {formatIDR(activeOrder.shippingFeeCharged)}
-                  </span>
-                </div>
-                <div className="flex justify-between font-semibold pt-1 border-t border-slate-200 dark:border-slate-800">
-                  <span>Total Nilai Order</span>
-                  <span className="font-mono tabular-nums">
-                    {formatIDR(activeOrder.totalOrderValue)}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Items */}
-            <div>
-              <h4 className="text-xs font-semibold mb-2">Daftar Item</h4>
-              <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                {activeOrder.items.map((item) => (
-                  <div key={item.id} className="p-3 flex items-center justify-between">
-                    <div>
-                      <div className="font-medium">{item.productName}</div>
-                      <div className="text-slate-400 font-mono">
-                        {item.sku} · {item.variantName} · {item.quantity} unit
-                      </div>
-                    </div>
-                    <div className="text-right font-mono tabular-nums">
-                      <div className="font-semibold">
-                        {formatIDR(item.sellingPrice * item.quantity)}
-                      </div>
-                      <div className="text-[11px] text-slate-400">
-                        Modal: {formatIDR(item.purchaseCost * item.quantity)}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            {/* Evidence-Backed Process Verification Checklist */}
-            {(activeOrder.fulfillmentStatus === 'NEW' ||
-              activeOrder.fulfillmentStatus === 'VERIFICATION' ||
-              activeOrder.fulfillmentStatus === 'VERIFIED' ||
-              Boolean(activeOrder.verificationChecklist)) && (
-              <VerificationChecklistPanel
-                order={activeOrder}
-                allBusinessOrders={bizOrders}
-                customer={customers.find((c) => c.id === activeOrder.customerId)}
-                suppliers={suppliers.filter((s) => s.businessId === activeBusinessId)}
-                products={products.filter((p) => p.businessId === activeBusinessId)}
-                onExecuteProcess={executeVerificationProcess}
-                onJumpToPaymentValidation={() => {
-                  setSelectedOrderId(null);
-                  setActivePage('payment-validation');
-                }}
-                onLaunchWa={(ctx) => setWaModalCtx(ctx)}
-              />
-            )}
-
-            {/* Workflow Status Transition */}
-            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold">Transisi Status Alur Kerja</span>
-                <OrderStatusText status={activeOrder.fulfillmentStatus} />
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  value={trackingInput}
-                  onChange={(e) => setTrackingInput(e.target.value)}
-                  placeholder="Nomor resi (opsional saat kirim)"
-                  className="px-3 py-1.5 text-xs font-mono rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
-                />
-                {getNextAllowedStatuses(activeOrder.fulfillmentStatus).map((nextSt) => {
-                  const blockedByChecklist =
-                    activeOrder.fulfillmentStatus === 'VERIFICATION' &&
-                    nextSt === 'VERIFIED' &&
-                    !isVerificationChecklistComplete(activeOrder.verificationChecklist);
-                  return (
-                    <Button
-                      key={nextSt}
-                      size="sm"
-                      disabled={blockedByChecklist}
-                      title={
-                        blockedByChecklist
-                          ? 'Lengkapi 5 poin checklist verifikasi terlebih dahulu'
-                          : undefined
-                      }
-                      variant={
-                        nextSt === 'CANCELLED' || nextSt === 'REFUNDED' ? 'danger' : 'primary'
-                      }
-                      onClick={() => {
-                        advanceOrderStatus(
-                          activeOrder.id,
-                          nextSt,
-                          nextSt === 'VERIFIED'
-                            ? 'Lolos checklist verifikasi 5/5'
-                            : undefined,
-                          trackingInput.trim() || undefined
-                        );
-                        setTrackingInput('');
-                      }}
-                    >
-                      Ubah ke {ORDER_STATUS_META[nextSt].label}
-                    </Button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Internal Notes & Invoice */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-2">
-                <label className="block text-xs font-semibold">Catatan Internal Tim</label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={noteDraft}
-                    onChange={(e) => setNoteDraft(e.target.value)}
-                    placeholder="Tambahkan catatan operasional..."
-                    className="flex-1 px-3 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                  />
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => updateOrderNotes(activeOrder.id, noteDraft)}
-                  >
-                    Simpan
-                  </Button>
-                </div>
-              </div>
-              <div className="flex items-end justify-end">
-                <Button variant="secondary" size="sm" onClick={() => setInvoiceOrder(activeOrder)}>
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Lihat Invoice</span>
-                </Button>
-              </div>
-            </div>
-
-            {/* History Timeline */}
-            <div>
-              <h4 className="text-xs font-semibold mb-2">Riwayat Perubahan Status</h4>
-              <div className="space-y-2 max-h-40 overflow-y-auto">
-                {activeOrder.statusHistory.map((h) => (
-                  <div
-                    key={h.id}
-                    className="flex items-center justify-between text-xs py-1.5 border-b border-slate-100 dark:border-slate-800/70"
-                  >
-                    <div>
-                      <span className="font-semibold">
-                        {ORDER_STATUS_META[h.toStatus]?.label || h.toStatus}
-                      </span>{' '}
-                      · <span className="text-slate-500">{h.note}</span>
-                      <div className="text-[11px] text-slate-400">Oleh {h.changedBy}</div>
-                    </div>
-                    <span className="font-mono text-[11px] text-slate-400">
-                      {formatDateID(h.timestamp, true)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-      </Modal>
-
-      {/* Invoice Modal */}
-      <Modal
-        open={Boolean(invoiceOrder)}
+      <OrderInvoicePreviewModal
+        order={invoiceOrder}
         onClose={() => setInvoiceOrder(null)}
-        title="Pratinjau Invoice Pelanggan"
-        maxWidth="max-w-lg"
-      >
-        {invoiceOrder && (
-          <div className="space-y-4 text-xs">
-            <div className="flex justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <div>
-                <div className="font-bold text-sm">Nusantara Living Co.</div>
-                <div className="text-slate-400">Jakarta Selatan · Indonesia</div>
-              </div>
-              <div className="text-right font-mono">
-                <div className="font-bold">{invoiceOrder.orderNumber}</div>
-                <div className="text-slate-400">{formatDateID(invoiceOrder.orderDate)}</div>
-              </div>
-            </div>
-            <div>
-              <div className="text-slate-400">Ditagihkan Kepada:</div>
-              <div className="font-semibold">{invoiceOrder.customerName}</div>
-              <div>{invoiceOrder.shippingAddress}</div>
-            </div>
-            <div className="border-t border-b border-slate-200 dark:border-slate-800 py-2 space-y-1.5">
-              {invoiceOrder.items.map((it) => (
-                <div key={it.id} className="flex justify-between">
-                  <span>
-                    {it.productName} ({it.variantName}) x{it.quantity}
-                  </span>
-                  <span className="font-mono">{formatIDR(it.sellingPrice * it.quantity)}</span>
-                </div>
-              ))}
-            </div>
-            <div className="space-y-1 text-right font-mono">
-              <div>Ongkir: {formatIDR(invoiceOrder.shippingFeeCharged)}</div>
-              <div>Diskon: -{formatIDR(invoiceOrder.discount)}</div>
-              <div className="text-sm font-bold pt-1">
-                Total: {formatIDR(invoiceOrder.totalOrderValue)}
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => {
-                  const cust = customers.find((c) => c.id === invoiceOrder.customerId);
-                  setWaModalCtx({
-                    partyType: 'CUSTOMER',
-                    partyId: cust?.id || invoiceOrder.customerId,
-                    partyName: cust?.name || invoiceOrder.customerName,
-                    phone: cust?.whatsapp || cust?.phone || '',
-                    intent: 'KIRIM_INVOICE',
-                    orderId: invoiceOrder.id,
-                  });
-                }}
-              >
-                <MessageCircle className="w-3.5 h-3.5 text-emerald-500" />
-                <span>Kirim Invoice via WhatsApp</span>
-              </Button>
-              <Button size="sm" onClick={() => window.print()}>
-                Cetak / Simpan PDF
-              </Button>
-            </div>
-          </div>
-        )}
-      </Modal>
+      />
 
       {/* CSV Import Modal */}
       <Modal

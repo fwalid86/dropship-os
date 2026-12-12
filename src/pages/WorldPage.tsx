@@ -247,7 +247,6 @@ export function WorldPage() {
           onSelectOrder={setProgressSelectedOrderId}
           onAdvanceStatus={advanceOrderStatus}
           onGeneratePo={(supplierId, orderIds) => generatePurchaseOrder(supplierId, orderIds)}
-          onOpenOrderDetail={openOrderDetail}
         />
       )}
     </div>

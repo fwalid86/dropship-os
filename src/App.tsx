@@ -3,6 +3,8 @@ import { AppShell } from './components/layout/AppShell';
 import { CommandPalette } from './components/layout/CommandPalette';
 import { CreateBusinessModal } from './components/business/CreateBusinessModal';
 import { CreateOrderModal } from './components/orders/CreateOrderModal';
+import { OrderDetailModal } from './components/orders/OrderDetailModal';
+import { OrderProgressModal } from './components/orders/OrderProgressModal';
 import { ToastContainer } from './components/ui/Primitives';
 import { AchievementsPage } from './pages/AchievementsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
@@ -12,6 +14,7 @@ import { CustomersPage } from './pages/CustomersPage';
 import { FinancePage } from './pages/FinancePage';
 import { FulfillmentPage } from './pages/FulfillmentPage';
 import { InboxPage } from './pages/InboxPage';
+import { IntegrationsPage } from './pages/IntegrationsPage';
 import { MarketingPage } from './pages/MarketingPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { OverviewPage } from './pages/OverviewPage';
@@ -26,10 +29,28 @@ import { useAppStore } from './stores/useAppStore';
 export default function App() {
   const activePage = useAppStore((s) => s.activePage);
   const theme = useAppStore((s) => s.theme);
+  const setServerAiAvailable = useAppStore((s) => s.setServerAiAvailable);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/health')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((json: { aiConfigured?: boolean } | null) => {
+        if (active && json) {
+          setServerAiAvailable(Boolean(json.aiConfigured));
+        }
+      })
+      .catch(() => {
+        // offline or unit mode
+      });
+    return () => {
+      active = false;
+    };
+  }, [setServerAiAvailable]);
 
   const renderPage = () => {
     switch (activePage) {
@@ -65,6 +86,8 @@ export default function App() {
         return <AssistantPage />;
       case 'achievements':
         return <AchievementsPage />;
+      case 'integrations':
+        return <IntegrationsPage />;
       case 'settings':
         return <SettingsPage />;
       default:
@@ -77,6 +100,8 @@ export default function App() {
       {renderPage()}
       <CommandPalette />
       <CreateOrderModal />
+      <OrderDetailModal />
+      <OrderProgressModal />
       <CreateBusinessModal />
       <ToastContainer />
     </AppShell>

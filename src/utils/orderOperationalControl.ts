@@ -284,11 +284,15 @@ export function getStageOperationalControlSpec(params: {
       const stockProof = order.verificationEvidence?.supplier_stock;
       const marginProof = order.verificationEvidence?.margin;
 
+      const isClaimPendingAdmin =
+        order.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' && order.paymentStatus !== 'PAID';
       const payDesc = payDone && payProof
         ? `${payProof.summary} (Bukti: ${payProof.evidenceRef})`
-        : paymentEvaluation.paymentPath === 'COD'
-          ? `Metode COD · Skor Risiko ${paymentEvaluation.riskScore}/100 (${codRiskMeta.label}) · Eksposur RTS ${formatIDR(paymentEvaluation.estimatedTotalRtsExposure)}. ${payAudit.auditDetail}`
-          : `${methodLabel} · Status: ${formatPaymentStatusLabel(order.paymentStatus)}. ${payAudit.auditDetail}`;
+        : isClaimPendingAdmin
+          ? `Klaim pembayaran masuk dari chat pelanggan (AI Agent) — butuh konfirmasi mutasi manual Admin. ${order.paymentClaimNote || ''}`
+          : paymentEvaluation.paymentPath === 'COD'
+            ? `Metode COD · Skor Risiko ${paymentEvaluation.riskScore}/100 (${codRiskMeta.label}) · Eksposur RTS ${formatIDR(paymentEvaluation.estimatedTotalRtsExposure)}. ${payAudit.auditDetail}`
+            : `${methodLabel} · Status: ${formatPaymentStatusLabel(order.paymentStatus)}. ${payAudit.auditDetail}`;
 
       const workflowSteps: StageWorkflowStep[] = [
         {
@@ -299,9 +303,11 @@ export function getStageOperationalControlSpec(params: {
           status: payDone ? 'done' : 'pending',
           statusLabel: payDone
             ? 'Terpenuhi'
-            : hasPaymentPass
-              ? 'Siap Disahkan'
-              : 'Belum Terpenuhi',
+            : isClaimPendingAdmin
+              ? 'Konfirmasi Admin'
+              : hasPaymentPass
+                ? 'Siap Disahkan'
+                : 'Belum Terpenuhi',
           controlType: 'VERIFY_PAYMENT_OR_COD',
           requiredForNextStage: true,
         },
@@ -347,14 +353,30 @@ export function getStageOperationalControlSpec(params: {
             stockDone && stockProof
               ? `${stockProof.summary} (Bukti: ${stockProof.evidenceRef})`
               : stockAudit.auditDetail,
-          status: stockDone ? 'done' : 'pending',
+          status: stockDone
+            ? 'done'
+            : order.stockCheckStatus === 'STOCK_EMPTY' || order.stockCheckStatus === 'STOCK_PARTIAL'
+              ? 'blocked'
+              : 'pending',
           statusLabel: stockDone
             ? 'Terpenuhi'
-            : stockAudit.autoPassed
-              ? 'Siap Diaudit'
-              : 'Wajib Cek WA Supplier',
+            : order.stockCheckStatus === 'WAITING_SUPPLIER'
+              ? 'Menunggu Supplier'
+              : order.stockCheckStatus === 'STOCK_EMPTY'
+                ? 'Stok Kosong'
+                : order.stockCheckStatus === 'STOCK_PARTIAL'
+                  ? 'Stok Kurang'
+                  : stockAudit.autoPassed
+                    ? 'Siap Diaudit'
+                    : 'Wajib Cek WA Supplier',
           controlType: 'AUDIT_SUPPLIER_STOCK',
           requiredForNextStage: true,
+          blockReason:
+            order.stockCheckStatus === 'STOCK_EMPTY'
+              ? 'Stok supplier kosong. Alihkan ke supplier cadangan atau hubungi pembeli.'
+              : order.stockCheckStatus === 'STOCK_PARTIAL'
+                ? 'Stok supplier kurang dari pesanan. Pilih supplier cadangan atau konfirmasi pembeli.'
+                : null,
         },
         {
           id: 'step-ver-margin',

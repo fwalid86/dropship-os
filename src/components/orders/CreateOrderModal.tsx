@@ -1,9 +1,10 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { AlertTriangle, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, RefreshCw, ShieldAlert, Truck } from 'lucide-react';
 import { useAppStore } from '../../stores/useAppStore';
+import { OrderRajaOngkirCheck, RajaOngkirServiceRate } from '../../types/domain';
 import { detectDuplicateOrder, calculateUnitEconomics } from '../../utils/businessLogic';
 import { formatIDR } from '../../utils/formatters';
 import {
@@ -12,6 +13,14 @@ import {
   PAYMENT_METHOD_LIST,
   PAYMENT_METHOD_META,
 } from '../../utils/paymentCodRisk';
+import {
+  calculateOrderWeightGrams,
+  computeSandboxRajaOngkirRates,
+  findRajaOngkirCity,
+  findRajaOngkirCityById,
+  inferCourierCodeFromProvider,
+  RAJAONGKIR_CITIES,
+} from '../../utils/rajaongkir';
 import { Button, Modal } from '../ui/Primitives';
 
 const orderSchema = z.object({
@@ -135,6 +144,100 @@ export function CreateOrderModal() {
   }, [selectedProduct, selectedVariant, selectedChannel, supplierLink, watchedQty, watchedDiscount, watchedShipping]);
 
   const selectedCustomer = bizCustomers.find((c) => c.id === watchedCustomerId);
+  const selectedSupplier = suppliers.find((s) => s.id === watchedSupplierId);
+
+  const [destCityId, setDestCityId] = useState<string>('153');
+  const [checkingOngkir, setCheckingOngkir] = useState(false);
+  const [ongkirRates, setOngkirRates] = useState<RajaOngkirServiceRate[]>([]);
+  const [ongkirMode, setOngkirMode] = useState<'LIVE' | 'SANDBOX'>('SANDBOX');
+  const [selectedRajaOngkirCheck, setSelectedRajaOngkirCheck] = useState<
+    OrderRajaOngkirCheck | undefined
+  >(undefined);
+
+  useEffect(() => {
+    if (selectedCustomer?.city) {
+      setDestCityId(findRajaOngkirCity(selectedCustomer.city).cityId);
+    }
+    setOngkirRates([]);
+    setSelectedRajaOngkirCheck(undefined);
+  }, [selectedCustomer?.city, selectedCustomer?.id]);
+
+  const originCity = useMemo(
+    () => findRajaOngkirCity(selectedSupplier?.city || 'Bandung'),
+    [selectedSupplier?.city]
+  );
+  const destCity = useMemo(
+    () => findRajaOngkirCityById(destCityId) || RAJAONGKIR_CITIES[0],
+    [destCityId]
+  );
+  const estimatedWeightGrams = useMemo(
+    () =>
+      calculateOrderWeightGrams(
+        [{ productId: selectedProduct?.id || '', quantity: watchedQty }],
+        bizProducts
+      ),
+    [selectedProduct?.id, watchedQty, bizProducts]
+  );
+
+  const handleCheckRajaOngkir = async () => {
+    setCheckingOngkir(true);
+    const courierCode = inferCourierCodeFromProvider(watchedProvider || 'JNE Reguler');
+    try {
+      const resp = await fetch('/api/logistics/rajaongkir/cost', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          originCityId: originCity.cityId,
+          destinationCityId: destCity.cityId,
+          weightGrams: estimatedWeightGrams,
+          courierCode,
+        }),
+      });
+      if (resp.ok) {
+        const json = (await resp.json()) as {
+          mode?: 'LIVE' | 'SANDBOX';
+          results?: RajaOngkirServiceRate[];
+        };
+        if (json.results && json.results.length > 0) {
+          setOngkirRates(json.results);
+          setOngkirMode(json.mode || 'SANDBOX');
+          return;
+        }
+      }
+    } catch {
+      // fallback
+    } finally {
+      setCheckingOngkir(false);
+    }
+    setOngkirRates(
+      computeSandboxRajaOngkirRates({
+        originCityId: originCity.cityId,
+        destinationCityId: destCity.cityId,
+        weightGrams: estimatedWeightGrams,
+        courierCode,
+      })
+    );
+    setOngkirMode('SANDBOX');
+  };
+
+  const applyRajaOngkirOption = (rate: RajaOngkirServiceRate) => {
+    const label = `${rate.courierName} ${rate.service}`;
+    setValue('shippingProvider', label);
+    setValue('shippingFeeCharged', rate.cost);
+    setSelectedRajaOngkirCheck({
+      originCityId: originCity.cityId,
+      originCityName: originCity.cityName,
+      destinationCityId: destCity.cityId,
+      destinationCityName: destCity.cityName,
+      weightGrams: estimatedWeightGrams,
+      courierCode: rate.courierCode,
+      serviceName: rate.service,
+      estimatedCost: rate.cost,
+      etd: rate.etd,
+      mode: ongkirMode,
+      checkedAt: new Date().toISOString(),
+    });
+  };
 
   const liveCodRisk = useMemo(() => {
     if (!preview || !selectedCustomer || !selectedChannel) return null;
@@ -194,9 +297,12 @@ export function CreateOrderModal() {
       paymentStatus: data.paymentStatus,
       paymentMethod: data.paymentMethod,
       notes: data.notes,
+      rajaongkirCheck: selectedRajaOngkirCheck,
     });
     if (created) {
       reset();
+      setOngkirRates([]);
+      setSelectedRajaOngkirCheck(undefined);
       setOpen(false);
       setActivePage('orders');
     }
@@ -434,12 +540,92 @@ export function CreateOrderModal() {
               className="w-full px-3 py-2 rounded-lg text-sm bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
             >
               <option value="JNE Reguler">JNE Reguler</option>
+              <option value="JNE REG">JNE REG</option>
+              <option value="JNE YES">JNE YES</option>
+              <option value="JNE OKE">JNE OKE</option>
+              <option value="SiCepat REG">SiCepat REG</option>
               <option value="SiCepat BEST">SiCepat BEST</option>
-              <option value="J&T Express">J&T Express</option>
+              <option value="J&T Express">J&amp;T Express</option>
+              <option value="J&T Express EZ">J&amp;T Express EZ</option>
               <option value="Anteraja">Anteraja</option>
+              <option value="Anteraja REG">Anteraja REG</option>
               <option value="SPX Standard">SPX Standard</option>
             </select>
           </div>
+        </div>
+
+        {/* RajaOngkir Calculator inside Create Order */}
+        <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+              <Truck className="w-3.5 h-3.5 text-blue-500" />
+              <span>
+                Cek Ongkir RajaOngkir ({originCity.cityName} &rarr; {destCity.cityName} ·{' '}
+                {estimatedWeightGrams}g)
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              data-testid="create-order-cek-ongkir"
+              disabled={checkingOngkir}
+              onClick={() => void handleCheckRajaOngkir()}
+            >
+              <RefreshCw className={`w-3 h-3 ${checkingOngkir ? 'animate-spin' : ''}`} />
+              <span>{checkingOngkir ? 'Mengecek...' : 'Cek Ongkir'}</span>
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
+            <div>
+              <label htmlFor="create-order-dest-city" className="block text-[11px] text-slate-500 mb-1">
+                Kota Tujuan RajaOngkir
+              </label>
+              <select
+                id="create-order-dest-city"
+                value={destCityId}
+                onChange={(e) => setDestCityId(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+              >
+                {RAJAONGKIR_CITIES.map((c) => (
+                  <option key={c.cityId} value={c.cityId}>
+                    {c.cityName} ({c.province})
+                  </option>
+                ))}
+              </select>
+            </div>
+            {selectedRajaOngkirCheck && (
+              <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400">
+                Tarif terpilih: {selectedRajaOngkirCheck.courierCode.toUpperCase()}{' '}
+                {selectedRajaOngkirCheck.serviceName} ·{' '}
+                {formatIDR(selectedRajaOngkirCheck.estimatedCost)} ({selectedRajaOngkirCheck.etd})
+              </div>
+            )}
+          </div>
+
+          {ongkirRates.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5" data-testid="create-order-ongkir-rates">
+              {ongkirRates.map((rate) => (
+                <button
+                  key={`${rate.courierCode}-${rate.service}`}
+                  type="button"
+                  onClick={() => applyRajaOngkirOption(rate)}
+                  className="text-left p-2 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 hover:border-blue-500 cursor-pointer flex items-center justify-between gap-2"
+                >
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-white">
+                      {rate.courierName} {rate.service}
+                    </div>
+                    <div className="text-[11px] text-slate-400">ETD {rate.etd}</div>
+                  </div>
+                  <span className="font-mono font-bold text-blue-600 dark:text-blue-400 tabular-nums">
+                    {formatIDR(rate.cost)}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         <div>

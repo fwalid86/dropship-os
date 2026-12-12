@@ -10,6 +10,7 @@ export type NavPage =
   | 'channels'
   | 'marketing'
   | 'inbox'
+  | 'integrations'
   | 'analytics'
   | 'finance'
   | 'team'
@@ -284,6 +285,50 @@ export interface OrderStatusHistory {
   timestamp: string;
 }
 
+export interface RajaOngkirCity {
+  cityId: string;
+  cityName: string;
+  province: string;
+  type: 'Kota' | 'Kabupaten';
+  postalCode?: string;
+}
+
+export interface RajaOngkirServiceRate {
+  courierCode: 'jne' | 'sicepat' | 'jnt' | 'pos' | 'tiki' | 'anteraja';
+  courierName: string;
+  service: string;
+  description: string;
+  cost: number;
+  etd: string;
+}
+
+export interface OrderRajaOngkirCheck {
+  originCityId: string;
+  originCityName: string;
+  destinationCityId: string;
+  destinationCityName: string;
+  weightGrams: number;
+  courierCode: string;
+  serviceName: string;
+  estimatedCost: number;
+  etd: string;
+  mode: 'LIVE' | 'SANDBOX';
+  checkedAt: string;
+}
+
+export type SupplierStockCheckStatus =
+  | 'IDLE'
+  | 'WAITING_SUPPLIER'
+  | 'STOCK_READY'
+  | 'STOCK_EMPTY'
+  | 'STOCK_PARTIAL';
+
+export type CustomerPaymentClaimStatus =
+  | 'NONE'
+  | 'CLAIMED_PENDING_ADMIN'
+  | 'ADMIN_CONFIRMED'
+  | 'ADMIN_REJECTED';
+
 export interface Order {
   id: string;
   businessId: string;
@@ -307,6 +352,17 @@ export interface Order {
   downPaymentAmount?: number;
   codVerifiedAt?: string;
   codVerificationNote?: string;
+  paymentClaimStatus?: CustomerPaymentClaimStatus;
+  paymentClaimedAt?: string;
+  paymentClaimNote?: string;
+  paymentAdminConfirmedAt?: string;
+  paymentAdminConfirmedBy?: string;
+  stockCheckStatus?: SupplierStockCheckStatus;
+  stockCheckRequestedAt?: string;
+  stockCheckRespondedAt?: string;
+  stockCheckAvailableQty?: number;
+  stockCheckSummary?: string;
+  rajaongkirCheck?: OrderRajaOngkirCheck;
   fulfillmentStatus: OrderStatus;
   shippingProvider: string;
   trackingNumber: string;
@@ -421,6 +477,50 @@ export interface ContentCalendarItem {
   copyText: string;
 }
 
+export type AiAgentDetectedIntent =
+  | 'CUSTOMER_PAYMENT_CONFIRMATION'
+  | 'CUSTOMER_COD_READY'
+  | 'CUSTOMER_ORDER_STATUS'
+  | 'CUSTOMER_STOCK_INQUIRY'
+  | 'CUSTOMER_CANCEL_OR_COMPLAINT'
+  | 'SUPPLIER_STOCK_READY'
+  | 'SUPPLIER_STOCK_EMPTY'
+  | 'SUPPLIER_STOCK_PARTIAL'
+  | 'SUPPLIER_TRACKING_NUMBER'
+  | 'SUPPLIER_PO_CONFIRMED'
+  | 'GENERAL';
+
+export interface AiChatAgentConfig {
+  enabled: boolean;
+  autoReplyCustomer: boolean;
+  autoReplySupplier: boolean;
+  autoProcessPaymentClaim: boolean;
+  autoParseSupplierStock: boolean;
+  autoApplyCodConfirm: boolean;
+  autoExtractTrackingNumber: boolean;
+  preferredEngine: 'AUTO' | 'GEMINI_AI' | 'RULE_ENGINE';
+  disabledConversationIds: string[];
+}
+
+export interface AiAgentExecutionLog {
+  id: string;
+  businessId: string;
+  timestamp: string;
+  conversationId: string;
+  partyType: CommunicationPartyType;
+  partyName: string;
+  relatedOrderId?: string;
+  relatedOrderNumber?: string;
+  inboundText: string;
+  detectedIntent: AiAgentDetectedIntent;
+  confidence: number;
+  engine: 'GEMINI_AI' | 'RULE_ENGINE';
+  actionsTaken: string[];
+  autoReplySent?: string;
+  requiresAdminConfirm?: boolean;
+  adminConfirmResolved?: boolean;
+}
+
 export interface ConversationMessage {
   id: string;
   sender: 'CUSTOMER' | 'SUPPLIER' | 'AGENT';
@@ -433,6 +533,9 @@ export interface ConversationMessage {
   deliveryStatus?: 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
   intent?: WaIntentCategory;
   relatedOrderNumber?: string;
+  handledByAi?: boolean;
+  aiIntent?: AiAgentDetectedIntent;
+  aiConfidence?: number;
 }
 
 export interface Conversation {
@@ -711,4 +814,6 @@ export interface DropshipStateData {
   automationLogs?: PaymentAutomationRunLog[];
   communicationConfig?: CommunicationGatewayConfig;
   communicationLogs?: CommunicationDispatchLog[];
+  aiAgentConfig?: AiChatAgentConfig;
+  aiAgentLogs?: AiAgentExecutionLog[];
 }

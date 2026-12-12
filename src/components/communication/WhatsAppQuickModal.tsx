@@ -221,10 +221,10 @@ export function WhatsAppQuickModal({
 
   if (!context) return null;
 
-  const canMarkSupplierStock =
+  const isSupplierStockInquiry =
     Boolean(order) &&
     context.partyType === 'SUPPLIER' &&
-    (intent === 'TANYA_STOK' || intent === 'KIRIM_PO');
+    intent === 'TANYA_STOK';
 
   const canMarkCodConfirm =
     Boolean(order) &&
@@ -251,11 +251,7 @@ export function WhatsAppQuickModal({
         templateName: cloudPreview?.templateName,
         templateVariables: cloudPreview?.variables,
         markWaVerification:
-          markVerifiedAfterSend && canMarkSupplierStock
-            ? 'SUPPLIER_STOCK'
-            : markVerifiedAfterSend && canMarkCodConfirm
-              ? 'COD_CONFIRM'
-              : undefined,
+          markVerifiedAfterSend && canMarkCodConfirm ? 'COD_CONFIRM' : undefined,
       });
       onClose();
     } finally {
@@ -382,7 +378,18 @@ export function WhatsAppQuickModal({
           </div>
         )}
 
-        {(canMarkSupplierStock || canMarkCodConfirm) && (
+        {isSupplierStockInquiry && (
+          <div className="p-2.5 rounded-lg bg-blue-500/10 border border-blue-500/30 space-y-1">
+            <div className="font-semibold text-blue-700 dark:text-blue-300">
+              Alur Cek Stok 2 Arah (Menunggu Respons Supplier)
+            </div>
+            <div className="text-[11px] text-slate-600 dark:text-slate-300">
+              Setelah pesan terkirim, pesanan otomatis berstatus Menunggu Supplier. Saat supplier membalas via WhatsApp, Agen AI Chat mendeteksi apakah stok Ready, Kurang, atau Kosong sebelum PO dapat diterbitkan.
+            </div>
+          </div>
+        )}
+
+        {canMarkCodConfirm && (
           <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 cursor-pointer">
             <input
               type="checkbox"
@@ -393,11 +400,7 @@ export function WhatsAppQuickModal({
             <div>
               <div className="font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
                 <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {canMarkSupplierStock
-                    ? 'Catat bukti cek stok WhatsApp ke Checklist Verifikasi Pesanan'
-                    : 'Catat bukti konfirmasi COD WhatsApp ke Validasi Pembayaran'}
-                </span>
+                <span>Catat bukti konfirmasi COD WhatsApp ke Validasi Pembayaran</span>
               </div>
               <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
                 Setelah pesan terkirim, ID pengiriman gateway otomatis disimpan sebagai bukti audit proses pesanan.
