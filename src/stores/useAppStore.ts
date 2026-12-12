@@ -4,6 +4,7 @@ import { repository } from '../services/repository';
 import {
   AiChatMessage,
   BuildingId,
+  Business,
   Campaign,
   ContentCalendarItem,
   Customer,
@@ -13,13 +14,17 @@ import {
   FinanceTransaction,
   NavPage,
   Order,
+  OrderPaymentMethod,
   OrderStatus,
+  PaymentAutomationRuleConfig,
+  PaymentAutomationRunLog,
   Product,
   PurchaseOrder,
   SalesChannel,
   Supplier,
   TeamTask,
   ToastMessage,
+  VerificationCheckKey,
   WorldConfiguration,
 } from '../types/domain';
 import {
@@ -27,6 +32,19 @@ import {
   canAwardXpForEvent,
   isValidOrderTransition,
 } from '../utils/businessLogic';
+import {
+  DEFAULT_PAYMENT_AUTOMATION_CONFIG,
+  evaluateSingleOrderAutomation,
+  OrderAutomationDecision,
+  planBatchPaymentAutomation,
+  VerificationProcessKey,
+} from '../utils/paymentValidationAutomation';
+import {
+  buildNewBusinessUnit,
+  buildStarterChannelsForBusiness,
+  BusinessUnitInput,
+  validateBusinessUnitInput,
+} from '../utils/businessUnit';
 import { formatIDR } from '../utils/formatters';
 
 interface AppUiState {
@@ -35,10 +53,12 @@ interface AppUiState {
   selectedOrderId: string | null;
   selectedCustomerId: string | null;
   selectedPoId: string | null;
+  selectedHubSupplierId: string;
   theme: 'dark' | 'light';
   sidebarCollapsed: boolean;
   commandPaletteOpen: boolean;
   quickCreateOrderOpen: boolean;
+  createBusinessOpen: boolean;
   toasts: ToastMessage[];
   active3DPulse: { buildingId: BuildingId; label: string; timestamp: number } | null;
 }
@@ -49,12 +69,15 @@ interface AppStore extends DropshipStateData, AppUiState {
   setSelectedOrderId: (id: string | null) => void;
   setSelectedCustomerId: (id: string | null) => void;
   setSelectedPoId: (id: string | null) => void;
+  setSelectedHubSupplierId: (supplierId: string) => void;
   toggleTheme: () => void;
   setTheme: (theme: 'dark' | 'light') => void;
   toggleSidebar: () => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setQuickCreateOrderOpen: (open: boolean) => void;
+  setCreateBusinessOpen: (open: boolean) => void;
   setActiveBusinessId: (businessId: string) => void;
+  addBusiness: (input: BusinessUnitInput) => Business | null;
   pushToast: (toast: Omit<ToastMessage, 'id'>) => void;
   dismissToast: (id: string) => void;
   markNotificationRead: (id: string) => void;
@@ -88,9 +111,28 @@ interface AppStore extends DropshipStateData, AppUiState {
     shippingProvider: string;
     notes?: string;
     paymentStatus: Order['paymentStatus'];
+    paymentMethod?: OrderPaymentMethod;
   }) => Order | null;
   advanceOrderStatus: (orderId: string, nextStatus: OrderStatus, note?: string, trackingNumber?: string) => boolean;
   updateOrderNotes: (orderId: string, internalNotes: string) => void;
+  toggleOrderVerificationCheck: (orderId: string, key: VerificationCheckKey) => void;
+  setOrderVerificationChecks: (orderId: string, keys: VerificationCheckKey[]) => void;
+  updateOrderPaymentValidation: (
+    orderId: string,
+    patch: {
+      paymentStatus?: Order['paymentStatus'];
+      paymentMethod?: OrderPaymentMethod;
+      paymentReference?: string;
+      downPaymentAmount?: number;
+      codVerified?: boolean;
+      note?: string;
+      markPaymentCheckDone?: boolean;
+      advanceToVerified?: boolean;
+      shippingAddressNote?: string;
+    }
+  ) => void;
+  updatePaymentAutomationConfig: (patch: Partial<PaymentAutomationRuleConfig>) => void;
+  runPaymentAutomationBatch: (targetProcessKey?: VerificationProcessKey) => PaymentAutomationRunLog | null;
 
   // Fulfillment / PO
   generatePurchaseOrder: (supplierId: string, orderIds: string[], instructions?: string) => PurchaseOrder | null;
@@ -140,11 +182,86 @@ interface AppStore extends DropshipStateData, AppUiState {
 function getInitialData(): DropshipStateData {
   const saved = repository.load();
   if (saved && Array.isArray(saved.orders) && saved.orders.length > 0) {
-    return saved;
+    return {
+      ...saved,
+      paymentAutomation: {
+        ...DEFAULT_PAYMENT_AUTOMATION_CONFIG,
+        ...(saved.paymentAutomation || {}),
+      },
+      automationLogs: saved.automationLogs || [],
+    };
   }
-  const seeded = createSeedData();
+  const seeded: DropshipStateData = {
+    ...createSeedData(),
+    paymentAutomation: DEFAULT_PAYMENT_AUTOMATION_CONFIG,
+    automationLogs: [],
+  };
   repository.save(seeded);
   return seeded;
+}
+
+function applyAutomationDecisionToOrder(
+  order: Order,
+  decision: OrderAutomationDecision,
+  actorName: string,
+  nowIso: string
+): Order {
+  const nextChecklist = { ...(order.verificationChecklist || {}) };
+  for (const key of decision.markChecks) {
+    nextChecklist[key] = true;
+  }
+
+  const nextHistory = [...order.statusHistory];
+  let currentStatus = order.fulfillmentStatus;
+
+  if (decision.intermediateStatus && currentStatus !== decision.intermediateStatus) {
+    nextHistory.push({
+      id: `osh-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      fromStatus: currentStatus,
+      toStatus: decision.intermediateStatus,
+      changedBy: `${actorName} (Auto-Pilot)`,
+      note: 'Masuk antrean verifikasi otomatis',
+      timestamp: nowIso,
+    });
+    currentStatus = decision.intermediateStatus;
+  }
+
+  if (currentStatus !== decision.nextStatus) {
+    nextHistory.push({
+      id: `osh-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      fromStatus: currentStatus,
+      toStatus: decision.nextStatus,
+      changedBy: `${actorName} (Auto-Pilot)`,
+      note: decision.historyNote,
+      timestamp: nowIso,
+    });
+  } else {
+    nextHistory.push({
+      id: `osh-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      fromStatus: currentStatus,
+      toStatus: currentStatus,
+      changedBy: `${actorName} (Auto-Pilot)`,
+      note: decision.historyNote,
+      timestamp: nowIso,
+    });
+  }
+
+  const nextInternalNotes =
+    decision.actionKind === 'AUTO_COD_HIGH_HOLD' &&
+    !order.internalNotes.includes('[AUTO-GUARD COD TINGGI]')
+      ? `${order.internalNotes ? `${order.internalNotes}\n` : ''}${decision.historyNote}`
+      : order.internalNotes;
+
+  return {
+    ...order,
+    fulfillmentStatus: decision.nextStatus,
+    paymentReference: decision.paymentReference ?? order.paymentReference,
+    codVerifiedAt: decision.setCodVerified ? nowIso : order.codVerifiedAt,
+    codVerificationNote: decision.codNote ?? order.codVerificationNote,
+    verificationChecklist: nextChecklist,
+    internalNotes: nextInternalNotes,
+    statusHistory: nextHistory,
+  };
 }
 
 function persistSlice(state: DropshipStateData): void {
@@ -170,6 +287,8 @@ function persistSlice(state: DropshipStateData): void {
     world: state.world,
     aiMessages: state.aiMessages,
     notifications: state.notifications,
+    paymentAutomation: state.paymentAutomation ?? DEFAULT_PAYMENT_AUTOMATION_CONFIG,
+    automationLogs: state.automationLogs ?? [],
   };
   repository.save(dataOnly);
 }
@@ -271,15 +390,17 @@ const initialData = getInitialData();
 
 export const useAppStore = create<AppStore>((set, get) => ({
   ...initialData,
-  activePage: 'overview',
+  activePage: 'payment-validation',
   selectedSupplierId: null,
   selectedOrderId: null,
   selectedCustomerId: null,
   selectedPoId: null,
+  selectedHubSupplierId: 'ALL',
   theme: 'dark',
   sidebarCollapsed: false,
   commandPaletteOpen: false,
   quickCreateOrderOpen: false,
+  createBusinessOpen: false,
   toasts: [],
   active3DPulse: null,
 
@@ -288,6 +409,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setSelectedOrderId: (id) => set({ selectedOrderId: id }),
   setSelectedCustomerId: (id) => set({ selectedCustomerId: id }),
   setSelectedPoId: (id) => set({ selectedPoId: id }),
+  setSelectedHubSupplierId: (supplierId) =>
+    set({ selectedHubSupplierId: supplierId || 'ALL' }),
 
   toggleTheme: () => {
     const next = get().theme === 'dark' ? 'light' : 'dark';
@@ -304,6 +427,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
   setQuickCreateOrderOpen: (open) => set({ quickCreateOrderOpen: open }),
+  setCreateBusinessOpen: (open) => set({ createBusinessOpen: open }),
 
   setActiveBusinessId: (businessId) => {
     set((s) => {
@@ -314,6 +438,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         selectedSupplierId: null,
         selectedCustomerId: null,
         selectedPoId: null,
+        selectedHubSupplierId: 'ALL',
       };
       persistSlice(next);
       return next;
@@ -323,6 +448,42 @@ export const useAppStore = create<AppStore>((set, get) => ({
       description: 'Menampilkan data operasional bisnis terpilih.',
       variant: 'info',
     });
+  },
+
+  addBusiness: (input) => {
+    const state = get();
+    const errors = validateBusinessUnitInput(input, state.businesses);
+    if (Object.keys(errors).length > 0) {
+      return null;
+    }
+
+    const nowIso = new Date().toISOString();
+    const newBiz = buildNewBusinessUnit(input, state.businesses, nowIso);
+    const starterChannels = buildStarterChannelsForBusiness(newBiz, nowIso);
+
+    set((s) => {
+      const next = {
+        ...s,
+        businesses: [...s.businesses, newBiz],
+        channels: [...s.channels, ...starterChannels],
+        activeBusinessId: newBiz.id,
+        selectedOrderId: null,
+        selectedSupplierId: null,
+        selectedCustomerId: null,
+        selectedPoId: null,
+        selectedHubSupplierId: 'ALL',
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    get().pushToast({
+      title: 'Unit Bisnis Ditambahkan',
+      description: `${newBiz.name} (${newBiz.city}) aktif beserta ${starterChannels.length} kanal penjualan awal.`,
+      variant: 'success',
+    });
+
+    return newBiz;
   },
 
   pushToast: (toast) => {
@@ -410,6 +571,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         ...s,
         suppliers: s.suppliers.filter((sup) => sup.id !== id),
         selectedSupplierId: s.selectedSupplierId === id ? null : s.selectedSupplierId,
+        selectedHubSupplierId: s.selectedHubSupplierId === id ? 'ALL' : s.selectedHubSupplierId,
       };
       persistSlice(next);
       return next;
@@ -600,6 +762,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
       adCostAttributed: product.estimatedAdCostPerUnit * input.quantity,
       totalOrderValue,
       paymentStatus: input.paymentStatus,
+      paymentMethod:
+        input.paymentMethod ??
+        (input.paymentStatus === 'UNPAID'
+          ? 'COD'
+          : channel.type === 'Website'
+            ? 'VIRTUAL_ACCOUNT'
+            : channel.type === 'WhatsApp' || channel.type === 'Manual Sales'
+              ? 'QRIS_EWALLET'
+              : 'MARKETPLACE_ESCROW'),
       fulfillmentStatus: 'NEW',
       shippingProvider: input.shippingProvider,
       trackingNumber: '',
@@ -618,6 +789,39 @@ export const useAppStore = create<AppStore>((set, get) => ({
       isDemoData: false,
     };
 
+    const autoConfig = state.paymentAutomation ?? DEFAULT_PAYMENT_AUTOMATION_CONFIG;
+    let finalOrder = newOrder;
+    let autoLogEntry: PaymentAutomationRunLog | null = null;
+
+    if (autoConfig.enabledOnOrderCreate) {
+      const bizOrders = state.orders.filter((o) => o.businessId === state.activeBusinessId);
+      const decision = evaluateSingleOrderAutomation({
+        order: newOrder,
+        allBusinessOrders: [newOrder, ...bizOrders],
+        customer,
+        suppliers: state.suppliers.filter((sup) => sup.businessId === state.activeBusinessId),
+        products: state.products.filter((p) => p.businessId === state.activeBusinessId),
+        config: autoConfig,
+        nowIso: now,
+      });
+      if (decision) {
+        finalOrder = applyAutomationDecisionToOrder(newOrder, decision, state.player.ownerName, now);
+        autoLogEntry = {
+          id: `autolog-${Date.now()}`,
+          businessId: state.activeBusinessId,
+          timestamp: now,
+          trigger: 'ORDER_CREATED',
+          processLabel: 'Otomasi Order Masuk',
+          processedCount: 1,
+          autoReleasedCount: decision.actionKind === 'AUTO_PREPAID_RELEASE' ? 1 : 0,
+          codAutoApprovedCount: decision.actionKind === 'AUTO_COD_LOW_APPROVE' ? 1 : 0,
+          highRiskHeldCount: decision.actionKind === 'AUTO_COD_HIGH_HOLD' ? 1 : 0,
+          expiredCancelledCount: 0,
+          details: [`${finalOrder.orderNumber}: ${decision.historyNote}`],
+        };
+      }
+    }
+
     set((s) => {
       const eventPatch = applyDomainEvent(s, {
         type: 'ORDER_CREATED',
@@ -632,12 +836,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
       const next = {
         ...s,
         ...eventPatch,
-        orders: [newOrder, ...s.orders],
+        orders: [finalOrder, ...s.orders],
+        automationLogs: autoLogEntry
+          ? [autoLogEntry, ...(s.automationLogs || [])].slice(0, 20)
+          : s.automationLogs || [],
         notifications: [
           {
             id: `notif-${Date.now()}`,
             title: `Pesanan Baru ${orderNumber}`,
-            message: `${customer.name} memesan ${product.name} (${input.quantity}x)`,
+            message: autoLogEntry
+              ? `${customer.name} (${formatIDR(totalOrderValue)}) · ${autoLogEntry.details[0]}`
+              : `${customer.name} memesan ${product.name} (${input.quantity}x)`,
             timestamp: now,
             read: false,
             module: 'orders' as NavPage,
@@ -651,11 +860,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
     get().pushToast({
       title: `Pesanan ${orderNumber} Dibuat`,
-      description: `Total ${formatIDR(totalOrderValue)} · +25 XP`,
+      description: autoLogEntry
+        ? `Auto-Pilot Validasi: ${finalOrder.fulfillmentStatus} · +25 XP`
+        : `Total ${formatIDR(totalOrderValue)} · +25 XP`,
       variant: 'success',
     });
 
-    return newOrder;
+    return finalOrder;
   },
 
   advanceOrderStatus: (orderId, nextStatus, note, trackingNumber) => {
@@ -812,6 +1023,256 @@ export const useAppStore = create<AppStore>((set, get) => ({
       return next;
     });
     get().pushToast({ title: 'Catatan Internal Tersimpan', variant: 'success' });
+  },
+
+  toggleOrderVerificationCheck: (orderId, key) => {
+    set((s) => {
+      const next = {
+        ...s,
+        orders: s.orders.map((o) => {
+          if (o.id !== orderId) return o;
+          const prevChecklist = o.verificationChecklist || {};
+          return {
+            ...o,
+            verificationChecklist: {
+              ...prevChecklist,
+              [key]: !prevChecklist[key],
+            },
+          };
+        }),
+      };
+      persistSlice(next);
+      return next;
+    });
+  },
+
+  setOrderVerificationChecks: (orderId, keys) => {
+    set((s) => {
+      const next = {
+        ...s,
+        orders: s.orders.map((o) => {
+          if (o.id !== orderId) return o;
+          const nextChecklist = { ...(o.verificationChecklist || {}) };
+          for (const k of keys) {
+            nextChecklist[k] = true;
+          }
+          return {
+            ...o,
+            verificationChecklist: nextChecklist,
+          };
+        }),
+      };
+      persistSlice(next);
+      return next;
+    });
+    get().pushToast({
+      title: 'Checklist Verifikasi Diperbarui',
+      description: `${keys.length} poin pemeriksaan lolos audit otomatis telah dicentang.`,
+      variant: 'info',
+    });
+  },
+
+  updateOrderPaymentValidation: (orderId, patch) => {
+    const now = new Date().toISOString();
+    const state = get();
+    const target = state.orders.find((o) => o.id === orderId);
+    if (!target) return;
+
+    set((s) => {
+      const updatedOrders = s.orders.map((o) => {
+        if (o.id !== orderId) return o;
+        const nextChecklist = { ...(o.verificationChecklist || {}) };
+        if (patch.markPaymentCheckDone) {
+          nextChecklist.payment = true;
+        }
+        const historyNote =
+          patch.note ||
+          (patch.paymentStatus === 'PAID'
+            ? `Pembayaran dikonfirmasi lunas (${patch.paymentMethod || o.paymentMethod || 'TRANSFER'})`
+            : patch.codVerified
+              ? 'Verifikasi kesiapan COD & alamat pembeli disetujui'
+              : patch.downPaymentAmount
+                ? `DP keamanan COD tercatat sebesar ${formatIDR(patch.downPaymentAmount)}`
+                : 'Pembaruan validasi pembayaran');
+
+        let nextStatus = o.fulfillmentStatus;
+        const nextHistory = [...o.statusHistory];
+
+        if (
+          patch.advanceToVerified &&
+          (o.fulfillmentStatus === 'NEW' || o.fulfillmentStatus === 'VERIFICATION')
+        ) {
+          if (o.fulfillmentStatus === 'NEW') {
+            nextHistory.push({
+              id: `osh-${Date.now()}-v1`,
+              fromStatus: 'NEW',
+              toStatus: 'VERIFICATION',
+              changedBy: s.player.ownerName,
+              note: 'Proses verifikasi pembayaran selesai',
+              timestamp: now,
+            });
+          }
+          nextStatus = 'VERIFIED';
+          nextHistory.push({
+            id: `osh-${Date.now()}-v2`,
+            fromStatus: o.fulfillmentStatus === 'NEW' ? 'VERIFICATION' : o.fulfillmentStatus,
+            toStatus: 'VERIFIED',
+            changedBy: s.player.ownerName,
+            note: historyNote,
+            timestamp: now,
+          });
+        } else {
+          nextHistory.push({
+            id: `osh-${Date.now()}`,
+            fromStatus: o.fulfillmentStatus,
+            toStatus: o.fulfillmentStatus,
+            changedBy: s.player.ownerName,
+            note: historyNote,
+            timestamp: now,
+          });
+        }
+
+        const nextAddress =
+          patch.shippingAddressNote && patch.shippingAddressNote.trim().length > 0
+            ? `${o.shippingAddress} (Patokan: ${patch.shippingAddressNote.trim()})`
+            : o.shippingAddress;
+
+        return {
+          ...o,
+          fulfillmentStatus: nextStatus,
+          shippingAddress: nextAddress,
+          paymentStatus: patch.paymentStatus ?? o.paymentStatus,
+          paymentMethod: patch.paymentMethod ?? o.paymentMethod,
+          paymentReference: patch.paymentReference ?? o.paymentReference,
+          downPaymentAmount: patch.downPaymentAmount ?? o.downPaymentAmount,
+          codVerifiedAt: patch.codVerified ? now : o.codVerifiedAt,
+          codVerificationNote: patch.codVerified ? historyNote : o.codVerificationNote,
+          verificationChecklist: nextChecklist,
+          statusHistory: nextHistory,
+        };
+      });
+
+      const eventPatch = applyDomainEvent(s, {
+        type: 'PAYMENT_RECORDED',
+        title: `Validasi Bayar ${target.orderNumber}`,
+        description: patch.note || 'Status pembayaran & risiko COD diperbarui',
+        entityId: target.id,
+        xp: 15,
+        eventKey: `PAYMENT_VALIDATED:${target.id}:${patch.paymentStatus || (patch.codVerified ? 'COD_OK' : 'DP')}`,
+        buildingId: 'finance',
+      });
+
+      const next = {
+        ...s,
+        ...eventPatch,
+        orders: updatedOrders,
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    get().pushToast({
+      title: `Validasi ${target.orderNumber} Tersimpan`,
+      description: patch.note || 'Data pembayaran & mitigasi risiko COD berhasil diperbarui.',
+      variant: 'success',
+    });
+  },
+
+  updatePaymentAutomationConfig: (patch) => {
+    set((s) => {
+      const next = {
+        ...s,
+        paymentAutomation: {
+          ...DEFAULT_PAYMENT_AUTOMATION_CONFIG,
+          ...(s.paymentAutomation || {}),
+          ...patch,
+        },
+      };
+      persistSlice(next);
+      return next;
+    });
+    get().pushToast({
+      title: 'Aturan Otomasi Validasi Diperbarui',
+      variant: 'info',
+    });
+  },
+
+  runPaymentAutomationBatch: (targetProcessKey) => {
+    const state = get();
+    const now = new Date().toISOString();
+    const config = state.paymentAutomation ?? DEFAULT_PAYMENT_AUTOMATION_CONFIG;
+    const bizOrders = state.orders.filter((o) => o.businessId === state.activeBusinessId);
+    const bizCustomers = state.customers.filter((c) => c.businessId === state.activeBusinessId);
+    const bizSuppliers = state.suppliers.filter((sup) => sup.businessId === state.activeBusinessId);
+    const bizProducts = state.products.filter((p) => p.businessId === state.activeBusinessId);
+
+    const decisions = planBatchPaymentAutomation({
+      orders: bizOrders,
+      customers: bizCustomers,
+      suppliers: bizSuppliers,
+      products: bizProducts,
+      config,
+      targetProcessKey,
+      nowIso: now,
+    });
+
+    if (decisions.length === 0) {
+      get().pushToast({
+        title: 'Tidak Ada Order Memenuhi Otomasi',
+        description: 'Semua order pada aturan aktif sudah diproses atau membutuhkan aksi manual.',
+        variant: 'info',
+      });
+      return null;
+    }
+
+    const decisionMap = new Map(decisions.map((d) => [d.orderId, d]));
+    const logEntry: PaymentAutomationRunLog = {
+      id: `autolog-${Date.now()}`,
+      businessId: state.activeBusinessId,
+      timestamp: now,
+      trigger: targetProcessKey ? 'PROCESS_BATCH' : 'MANUAL_BATCH',
+      processLabel: targetProcessKey ? `Proses ${targetProcessKey}` : 'Seluruh Alur Validasi',
+      processedCount: decisions.length,
+      autoReleasedCount: decisions.filter((d) => d.actionKind === 'AUTO_PREPAID_RELEASE').length,
+      codAutoApprovedCount: decisions.filter((d) => d.actionKind === 'AUTO_COD_LOW_APPROVE').length,
+      highRiskHeldCount: decisions.filter((d) => d.actionKind === 'AUTO_COD_HIGH_HOLD').length,
+      expiredCancelledCount: decisions.filter((d) => d.actionKind === 'AUTO_HOLD_EXPIRED_CANCEL').length,
+      details: decisions.slice(0, 6).map((d) => `${d.orderNumber}: ${d.historyNote}`),
+    };
+
+    set((s) => {
+      const updatedOrders = s.orders.map((o) => {
+        const dec = decisionMap.get(o.id);
+        return dec ? applyAutomationDecisionToOrder(o, dec, s.player.ownerName, now) : o;
+      });
+
+      const eventPatch = applyDomainEvent(s, {
+        type: 'ORDER_VERIFIED',
+        title: `Otomasi Validasi (${decisions.length} order)`,
+        description: `${logEntry.autoReleasedCount} Prepaid · ${logEntry.codAutoApprovedCount} COD Rendah · ${logEntry.highRiskHeldCount} COD Tinggi ditahan`,
+        entityId: logEntry.id,
+        xp: Math.min(60, decisions.length * 10),
+        eventKey: `PAYMENT_AUTOMATION:${logEntry.id}`,
+        buildingId: 'finance',
+      });
+
+      const next = {
+        ...s,
+        ...eventPatch,
+        orders: updatedOrders,
+        automationLogs: [logEntry, ...(s.automationLogs || [])].slice(0, 20),
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    get().pushToast({
+      title: `Otomasi Memproses ${decisions.length} Order`,
+      description: `${logEntry.autoReleasedCount} Prepaid lolos · ${logEntry.codAutoApprovedCount} COD rendah disetujui · ${logEntry.highRiskHeldCount} COD tinggi ditahan`,
+      variant: 'success',
+    });
+
+    return logEntry;
   },
 
   generatePurchaseOrder: (supplierId, orderIds, instructions) => {

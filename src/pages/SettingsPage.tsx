@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Download, RefreshCw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Check, Download, Plus, RefreshCw } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { POSTGRES_SCHEMA_BLUEPRINT, repository } from '../services/repository';
 import { Button, ConfirmDialog, SectionHeader, Surface } from '../components/ui/Primitives';
@@ -7,8 +7,12 @@ import { Button, ConfirmDialog, SectionHeader, Surface } from '../components/ui/
 export function SettingsPage() {
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
   const businesses = useAppStore((s) => s.businesses);
+  const orders = useAppStore((s) => s.orders);
+  const products = useAppStore((s) => s.products);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
+  const setActiveBusinessId = useAppStore((s) => s.setActiveBusinessId);
+  const setCreateBusinessOpen = useAppStore((s) => s.setCreateBusinessOpen);
   const updateBusinessSettings = useAppStore((s) => s.updateBusinessSettings);
   const resetDemoData = useAppStore((s) => s.resetDemoData);
 
@@ -19,6 +23,13 @@ export function SettingsPage() {
   const [taxRate, setTaxRate] = useState(activeBiz.taxRatePercent);
   const [adAlloc, setAdAlloc] = useState(activeBiz.defaultAdAllocationPercent);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    setBizName(activeBiz.name);
+    setBizCity(activeBiz.city);
+    setTaxRate(activeBiz.taxRatePercent);
+    setAdAlloc(activeBiz.defaultAdAllocationPercent);
+  }, [activeBiz]);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,18 +59,77 @@ export function SettingsPage() {
           Pengaturan Sistem & Penyimpanan
         </h1>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Konfigurasi profil bisnis Indonesia, tema tampilan, serta manajemen data demo lokal.
+          Kelola daftar unit bisnis, konfigurasi profil usaha aktif, tema tampilan, serta manajemen data demo lokal.
         </p>
       </div>
+
+      {/* Registered Business Units */}
+      <Surface className="p-4 space-y-3">
+        <SectionHeader
+          title="Unit Bisnis Terdaftar"
+          subtitle={`${businesses.length} unit bisnis aktif di workspace Anda.`}
+          action={
+            <Button size="sm" onClick={() => setCreateBusinessOpen(true)}>
+              <Plus className="w-3.5 h-3.5" />
+              <span>Tambah Unit Bisnis</span>
+            </Button>
+          }
+        />
+        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+          {businesses.map((biz) => {
+            const isActive = biz.id === activeBiz.id;
+            const bizOrderCount = orders.filter((o) => o.businessId === biz.id).length;
+            const bizProductCount = products.filter((p) => p.businessId === biz.id).length;
+            return (
+              <div
+                key={biz.id}
+                className="py-3 first:pt-1 last:pb-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {biz.name}
+                  </div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {biz.legalName} · {biz.city} · {bizProductCount} produk · {bizOrderCount} pesanan
+                  </div>
+                </div>
+                <div className="shrink-0">
+                  {isActive ? (
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 px-2.5 py-1.5">
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Sedang Aktif</span>
+                    </span>
+                  ) : (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setActiveBusinessId(biz.id)}
+                      aria-label={`Aktifkan unit ${biz.name}`}
+                    >
+                      Aktifkan Unit
+                    </Button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </Surface>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Business Profile */}
         <Surface className="p-4 space-y-3">
-          <SectionHeader title="Profil Bisnis & Lokalisasi" />
+          <SectionHeader
+            title="Profil Bisnis & Lokalisasi"
+            subtitle={`Mengedit: ${activeBiz.name}`}
+          />
           <form onSubmit={handleSave} className="space-y-3 text-xs">
             <div>
-              <label className="block font-medium mb-1">Nama Toko / Usaha</label>
+              <label htmlFor="settings-biz-name" className="block font-medium mb-1">
+                Nama Toko / Usaha
+              </label>
               <input
+                id="settings-biz-name"
                 type="text"
                 value={bizName}
                 onChange={(e) => setBizName(e.target.value)}
@@ -67,8 +137,11 @@ export function SettingsPage() {
               />
             </div>
             <div>
-              <label className="block font-medium mb-1">Kota Operasional</label>
+              <label htmlFor="settings-biz-city" className="block font-medium mb-1">
+                Kota Operasional
+              </label>
               <input
+                id="settings-biz-city"
                 type="text"
                 value={bizCity}
                 onChange={(e) => setBizCity(e.target.value)}
@@ -77,8 +150,11 @@ export function SettingsPage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block font-medium mb-1">Tarif Pajak UMKM (%)</label>
+                <label htmlFor="settings-tax-rate" className="block font-medium mb-1">
+                  Tarif Pajak UMKM (%)
+                </label>
                 <input
+                  id="settings-tax-rate"
                   type="number"
                   step="0.1"
                   value={taxRate}
@@ -87,8 +163,11 @@ export function SettingsPage() {
                 />
               </div>
               <div>
-                <label className="block font-medium mb-1">Alokasi Iklan Default (%)</label>
+                <label htmlFor="settings-ad-alloc" className="block font-medium mb-1">
+                  Alokasi Iklan Default (%)
+                </label>
                 <input
+                  id="settings-ad-alloc"
                   type="number"
                   step="0.5"
                   value={adAlloc}

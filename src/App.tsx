@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { AppShell } from './components/layout/AppShell';
 import { CommandPalette } from './components/layout/CommandPalette';
+import { CreateBusinessModal } from './components/business/CreateBusinessModal';
 import { CreateOrderModal } from './components/orders/CreateOrderModal';
 import { ToastContainer } from './components/ui/Primitives';
 import { AchievementsPage } from './pages/AchievementsPage';
@@ -14,6 +15,7 @@ import { InboxPage } from './pages/InboxPage';
 import { MarketingPage } from './pages/MarketingPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { OverviewPage } from './pages/OverviewPage';
+import { PaymentCodRiskPage } from './pages/PaymentCodRiskPage';
 import { ProductsPage } from './pages/ProductsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SuppliersPage } from './pages/SuppliersPage';
@@ -37,6 +39,8 @@ export default function App() {
         return <WorldPage />;
       case 'orders':
         return <OrdersPage />;
+      case 'payment-validation':
+        return <PaymentCodRiskPage />;
       case 'products':
         return <ProductsPage />;
       case 'suppliers':
@@ -73,6 +77,7 @@ export default function App() {
       {renderPage()}
       <CommandPalette />
       <CreateOrderModal />
+      <CreateBusinessModal />
       <ToastContainer />
     </AppShell>
   );

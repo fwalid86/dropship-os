@@ -18,6 +18,11 @@ import {
   getNextAllowedStatuses,
   getOrderStageOwnerRole,
 } from '../../utils/businessLogic';
+import {
+  countCompletedVerificationChecks,
+  isVerificationChecklistComplete,
+  VERIFICATION_CHECK_KEYS,
+} from '../../utils/verificationChecklist';
 import { formatCompactIDR, formatDateID, formatIDR, ORDER_STATUS_META } from '../../utils/formatters';
 import { Button, OrderStatusText, Surface } from '../ui/Primitives';
 
@@ -59,6 +64,10 @@ export function SingleOrderProgress2D({
   );
 
   const needsTrackingInput = nextAllowed.includes('SHIPPED');
+  const checklistDoneCount = countCompletedVerificationChecks(order.verificationChecklist);
+  const checklistComplete = isVerificationChecklistComplete(order.verificationChecklist);
+  const needsChecklistGate =
+    order.fulfillmentStatus === 'VERIFICATION' && !checklistComplete;
   const canCreatePo =
     !linkedPo &&
     Boolean(primarySupplierId) &&
@@ -227,7 +236,9 @@ export function SingleOrderProgress2D({
       {(nextAllowed.length > 0 || canCreatePo) && (
         <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            Tindakan lanjutan langsung dari alur 2D:
+            {needsChecklistGate
+              ? `Checklist verifikasi: ${checklistDoneCount}/${VERIFICATION_CHECK_KEYS.length} poin selesai`
+              : 'Tindakan lanjutan langsung dari alur 2D:'}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {needsTrackingInput && (
@@ -254,10 +265,29 @@ export function SingleOrderProgress2D({
                 nextSt === 'CANCELLED' ||
                 nextSt === 'REFUNDED' ||
                 nextSt === 'FAILED DELIVERY';
+              const isVerifyGate = needsChecklistGate && nextSt === 'VERIFIED';
+
+              if (isVerifyGate && onOpenDetail) {
+                return (
+                  <Button
+                    key={nextSt}
+                    size="sm"
+                    variant="primary"
+                    onClick={() => onOpenDetail(order.id)}
+                  >
+                    <span>
+                      Buka Checklist ({checklistDoneCount}/{VERIFICATION_CHECK_KEYS.length})
+                    </span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Button>
+                );
+              }
+
               return (
                 <Button
                   key={nextSt}
                   size="sm"
+                  disabled={isVerifyGate}
                   variant={isDanger ? 'danger' : 'primary'}
                   onClick={() => {
                     onAdvanceStatus(

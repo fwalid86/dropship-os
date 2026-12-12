@@ -1,0 +1,207 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  countCompletedVerificationChecks,
+  evaluateOrderVerificationChecks,
+  getAutoPassingCheckKeys,
+  isVerificationChecklistComplete,
+} from './verificationChecklist';
+import type { Customer, Order, Product, Supplier } from '../types/domain';
+
+function makeOrder(overrides: Partial<Order> = {}): Order {
+  return {
+    id: 'ord-1',
+    businessId: 'biz-1',
+    orderNumber: 'ORD-001',
+    orderDate: '2026-12-12T09:00:00.000Z',
+    channelId: 'ch-1',
+    channelType: 'Shopee',
+    customerId: 'cust-1',
+    customerName: 'Budi Santoso',
+    shippingAddress: 'Jl. Melati No. 12, Kec. Kebayoran Baru, Jakarta Selatan',
+    items: [
+      {
+        id: 'oi-1',
+        productId: 'prod-1',
+        productName: 'Lampu Meja Minimalis',
+        variantId: 'var-1',
+        variantName: 'Putih',
+        sku: 'LM-01',
+        quantity: 2,
+        sellingPrice: 150_000,
+        purchaseCost: 80_000,
+        supplierId: 'sup-1',
+      },
+    ],
+    subtotal: 300_000,
+    discount: 0,
+    shippingFeeCharged: 15_000,
+    marketplaceFee: 18_000,
+    adCostAttributed: 20_000,
+    totalOrderValue: 315_000,
+    paymentStatus: 'PAID',
+    fulfillmentStatus: 'VERIFICATION',
+    shippingProvider: 'JNE Reguler',
+    trackingNumber: '',
+    notes: '',
+    internalNotes: '',
+    statusHistory: [],
+    isDemoData: false,
+    ...overrides,
+  };
+}
+
+const customerOk: Customer = {
+  id: 'cust-1',
+  businessId: 'biz-1',
+  name: 'Budi Santoso',
+  phone: '081234567890',
+  whatsapp: '081234567890',
+  email: 'budi@example.com',
+  city: 'Jakarta Selatan',
+  segment: 'REPEAT',
+  tags: [],
+  addresses: [],
+  notes: [],
+  followUpDate: null,
+  createdAt: '2026-01-01T00:00:00Z',
+};
+
+const supplierOk: Supplier = {
+  id: 'sup-1',
+  businessId: 'biz-1',
+  code: 'SUP-01',
+  name: 'Sentra Home Bandung',
+  businessName: 'PT Sentra Home',
+  contactPerson: 'Hendra',
+  phone: '022-123456',
+  whatsapp: '081200001111',
+  email: 'sup@example.com',
+  address: 'Bandung',
+  city: 'Bandung',
+  categories: ['Rumah'],
+  notes: '',
+  status: 'ACTIVE',
+  rating: 4.8,
+  paymentTerms: 'Transfer',
+  shippingTerms: 'Same day',
+  avgProcessingHours: 12,
+  lateShipmentsCount: 0,
+  complaintsCount: 0,
+  createdAt: '2026-01-01T00:00:00Z',
+};
+
+const productOk: Product = {
+  id: 'prod-1',
+  businessId: 'biz-1',
+  sku: 'LM-01',
+  name: 'Lampu Meja Minimalis',
+  description: 'Lampu meja LED',
+  category: 'Perlengkapan Rumah',
+  imageCode: 'LMP',
+  sellingPrice: 150_000,
+  estimatedMarketplaceFeePercent: 6,
+  estimatedShippingSubsidy: 0,
+  estimatedAdCostPerUnit: 10_000,
+  weightGrams: 500,
+  dimensionsCm: '20x15x30',
+  status: 'ACTIVE',
+  variants: [
+    {
+      id: 'var-1',
+      sku: 'LM-01-WHT',
+      name: 'Putih',
+      attributes: 'Warna: Putih',
+      sellingPrice: 150_000,
+      supplierCost: 80_000,
+      supplierStock: 10,
+      minStockAlert: 3,
+    },
+  ],
+  supplierLinks: [
+    {
+      supplierId: 'sup-1',
+      supplierSku: 'SUP-LM-01',
+      purchasePrice: 80_000,
+      stockAvailable: 10,
+      leadTimeHours: 12,
+      isPrimary: true,
+      lastUpdated: '2026-12-01T00:00:00Z',
+    },
+  ],
+  createdAt: '2026-01-01T00:00:00Z',
+  updatedAt: '2026-12-01T00:00:00Z',
+};
+
+test('evaluateOrderVerificationChecks passes all 5 checks for clean paid order', () => {
+  const order = makeOrder();
+  const audits = evaluateOrderVerificationChecks({
+    order,
+    allBusinessOrders: [order],
+    customer: customerOk,
+    suppliers: [supplierOk],
+    products: [productOk],
+  });
+
+  assert.equal(audits.length, 5);
+  assert.ok(audits.every((a) => a.autoPassed));
+  assert.equal(getAutoPassingCheckKeys(audits).length, 5);
+});
+
+test('evaluateOrderVerificationChecks flags unpaid order, duplicate order, insufficient stock, and negative margin', () => {
+  const order = makeOrder({
+    paymentStatus: 'UNPAID',
+    shippingAddress: 'Jl. A',
+    discount: 200_000,
+    items: [
+      {
+        id: 'oi-1',
+        productId: 'prod-1',
+        productName: 'Lampu Meja Minimalis',
+        variantId: 'var-1',
+        variantName: 'Putih',
+        sku: 'LM-01',
+        quantity: 25,
+        sellingPrice: 150_000,
+        purchaseCost: 80_000,
+        supplierId: 'sup-1',
+      },
+    ],
+    subtotal: 250_000,
+  });
+  const duplicate = makeOrder({
+    id: 'ord-2',
+    orderNumber: 'ORD-002',
+    orderDate: '2026-12-12T06:00:00.000Z',
+  });
+
+  const audits = evaluateOrderVerificationChecks({
+    order,
+    allBusinessOrders: [order, duplicate],
+    customer: customerOk,
+    suppliers: [supplierOk],
+    products: [productOk],
+  });
+
+  const byKey = new Map(audits.map((a) => [a.key, a]));
+  assert.equal(byKey.get('payment')?.autoPassed, false);
+  assert.equal(byKey.get('duplicate_customer')?.autoPassed, false);
+  assert.equal(byKey.get('address_courier')?.autoPassed, false);
+  assert.equal(byKey.get('supplier_stock')?.autoPassed, false);
+  assert.equal(byKey.get('margin')?.autoPassed, false);
+});
+
+test('countCompletedVerificationChecks and isVerificationChecklistComplete track 5-step completion', () => {
+  assert.equal(countCompletedVerificationChecks(undefined), 0);
+  assert.equal(isVerificationChecklistComplete({ payment: true, margin: true }), false);
+  assert.equal(
+    isVerificationChecklistComplete({
+      payment: true,
+      duplicate_customer: true,
+      address_courier: true,
+      supplier_stock: true,
+      margin: true,
+    }),
+    true
+  );
+});

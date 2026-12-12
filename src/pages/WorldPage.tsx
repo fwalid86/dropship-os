@@ -8,7 +8,13 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { buildLogisticsCorridors } from '../utils/logisticsMap';
+import {
+  filterOrdersByHub,
+  filterPurchaseOrdersByHub,
+  isAllHubsFilter,
+} from '../utils/hubFilter';
 import { formatCompactIDR } from '../utils/formatters';
+import { HubSupplierFilter } from '../components/logistics/HubSupplierFilter';
 import { IndonesiaLogisticsMap } from '../components/logistics/IndonesiaLogisticsMap';
 import { OrderProgress2D } from '../components/orders/OrderProgress2D';
 import { Button, Surface } from '../components/ui/Primitives';
@@ -21,9 +27,11 @@ export function WorldPage() {
   const customers = useAppStore((s) => s.customers);
   const orders = useAppStore((s) => s.orders);
   const purchaseOrders = useAppStore((s) => s.purchaseOrders);
+  const selectedHubSupplierId = useAppStore((s) => s.selectedHubSupplierId);
 
   const setActivePage = useAppStore((s) => s.setActivePage);
   const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
+  const setSelectedHubSupplierId = useAppStore((s) => s.setSelectedHubSupplierId);
   const advanceOrderStatus = useAppStore((s) => s.advanceOrderStatus);
   const generatePurchaseOrder = useAppStore((s) => s.generatePurchaseOrder);
 
@@ -47,9 +55,18 @@ export function WorldPage() {
     [purchaseOrders, activeBusinessId]
   );
 
+  const hubOrders = useMemo(
+    () => filterOrdersByHub(bizOrders, selectedHubSupplierId),
+    [bizOrders, selectedHubSupplierId]
+  );
+  const hubPos = useMemo(
+    () => filterPurchaseOrdersByHub(bizPos, selectedHubSupplierId),
+    [bizPos, selectedHubSupplierId]
+  );
+
   const summary = useMemo(() => {
-    const shipped = bizOrders.filter((o) => o.fulfillmentStatus === 'SHIPPED');
-    const queue = bizOrders.filter(
+    const shipped = hubOrders.filter((o) => o.fulfillmentStatus === 'SHIPPED');
+    const queue = hubOrders.filter(
       (o) =>
         o.fulfillmentStatus === 'NEW' ||
         o.fulfillmentStatus === 'VERIFICATION' ||
@@ -58,7 +75,7 @@ export function WorldPage() {
         o.fulfillmentStatus === 'SUPPLIER PROCESSING' ||
         o.fulfillmentStatus === 'READY TO SHIP'
     );
-    const issues = bizOrders.filter(
+    const issues = hubOrders.filter(
       (o) =>
         o.fulfillmentStatus === 'FAILED DELIVERY' ||
         o.fulfillmentStatus === 'DISPUTED' ||
@@ -68,9 +85,14 @@ export function WorldPage() {
       bizOrders,
       bizSuppliers,
       'ALL',
-      bizCustomers
+      bizCustomers,
+      selectedHubSupplierId
     );
-    const activeHubsCount = bizSuppliers.filter((s) => s.status === 'ACTIVE').length;
+    const activeHubsCount = isAllHubsFilter(selectedHubSupplierId)
+      ? bizSuppliers.filter((s) => s.status === 'ACTIVE').length
+      : bizSuppliers.some((s) => s.id === selectedHubSupplierId)
+        ? 1
+        : 0;
 
     return {
       shippedCount: shipped.length,
@@ -83,7 +105,7 @@ export function WorldPage() {
       corridorsCount: corridors.length,
       activeHubsCount,
     };
-  }, [bizOrders, bizSuppliers, bizCustomers]);
+  }, [hubOrders, bizOrders, bizSuppliers, bizCustomers, selectedHubSupplierId]);
 
   const openOrderDetail = (orderId: string) => {
     setSelectedOrderId(orderId);
@@ -93,7 +115,7 @@ export function WorldPage() {
   return (
     <div className="space-y-5" data-testid="control-tower-page" data-state="ready">
       {/* Header + View Tabs */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white">
             Control Tower & Peta Logistik Nusantara
@@ -104,6 +126,14 @@ export function WorldPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <HubSupplierFilter
+            suppliers={bizSuppliers}
+            orders={bizOrders}
+            value={selectedHubSupplierId}
+            onChange={setSelectedHubSupplierId}
+            compact
+          />
+
           <div className="flex items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
             <button
               type="button"
@@ -201,16 +231,18 @@ export function WorldPage() {
           orders={bizOrders}
           suppliers={bizSuppliers}
           customers={bizCustomers}
-          purchaseOrders={bizPos}
+          purchaseOrders={hubPos}
+          selectedHubSupplierId={selectedHubSupplierId}
+          onSelectHubSupplier={setSelectedHubSupplierId}
           onAdvanceStatus={advanceOrderStatus}
           onGeneratePo={(supplierId, orderIds) => generatePurchaseOrder(supplierId, orderIds)}
           onOpenOrderDetail={openOrderDetail}
         />
       ) : (
         <OrderProgress2D
-          orders={bizOrders}
+          orders={hubOrders}
           suppliers={bizSuppliers}
-          purchaseOrders={bizPos}
+          purchaseOrders={hubPos}
           selectedOrderId={progressSelectedOrderId}
           onSelectOrder={setProgressSelectedOrderId}
           onAdvanceStatus={advanceOrderStatus}

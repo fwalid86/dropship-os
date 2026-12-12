@@ -23,6 +23,13 @@ import {
   calculateUnitEconomics,
 } from '../utils/businessLogic';
 import {
+  filterOrdersByHub,
+  filterProductsByHub,
+  filterPurchaseOrdersByHub,
+  filterTransactionsByHub,
+} from '../utils/hubFilter';
+import { HubSupplierFilter } from '../components/logistics/HubSupplierFilter';
+import {
   formatCompactIDR,
   formatDateID,
   formatIDR,
@@ -46,6 +53,8 @@ export function OverviewPage() {
   const purchaseOrders = useAppStore((s) => s.purchaseOrders);
   const transactions = useAppStore((s) => s.transactions);
   const events = useAppStore((s) => s.events);
+  const selectedHubSupplierId = useAppStore((s) => s.selectedHubSupplierId);
+  const setSelectedHubSupplierId = useAppStore((s) => s.setSelectedHubSupplierId);
   const setActivePage = useAppStore((s) => s.setActivePage);
   const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
   const setQuickCreateOrderOpen = useAppStore((s) => s.setQuickCreateOrderOpen);
@@ -75,6 +84,23 @@ export function OverviewPage() {
     [transactions, activeBusinessId]
   );
 
+  const hubOrders = useMemo(
+    () => filterOrdersByHub(bizOrders, selectedHubSupplierId),
+    [bizOrders, selectedHubSupplierId]
+  );
+  const hubProducts = useMemo(
+    () => filterProductsByHub(bizProducts, selectedHubSupplierId),
+    [bizProducts, selectedHubSupplierId]
+  );
+  const hubPos = useMemo(
+    () => filterPurchaseOrdersByHub(bizPos, selectedHubSupplierId),
+    [bizPos, selectedHubSupplierId]
+  );
+  const hubTx = useMemo(
+    () => filterTransactionsByHub(bizTx, bizOrders, bizPos, selectedHubSupplierId),
+    [bizTx, bizOrders, bizPos, selectedHubSupplierId]
+  );
+
   const filteredData = useMemo(() => {
     const now = new Date('2026-12-12T23:59:59+07:00');
     let startMs = 0;
@@ -94,21 +120,21 @@ export function OverviewPage() {
       endMs = new Date(`${customEnd}T23:59:59+07:00`).getTime();
     }
 
-    const fOrders = bizOrders.filter((o) => {
+    const fOrders = hubOrders.filter((o) => {
       const t = new Date(o.orderDate).getTime();
       return t >= startMs && t <= endMs;
     });
-    const fTx = bizTx.filter((tx) => {
+    const fTx = hubTx.filter((tx) => {
       const t = new Date(tx.date).getTime();
       return t >= startMs && t <= endMs;
     });
 
     return { orders: fOrders, transactions: fTx };
-  }, [bizOrders, bizTx, range, customStart, customEnd]);
+  }, [hubOrders, hubTx, range, customStart, customEnd]);
 
   const metrics = useMemo(
-    () => calculateDashboardMetrics(filteredData.orders, filteredData.transactions, bizPos),
-    [filteredData, bizPos]
+    () => calculateDashboardMetrics(filteredData.orders, filteredData.transactions, hubPos),
+    [filteredData, hubPos]
   );
 
   // Daily trend chart data
@@ -173,7 +199,7 @@ export function OverviewPage() {
       .sort((a, b) => b.units - a.units)
       .slice(0, 5);
 
-    const mostProfitable = bizProducts
+    const mostProfitable = hubProducts
       .map((p) => {
         const cost = p.supplierLinks[0]?.purchasePrice ?? p.variants[0]?.supplierCost ?? 0;
         const econ = calculateUnitEconomics({
@@ -195,13 +221,13 @@ export function OverviewPage() {
       .slice(0, 5);
 
     return { topSelling, mostProfitable };
-  }, [filteredData.orders, bizProducts]);
+  }, [filteredData.orders, hubProducts]);
 
   // Low stock alerts
   const lowStockVariants = useMemo(() => {
     const list: Array<{ productName: string; variantName: string; sku: string; stock: number }> =
       [];
-    for (const p of bizProducts) {
+    for (const p of hubProducts) {
       for (const v of p.variants) {
         if (v.supplierStock <= v.minStockAlert) {
           list.push({
@@ -214,11 +240,11 @@ export function OverviewPage() {
       }
     }
     return list.sort((a, b) => a.stock - b.stock).slice(0, 5);
-  }, [bizProducts]);
+  }, [hubProducts]);
 
   const pendingFulfillmentOrders = useMemo(
     () =>
-      bizOrders
+      hubOrders
         .filter(
           (o) =>
             o.fulfillmentStatus === 'NEW' ||
@@ -226,7 +252,7 @@ export function OverviewPage() {
             o.fulfillmentStatus === 'WAITING FOR SUPPLIER'
         )
         .slice(0, 5),
-    [bizOrders]
+    [hubOrders]
   );
 
   const kpiCards = [
@@ -290,6 +316,13 @@ export function OverviewPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <HubSupplierFilter
+            suppliers={bizSuppliers}
+            orders={bizOrders}
+            value={selectedHubSupplierId}
+            onChange={setSelectedHubSupplierId}
+            compact
+          />
           <div className="inline-flex items-center p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 max-w-full overflow-x-auto">
             {(
               [

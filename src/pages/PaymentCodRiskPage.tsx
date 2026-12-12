@@ -1,0 +1,1591 @@
+import { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  Bot,
+  CheckCircle2,
+  ClipboardCopy,
+  GitBranch,
+  ListChecks,
+  Play,
+  Plus,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  Wallet,
+} from 'lucide-react';
+import { useAppStore } from '../stores/useAppStore';
+import {
+  ChannelType,
+  Customer,
+  Order,
+  OrderPaymentMethod,
+} from '../types/domain';
+import { formatDateID, formatIDR, formatPercent, ORDER_STATUS_META } from '../utils/formatters';
+import {
+  calculateCodPortfolioMetrics,
+  COD_RISK_LEVEL_META,
+  evaluateOrderPaymentCodRisk,
+  evaluatePaymentAndCodRisk,
+  FLOW_NODES,
+  FlowNodeId,
+  PAYMENT_COD_SOP_MATRIX,
+  PAYMENT_METHOD_LIST,
+  PAYMENT_METHOD_META,
+  PaymentAndCodRiskEvaluation,
+} from '../utils/paymentCodRisk';
+import {
+  DEFAULT_PAYMENT_AUTOMATION_CONFIG,
+  mapFlowNodeToProcessKey,
+  planBatchPaymentAutomation,
+  VerificationProcessKey,
+} from '../utils/paymentValidationAutomation';
+import { PaymentCodFlowDiagram } from '../components/orders/PaymentCodFlowDiagram';
+import { ProcessVerificationWorkbench } from '../components/orders/ProcessVerificationWorkbench';
+import {
+  Button,
+  EmptyState,
+  Modal,
+  OrderStatusText,
+  SectionHeader,
+  Surface,
+} from '../components/ui/Primitives';
+
+type PageTab = 'flowchart' | 'process-verify' | 'queue' | 'simulator' | 'sop';
+type QueueFilter = 'NEEDS_ACTION' | 'COD_HIGH' | 'COD_MEDIUM' | 'MANUAL_TRANSFER' | 'ALL';
+
+export function PaymentCodRiskPage() {
+  const activeBusinessId = useAppStore((s) => s.activeBusinessId);
+  const orders = useAppStore((s) => s.orders);
+  const customers = useAppStore((s) => s.customers);
+  const suppliers = useAppStore((s) => s.suppliers);
+  const products = useAppStore((s) => s.products);
+  const paymentAutomation = useAppStore((s) => s.paymentAutomation) ?? DEFAULT_PAYMENT_AUTOMATION_CONFIG;
+  const automationLogs = useAppStore((s) => s.automationLogs) ?? [];
+  const advanceOrderStatus = useAppStore((s) => s.advanceOrderStatus);
+  const updateOrderPaymentValidation = useAppStore((s) => s.updateOrderPaymentValidation);
+  const updatePaymentAutomationConfig = useAppStore((s) => s.updatePaymentAutomationConfig);
+  const runPaymentAutomationBatch = useAppStore((s) => s.runPaymentAutomationBatch);
+  const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
+  const setActivePage = useAppStore((s) => s.setActivePage);
+  const setQuickCreateOrderOpen = useAppStore((s) => s.setQuickCreateOrderOpen);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const [tab, setTab] = useState<PageTab>('flowchart');
+  const [selectedNodeId, setSelectedNodeId] = useState<FlowNodeId>('cod_scoring');
+  const [activeProcessKey, setActiveProcessKey] = useState<VerificationProcessKey>('manual_mutation');
+  const [tracedOrderId, setTracedOrderId] = useState<string>('');
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>('NEEDS_ACTION');
+  const [search, setSearch] = useState('');
+  const [auditOrderId, setAuditOrderId] = useState<string | null>(null);
+  const [dpDraft, setDpDraft] = useState<number>(50_000);
+  const [paymentRefDraft, setPaymentRefDraft] = useState('');
+
+  // Simulator state
+  const [simMethod, setSimMethod] = useState<OrderPaymentMethod>('COD');
+  const [simOrderValue, setSimOrderValue] = useState<number>(520_000);
+  const [simShippingFee, setSimShippingFee] = useState<number>(20_000);
+  const [simAdCost, setSimAdCost] = useState<number>(18_000);
+  const [simSegment, setSimSegment] = useState<Customer['segment']>('NEW');
+  const [simChannel, setSimChannel] = useState<ChannelType>('WhatsApp');
+  const [simAddressMode, setSimAddressMode] = useState<'COMPLETE' | 'SHORT' | 'MINIMAL'>('SHORT');
+  const [simComplaints, setSimComplaints] = useState<number>(0);
+  const [simPastReturns, setSimPastReturns] = useState<number>(0);
+  const [simDuplicate, setSimDuplicate] = useState<boolean>(false);
+  const [simCourier, setSimCourier] = useState<string>('J&T Express');
+
+  const bizOrders = useMemo(
+    () => orders.filter((o) => o.businessId === activeBusinessId),
+    [orders, activeBusinessId]
+  );
+  const bizCustomers = useMemo(
+    () => customers.filter((c) => c.businessId === activeBusinessId),
+    [customers, activeBusinessId]
+  );
+  const bizSuppliers = useMemo(
+    () => suppliers.filter((s) => s.businessId === activeBusinessId),
+    [suppliers, activeBusinessId]
+  );
+  const bizProducts = useMemo(
+    () => products.filter((p) => p.businessId === activeBusinessId),
+    [products, activeBusinessId]
+  );
+  const bizAutoLogs = useMemo(
+    () => automationLogs.filter((l) => l.businessId === activeBusinessId),
+    [automationLogs, activeBusinessId]
+  );
+  const plannedAutomationCount = useMemo(
+    () =>
+      planBatchPaymentAutomation({
+        orders: bizOrders,
+        customers: bizCustomers,
+        suppliers: bizSuppliers,
+        products: bizProducts,
+        config: paymentAutomation,
+      }).length,
+    [bizOrders, bizCustomers, bizSuppliers, bizProducts, paymentAutomation]
+  );
+
+  const customerMap = useMemo(
+    () => new Map(bizCustomers.map((c) => [c.id, c])),
+    [bizCustomers]
+  );
+
+  const evaluationMap = useMemo(() => {
+    const map = new Map<string, PaymentAndCodRiskEvaluation>();
+    for (const order of bizOrders) {
+      map.set(
+        order.id,
+        evaluateOrderPaymentCodRisk({
+          order,
+          allBusinessOrders: bizOrders,
+          customer: customerMap.get(order.customerId),
+        })
+      );
+    }
+    return map;
+  }, [bizOrders, customerMap]);
+
+  const metrics = useMemo(
+    () => calculateCodPortfolioMetrics(bizOrders, evaluationMap),
+    [bizOrders, evaluationMap]
+  );
+
+  const nodeOrderCounts = useMemo(() => {
+    const counts = {} as Record<FlowNodeId, number>;
+    for (const n of FLOW_NODES) counts[n.id] = 0;
+    for (const order of bizOrders) {
+      const ev = evaluationMap.get(order.id);
+      if (ev) {
+        counts[ev.flowNodeId] = (counts[ev.flowNodeId] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [bizOrders, evaluationMap]);
+
+  const tracedOrder = useMemo(
+    () => bizOrders.find((o) => o.id === tracedOrderId) || null,
+    [bizOrders, tracedOrderId]
+  );
+  const tracedEval = tracedOrder ? evaluationMap.get(tracedOrder.id) || null : null;
+
+  const selectedNodeSpec = useMemo(
+    () => FLOW_NODES.find((n) => n.id === selectedNodeId) || FLOW_NODES[0],
+    [selectedNodeId]
+  );
+
+  const ordersAtSelectedNode = useMemo(
+    () =>
+      bizOrders.filter((o) => evaluationMap.get(o.id)?.flowNodeId === selectedNodeId),
+    [bizOrders, evaluationMap, selectedNodeId]
+  );
+
+  const filteredQueueOrders = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return bizOrders
+      .filter((o) => {
+        const ev = evaluationMap.get(o.id);
+        if (!ev) return false;
+        const isClosed =
+          o.fulfillmentStatus === 'COMPLETED' ||
+          o.fulfillmentStatus === 'DELIVERED' ||
+          o.fulfillmentStatus === 'CANCELLED' ||
+          o.fulfillmentStatus === 'REFUNDED' ||
+          o.fulfillmentStatus === 'RETURNED';
+
+        if (queueFilter === 'NEEDS_ACTION') {
+          if (isClosed || o.paymentStatus === 'PAID') return false;
+        } else if (queueFilter === 'COD_HIGH') {
+          if (ev.paymentMethod !== 'COD' || ev.riskLevel !== 'HIGH') return false;
+        } else if (queueFilter === 'COD_MEDIUM') {
+          if (ev.paymentMethod !== 'COD' || ev.riskLevel !== 'MEDIUM') return false;
+        } else if (queueFilter === 'MANUAL_TRANSFER') {
+          if (ev.paymentMethod !== 'TRANSFER_BANK') return false;
+        }
+
+        if (!q) return true;
+        return (
+          o.orderNumber.toLowerCase().includes(q) ||
+          o.customerName.toLowerCase().includes(q) ||
+          o.shippingAddress.toLowerCase().includes(q) ||
+          PAYMENT_METHOD_META[ev.paymentMethod].label.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const ea = evaluationMap.get(a.id)?.riskScore ?? 0;
+        const eb = evaluationMap.get(b.id)?.riskScore ?? 0;
+        return eb - ea;
+      });
+  }, [bizOrders, evaluationMap, queueFilter, search]);
+
+  const auditOrder = useMemo(
+    () => bizOrders.find((o) => o.id === auditOrderId) || null,
+    [bizOrders, auditOrderId]
+  );
+  const auditEval = auditOrder ? evaluationMap.get(auditOrder.id) || null : null;
+  const auditCustomer = auditOrder ? customerMap.get(auditOrder.customerId) : undefined;
+
+  const simAddressText =
+    simAddressMode === 'COMPLETE'
+      ? 'Jl. Kemang Selatan VIII No. 14, RT 04 RW 02, Kec. Mampang Prapatan, Jakarta Selatan 12730'
+      : simAddressMode === 'SHORT'
+        ? 'Griya Indah, Bekasi'
+        : 'Dekat pasar';
+
+  const simEval = useMemo(
+    () =>
+      evaluatePaymentAndCodRisk({
+        paymentMethod: simMethod,
+        paymentStatus: simMethod === 'COD' ? 'UNPAID' : 'PENDING',
+        totalOrderValue: simOrderValue,
+        shippingFeeCharged: simShippingFee,
+        adCostAttributed: simAdCost,
+        channelType: simChannel,
+        customerSegment: simSegment,
+        unresolvedComplaintsCount: simComplaints,
+        pastReturnedOrdersCount: simPastReturns,
+        shippingAddress: simAddressText,
+        shippingProvider: simCourier,
+        isDuplicate24h: simDuplicate,
+        orderNumber: 'ORD-SIMULASI-01',
+        customerName: 'Calon Pembeli',
+        productSummary: 'Paket Produk Simulasi',
+      }),
+    [
+      simMethod,
+      simOrderValue,
+      simShippingFee,
+      simAdCost,
+      simChannel,
+      simSegment,
+      simComplaints,
+      simPastReturns,
+      simAddressText,
+      simCourier,
+      simDuplicate,
+    ]
+  );
+
+  const copyScript = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      pushToast({
+        title: 'Template WhatsApp Disalin',
+        description: 'Siap ditempel ke WhatsApp pelanggan untuk konfirmasi.',
+        variant: 'success',
+      });
+    } catch {
+      pushToast({
+        title: 'Salin Manual',
+        description: 'Gunakan Ctrl+C / Cmd+C pada kotak teks skrip konfirmasi.',
+        variant: 'info',
+      });
+    }
+  };
+
+  const applySimPreset = (preset: 'SAFE_COD' | 'RISKY_COD' | 'MANUAL_TRANSFER') => {
+    if (preset === 'SAFE_COD') {
+      setSimMethod('COD');
+      setSimOrderValue(185_000);
+      setSimShippingFee(15_000);
+      setSimAdCost(12_000);
+      setSimSegment('REPEAT');
+      setSimChannel('Shopee');
+      setSimAddressMode('COMPLETE');
+      setSimComplaints(0);
+      setSimPastReturns(0);
+      setSimDuplicate(false);
+    } else if (preset === 'RISKY_COD') {
+      setSimMethod('COD');
+      setSimOrderValue(640_000);
+      setSimShippingFee(24_000);
+      setSimAdCost(25_000);
+      setSimSegment('AT_RISK');
+      setSimChannel('WhatsApp');
+      setSimAddressMode('MINIMAL');
+      setSimComplaints(1);
+      setSimPastReturns(1);
+      setSimDuplicate(true);
+    } else {
+      setSimMethod('TRANSFER_BANK');
+      setSimOrderValue(320_000);
+      setSimShippingFee(16_000);
+      setSimAdCost(15_000);
+      setSimSegment('NEW');
+      setSimChannel('WhatsApp');
+      setSimAddressMode('COMPLETE');
+      setSimComplaints(0);
+      setSimPastReturns(0);
+      setSimDuplicate(false);
+    }
+  };
+
+  const openAuditModal = (order: Order) => {
+    const ev = evaluationMap.get(order.id);
+    setAuditOrderId(order.id);
+    setDpDraft(order.downPaymentAmount || ev?.recommendedDpAmount || 50_000);
+    setPaymentRefDraft(order.paymentReference || '');
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Page Header */}
+      <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+            Alur Validasi Pembayaran & Risiko COD
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Standar keputusan pembayaran sebelum rilis Purchase Order: rekonsiliasi mutasi non-COD, skoring 6 faktor risiko COD, dan mitigasi RTS.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button variant="secondary" size="sm" onClick={() => setTab('simulator')}>
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            <span>Simulasi Skor COD</span>
+          </Button>
+          <Button size="sm" onClick={() => setQuickCreateOrderOpen(true)}>
+            <Plus className="w-3.5 h-3.5" />
+            <span>Buat Pesanan</span>
+          </Button>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+        <Surface className="p-4">
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            Menunggu Validasi Bayar
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-slate-900 dark:text-white">
+            {metrics.pendingValidationCount} order
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+            {metrics.manualTransferPendingCount} transfer cek mutasi ·{' '}
+            {metrics.activeCodCount} COD aktif
+          </div>
+        </Surface>
+
+        <Surface className="p-4">
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            Nilai Tagihan COD Berjalan
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-amber-600 dark:text-amber-400">
+            {formatIDR(metrics.activeCodValue)}
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+            {metrics.activeCodCount} pengiriman belum settled ke kas
+          </div>
+        </Surface>
+
+        <Surface className="p-4">
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            COD Risiko Tinggi & Sedang
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-red-600 dark:text-red-400">
+            {metrics.highRiskCodCount} tinggi
+            <span className="text-sm font-normal text-slate-500 dark:text-slate-400">
+              {' '}
+              · {metrics.mediumRiskCodCount} sedang
+            </span>
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+            Estimasi eksposur RTS: {formatIDR(metrics.totalEstimatedRtsExposure)}
+          </div>
+        </Surface>
+
+        <Surface className="p-4">
+          <div className="text-xs text-slate-500 dark:text-slate-400">
+            Rasio RTS COD Historis
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-slate-900 dark:text-white">
+            {formatPercent(metrics.codRtsRatePercent)}
+          </div>
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+            Target sehat &lt; 8,0% melalui pre-screening WA/DP
+          </div>
+        </Surface>
+      </div>
+
+      {/* Automation Engine Control Strip */}
+      <Surface className="p-4 space-y-3">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <Bot className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Otomasi Validasi Pembayaran & Penjaga Risiko COD
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Jalankan aturan otomatis saat pesanan masuk atau secara batch untuk meloloskan pembayaran terverifikasi dan menahan COD berisiko tinggi.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs cursor-pointer">
+              <input
+                type="checkbox"
+                checked={paymentAutomation.enabledOnOrderCreate}
+                onChange={(e) =>
+                  updatePaymentAutomationConfig({ enabledOnOrderCreate: e.target.checked })
+                }
+                className="w-4 h-4 rounded border-slate-300 text-blue-600"
+              />
+              <span>Auto-Pilot Order Baru</span>
+            </label>
+            <Button
+              size="sm"
+              onClick={() => runPaymentAutomationBatch()}
+              disabled={plannedAutomationCount === 0}
+            >
+              <Play className="w-3.5 h-3.5" />
+              <span>Jalankan Otomasi Sekarang ({plannedAutomationCount})</span>
+            </Button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 text-xs pt-1 border-t border-slate-100 dark:border-slate-800">
+          <label className="flex items-center gap-2 cursor-pointer py-1">
+            <input
+              type="checkbox"
+              checked={paymentAutomation.autoVerifyPaidPrepaid}
+              onChange={(e) =>
+                updatePaymentAutomationConfig({ autoVerifyPaidPrepaid: e.target.checked })
+              }
+              className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
+            />
+            <span className="text-slate-700 dark:text-slate-300">
+              Auto-rilis Escrow / VA / QRIS PAID
+            </span>
+          </label>
+          <label className="flex items-center gap-2 cursor-pointer py-1">
+            <input
+              type="checkbox"
+              checked={paymentAutomation.autoApproveLowRiskCod}
+              onChange={(e) =>
+                updatePaymentAutomationConfig({ autoApproveLowRiskCod: e.target.checked })
+              }
+              className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
+            />
+            <span className="text-slate-700 dark:text-slate-300">
+              Auto-approve COD Rendah (0–29)
+            </span>
+          </label>
+          <label className="flex items-center gap-2 cursor-pointer py-1">
+            <input
+              type="checkbox"
+              checked={paymentAutomation.autoHoldHighRiskCod}
+              onChange={(e) =>
+                updatePaymentAutomationConfig({ autoHoldHighRiskCod: e.target.checked })
+              }
+              className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
+            />
+            <span className="text-slate-700 dark:text-slate-300">
+              Blokir otomatis COD Tinggi (≥ 60)
+            </span>
+          </label>
+          <label className="flex items-center gap-2 cursor-pointer py-1">
+            <input
+              type="checkbox"
+              checked={paymentAutomation.autoCancelExpiredHold24h}
+              onChange={(e) =>
+                updatePaymentAutomationConfig({ autoCancelExpiredHold24h: e.target.checked })
+              }
+              className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
+            />
+            <span className="text-slate-700 dark:text-slate-300">
+              Batal aman pending &gt; 24 jam
+            </span>
+          </label>
+        </div>
+
+        {bizAutoLogs.length > 0 && (
+          <div
+            data-testid="automation-last-run"
+            className="px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+          >
+            <div className="text-slate-600 dark:text-slate-300">
+              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                Eksekusi Terakhir ({formatDateID(bizAutoLogs[0].timestamp, true)}):
+              </span>{' '}
+              {bizAutoLogs[0].processedCount} order diproses ·{' '}
+              {bizAutoLogs[0].autoReleasedCount} Prepaid lolos ·{' '}
+              {bizAutoLogs[0].codAutoApprovedCount} COD rendah disetujui ·{' '}
+              {bizAutoLogs[0].highRiskHeldCount} COD tinggi ditahan
+              {bizAutoLogs[0].expiredCancelledCount > 0
+                ? ` · ${bizAutoLogs[0].expiredCancelledCount} kadaluarsa dibatalkan`
+                : ''}
+            </div>
+            <span className="font-mono text-slate-400 shrink-0">
+              {bizAutoLogs[0].processLabel}
+            </span>
+          </div>
+        )}
+      </Surface>
+
+      {/* Sub-navigation Segmented Tabs */}
+      <div
+        role="tablist"
+        aria-label="Bagian Validasi Pembayaran dan Risiko COD"
+        className="inline-flex flex-wrap p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 gap-1"
+      >
+        {(
+          [
+            ['flowchart', 'Diagram Alur Proses', GitBranch],
+            ['process-verify', 'Verifikasi per Proses', ShieldCheck],
+            ['queue', `Antrean Validasi (${metrics.pendingValidationCount})`, ListChecks],
+            ['simulator', 'Simulator Risiko COD', SlidersHorizontal],
+            ['sop', 'Matriks SOP & Aturan', ShieldCheck],
+          ] as const
+        ).map(([key, label, Icon]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer transition-colors ${
+              tab === key
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+            }`}
+          >
+            <Icon className="w-3.5 h-3.5 shrink-0" />
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
+
+      {/* TAB 1: INTERACTIVE FLOWCHART */}
+      {tab === 'flowchart' && (
+        <div className="space-y-4">
+          <Surface className="p-4 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <SectionHeader
+                title="Peta Keputusan Validasi Pembayaran & Mitigasi COD"
+                subtitle="Setiap pesanan melewati klasifikasi metode bayar sebelum stok supplier dikunci dan PO diterbitkan."
+              />
+
+              <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor="trace-order-select" className="text-xs font-medium text-slate-500">
+                  Lacak Pesanan:
+                </label>
+                <select
+                  id="trace-order-select"
+                  value={tracedOrderId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setTracedOrderId(nextId);
+                    const ev = nextId ? evaluationMap.get(nextId) : null;
+                    if (ev) {
+                      setSelectedNodeId(ev.flowNodeId);
+                    }
+                  }}
+                  className="px-3 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 max-w-xs"
+                >
+                  <option value="">Tampilkan Semua Jalur SOP</option>
+                  {bizOrders.slice(0, 18).map((o) => {
+                    const ev = evaluationMap.get(o.id);
+                    const mLabel = ev ? PAYMENT_METHOD_META[ev.paymentMethod].shortLabel : 'Order';
+                    return (
+                      <option key={o.id} value={o.id}>
+                        {o.orderNumber} · {o.customerName} ({mLabel}
+                        {ev?.paymentPath === 'COD' ? ` · Skor ${ev.riskScore}` : ''})
+                      </option>
+                    );
+                  })}
+                </select>
+                {tracedOrder && (
+                  <Button size="sm" variant="secondary" onClick={() => openAuditModal(tracedOrder)}>
+                    Audit {tracedOrder.orderNumber}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            {tracedOrder && tracedEval && (
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Jejak Aktif: <span className="font-mono">{tracedOrder.orderNumber}</span> ·{' '}
+                    {tracedOrder.customerName}
+                  </div>
+                  <div className="text-slate-500 dark:text-slate-400">
+                    Metode: {PAYMENT_METHOD_META[tracedEval.paymentMethod].label} · Status Bayar:{' '}
+                    {tracedOrder.paymentStatus} · Rekomendasi:{' '}
+                    <span className="font-medium text-slate-800 dark:text-slate-200">
+                      {tracedEval.recommendedActionLabel}
+                    </span>
+                  </div>
+                </div>
+                <Button size="sm" variant="ghost" onClick={() => setTracedOrderId('')}>
+                  Reset Pelacakan
+                </Button>
+              </div>
+            )}
+
+            <PaymentCodFlowDiagram
+              selectedNodeId={selectedNodeId}
+              onSelectNode={setSelectedNodeId}
+              highlightedNodes={tracedEval?.activePathNodes || []}
+              currentTracedNodeId={tracedEval?.flowNodeId || null}
+              nodeOrderCounts={nodeOrderCounts}
+            />
+          </Surface>
+
+          {/* Selected Node SOP Inspector + Matching Orders */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            <Surface className="lg:col-span-7 p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div>
+                  <div className="text-xs font-mono text-blue-600 dark:text-blue-400 font-semibold">
+                    Tahap {selectedNodeSpec.stepCode} · PIC: {selectedNodeSpec.owner} · SLA:{' '}
+                    {selectedNodeSpec.sla}
+                  </div>
+                  <h3 className="text-base font-bold text-slate-900 dark:text-white mt-0.5">
+                    {selectedNodeSpec.title}
+                  </h3>
+                </div>
+                <span className="font-mono text-xs font-semibold tabular-nums text-slate-600 dark:text-slate-300">
+                  {ordersAtSelectedNode.length} pesanan di tahap ini
+                </span>
+              </div>
+
+              <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                {selectedNodeSpec.summary}
+              </p>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Data Input Wajib
+                  </div>
+                  <ul className="space-y-1 text-slate-600 dark:text-slate-400 list-disc list-inside">
+                    {selectedNodeSpec.inputs.map((inp) => (
+                      <li key={inp}>{inp}</li>
+                    ))}
+                  </ul>
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                  <div className="font-semibold text-emerald-700 dark:text-emerald-400">
+                    Kriteria Lolos
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {selectedNodeSpec.passCriteria}
+                  </p>
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                  <div className="font-semibold text-red-600 dark:text-red-400">
+                    Tindakan Jika Gagal
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {selectedNodeSpec.failAction}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100 dark:border-slate-800">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Buka meja verifikasi khusus untuk tahap {selectedNodeSpec.stepCode}.
+                </span>
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    setActiveProcessKey(mapFlowNodeToProcessKey(selectedNodeSpec.id));
+                    setTab('process-verify');
+                  }}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>Buka Verifikasi Proses {selectedNodeSpec.stepCode}</span>
+                </Button>
+              </div>
+            </Surface>
+
+            <Surface className="lg:col-span-5 p-5 flex flex-col justify-between space-y-3">
+              <div className="space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Pesanan pada Tahap {selectedNodeSpec.stepCode}
+                  </h3>
+                  <button
+                    type="button"
+                    onClick={() => setTab('queue')}
+                    className="text-xs text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    Lihat Semua Antrean
+                  </button>
+                </div>
+
+                {ordersAtSelectedNode.length === 0 ? (
+                  <p className="text-xs text-slate-500 dark:text-slate-400 py-6 text-center">
+                    Saat ini tidak ada pesanan yang tertahan pada tahap ini.
+                  </p>
+                ) : (
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800 max-h-60 overflow-y-auto text-xs">
+                    {ordersAtSelectedNode.slice(0, 6).map((ord) => {
+                      const ev = evaluationMap.get(ord.id)!;
+                      const riskMeta = COD_RISK_LEVEL_META[ev.riskLevel];
+                      return (
+                        <div
+                          key={ord.id}
+                          className="py-2.5 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                {ord.orderNumber}
+                              </span>
+                              <span className="text-slate-500 dark:text-slate-400 truncate">
+                                {ord.customerName}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              {PAYMENT_METHOD_META[ev.paymentMethod].shortLabel} ·{' '}
+                              <span className="font-mono tabular-nums">
+                                {formatIDR(ord.totalOrderValue)}
+                              </span>
+                              {ev.paymentPath === 'COD' && (
+                                <span className={`ml-1.5 font-medium ${riskMeta.textClass}`}>
+                                  · Skor {ev.riskScore} ({riskMeta.label})
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => openAuditModal(ord)}
+                          >
+                            Audit
+                          </Button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </Surface>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: DEDICATED PER-PROCESS VERIFICATION WORKBENCH */}
+      {tab === 'process-verify' && (
+        <ProcessVerificationWorkbench
+          activeProcess={activeProcessKey}
+          onSelectProcess={setActiveProcessKey}
+          orders={bizOrders}
+          customers={bizCustomers}
+          suppliers={bizSuppliers}
+          products={bizProducts}
+          evaluationMap={evaluationMap}
+          automationConfig={paymentAutomation}
+          onUpdatePaymentValidation={updateOrderPaymentValidation}
+          onAdvanceOrderStatus={advanceOrderStatus}
+          onRunProcessAutomation={(procKey) => runPaymentAutomationBatch(procKey)}
+          onCopyScript={copyScript}
+          onOpenFullAudit={openAuditModal}
+        />
+      )}
+
+      {/* TAB 2: LIVE VALIDATION & COD QUEUE */}
+      {tab === 'queue' && (
+        <div className="space-y-4">
+          <Surface className="p-3.5 space-y-3">
+            <div className="flex flex-col md:flex-row md:items-center gap-3">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Cari nomor pesanan, nama pembeli, alamat, atau metode bayar..."
+                  className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1">
+                {(
+                  [
+                    ['NEEDS_ACTION', 'Perlu Validasi'],
+                    ['COD_HIGH', 'COD Risiko Tinggi'],
+                    ['COD_MEDIUM', 'COD Risiko Sedang'],
+                    ['MANUAL_TRANSFER', 'Transfer Manual'],
+                    ['ALL', 'Semua Pesanan'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setQueueFilter(key)}
+                    className={`px-2.5 py-1.5 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer transition-colors ${
+                      queueFilter === key
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </Surface>
+
+          <Surface className="overflow-hidden">
+            {filteredQueueOrders.length === 0 ? (
+              <EmptyState
+                title="Tidak ada pesanan pada filter ini"
+                description="Semua antrean validasi pada kategori ini telah ditangani atau tidak cocok dengan kata kunci."
+                action={
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setQueueFilter('ALL');
+                      setSearch('');
+                    }}
+                  >
+                    Tampilkan Semua Pesanan
+                  </Button>
+                }
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-900/50">
+                      <th className="py-2.5 px-3">Pesanan</th>
+                      <th className="py-2.5 px-3">Pelanggan</th>
+                      <th className="py-2.5 px-3">Metode & Status Bayar</th>
+                      <th className="py-2.5 px-3 text-right">Nilai Tagihan</th>
+                      <th className="py-2.5 px-3">Skor Risiko COD</th>
+                      <th className="py-2.5 px-3 text-right">Eksposur RTS</th>
+                      <th className="py-2.5 px-3">Rekomendasi Sistem</th>
+                      <th className="py-2.5 px-3 text-right">Tindakan</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
+                    {filteredQueueOrders.map((o) => {
+                      const ev = evaluationMap.get(o.id)!;
+                      const cust = customerMap.get(o.customerId);
+                      const riskMeta = COD_RISK_LEVEL_META[ev.riskLevel];
+                      return (
+                        <tr
+                          key={o.id}
+                          className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
+                        >
+                          <td className="py-2.5 px-3">
+                            <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                              {o.orderNumber}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              {o.channelType} · <OrderStatusText status={o.fulfillmentStatus} />
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="font-medium text-slate-900 dark:text-slate-100">
+                              {o.customerName}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              Segmen {cust?.segment || 'NEW'} · {o.shippingProvider}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3">
+                            <div className="font-medium text-slate-800 dark:text-slate-200">
+                              {PAYMENT_METHOD_META[ev.paymentMethod].label}
+                            </div>
+                            <div className="text-[11px] font-mono text-slate-500">
+                              {o.paymentStatus}
+                              {o.codVerifiedAt ? ' · WA Terkonfirmasi' : ''}
+                              {o.downPaymentAmount ? ` · DP ${formatIDR(o.downPaymentAmount)}` : ''}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums">
+                            {formatIDR(o.totalOrderValue)}
+                          </td>
+                          <td className="py-2.5 px-3">
+                            {ev.paymentPath === 'COD' ? (
+                              <div className={`font-mono font-semibold tabular-nums ${riskMeta.textClass}`}>
+                                {ev.riskScore}/100 · {riskMeta.label}
+                              </div>
+                            ) : (
+                              <span className="text-slate-400">Non-COD (0/100)</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {ev.estimatedTotalRtsExposure > 0
+                              ? formatIDR(ev.estimatedTotalRtsExposure)
+                              : '-'}
+                          </td>
+                          <td className="py-2.5 px-3 max-w-[220px]">
+                            <div className="truncate font-medium text-slate-800 dark:text-slate-200">
+                              {ev.recommendedActionLabel}
+                            </div>
+                          </td>
+                          <td className="py-2.5 px-3 text-right whitespace-nowrap">
+                            <Button size="sm" variant="secondary" onClick={() => openAuditModal(o)}>
+                              Audit & Aksi
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Surface>
+        </div>
+      )}
+
+      {/* TAB 3: COD RISK SIMULATOR */}
+      {tab === 'simulator' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+          <Surface className="lg:col-span-6 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Parameter Simulasi Pesanan
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Uji kombinasi faktor pelanggan, nilai order, dan alamat untuk melihat skor risiko COD.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <Button size="sm" variant="secondary" onClick={() => applySimPreset('SAFE_COD')}>
+                  COD Aman
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => applySimPreset('RISKY_COD')}>
+                  COD Risiko Tinggi
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => applySimPreset('MANUAL_TRANSFER')}
+                >
+                  Transfer Manual
+                </Button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+              <div>
+                <label htmlFor="sim-method" className="block font-medium mb-1">
+                  Metode Pembayaran
+                </label>
+                <select
+                  id="sim-method"
+                  value={simMethod}
+                  onChange={(e) => setSimMethod(e.target.value as OrderPaymentMethod)}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                >
+                  {PAYMENT_METHOD_LIST.map((m) => (
+                    <option key={m} value={m}>
+                      {PAYMENT_METHOD_META[m].label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="sim-channel" className="block font-medium mb-1">
+                  Kanal Penjualan
+                </label>
+                <select
+                  id="sim-channel"
+                  value={simChannel}
+                  onChange={(e) => setSimChannel(e.target.value as ChannelType)}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                >
+                  <option value="WhatsApp">WhatsApp</option>
+                  <option value="Website">Website</option>
+                  <option value="TikTok Shop">TikTok Shop</option>
+                  <option value="Shopee">Shopee</option>
+                  <option value="Tokopedia">Tokopedia</option>
+                  <option value="Lazada">Lazada</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="sim-value" className="block font-medium mb-1">
+                  Total Tagihan Order (IDR)
+                </label>
+                <input
+                  id="sim-value"
+                  type="number"
+                  min={20_000}
+                  step={10_000}
+                  value={simOrderValue}
+                  onChange={(e) => setSimOrderValue(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 rounded-lg font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="sim-segment" className="block font-medium mb-1">
+                  Segmen Pelanggan
+                </label>
+                <select
+                  id="sim-segment"
+                  value={simSegment}
+                  onChange={(e) => setSimSegment(e.target.value as Customer['segment'])}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                >
+                  <option value="VIP">VIP (Loyal)</option>
+                  <option value="REPEAT">REPEAT (Pernah Sukses)</option>
+                  <option value="NEW">NEW (Pembeli Baru)</option>
+                  <option value="AT_RISK">AT_RISK (Pernah Bermasalah)</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="sim-address" className="block font-medium mb-1">
+                  Kelengkapan Alamat
+                </label>
+                <select
+                  id="sim-address"
+                  value={simAddressMode}
+                  onChange={(e) =>
+                    setSimAddressMode(e.target.value as 'COMPLETE' | 'SHORT' | 'MINIMAL')
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                >
+                  <option value="COMPLETE">Lengkap (Jalan, RT/RW, Kecamatan, Kode Pos)</option>
+                  <option value="SHORT">Sedang (Tanpa patokan / RT-RW)</option>
+                  <option value="MINIMAL">Singkat / Tidak Jelas (&lt; 15 karakter)</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="sim-courier" className="block font-medium mb-1">
+                  Ekspedisi COD
+                </label>
+                <input
+                  id="sim-courier"
+                  type="text"
+                  value={simCourier}
+                  onChange={(e) => setSimCourier(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="sim-shipping" className="block font-medium mb-1">
+                  Ongkos Kirim Satu Arah (IDR)
+                </label>
+                <input
+                  id="sim-shipping"
+                  type="number"
+                  min={0}
+                  step={1000}
+                  value={simShippingFee}
+                  onChange={(e) => setSimShippingFee(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 rounded-lg font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="sim-adcost" className="block font-medium mb-1">
+                  Biaya Iklan / Akuisisi Order (IDR)
+                </label>
+                <input
+                  id="sim-adcost"
+                  type="number"
+                  min={0}
+                  step={1000}
+                  value={simAdCost}
+                  onChange={(e) => setSimAdCost(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 rounded-lg font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="sim-complaints" className="block font-medium mb-1">
+                  Komplain Aktif Pelanggan
+                </label>
+                <input
+                  id="sim-complaints"
+                  type="number"
+                  min={0}
+                  max={5}
+                  value={simComplaints}
+                  onChange={(e) => setSimComplaints(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 rounded-lg font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="sim-returns" className="block font-medium mb-1">
+                  Riwayat RTS / Gagal Kirim
+                </label>
+                <input
+                  id="sim-returns"
+                  type="number"
+                  min={0}
+                  max={5}
+                  value={simPastReturns}
+                  onChange={(e) => setSimPastReturns(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 rounded-lg font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2.5 text-xs cursor-pointer pt-1">
+              <input
+                type="checkbox"
+                checked={simDuplicate}
+                onChange={(e) => setSimDuplicate(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 dark:border-slate-600 text-blue-600"
+              />
+              <span>Terdeteksi pesanan ganda (produk & pembeli sama dalam 24 jam)</span>
+            </label>
+          </Surface>
+
+          <Surface className="lg:col-span-6 p-5 space-y-4 flex flex-col justify-between">
+            <div className="space-y-4">
+              <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">
+                    Hasil Evaluasi Keputusan
+                  </div>
+                  <h2 className="text-base font-bold text-slate-900 dark:text-white mt-0.5">
+                    {simEval.recommendedActionLabel}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                    {simEval.recommendedActionSummary}
+                  </p>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-[11px] text-slate-400">Skor Risiko COD</div>
+                  <div
+                    data-testid="sim-risk-score"
+                    className={`text-2xl font-bold font-mono tabular-nums ${
+                      COD_RISK_LEVEL_META[simEval.riskLevel].textClass
+                    }`}
+                  >
+                    {simEval.riskScore}/100
+                  </div>
+                  <div
+                    className={`text-xs font-semibold ${
+                      COD_RISK_LEVEL_META[simEval.riskLevel].textClass
+                    }`}
+                  >
+                    Tier {COD_RISK_LEVEL_META[simEval.riskLevel].label}
+                  </div>
+                </div>
+              </div>
+
+              {/* Financial Exposure Strip */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] text-slate-400">Estimasi Fee COD</div>
+                  <div className="font-mono font-semibold tabular-nums mt-0.5">
+                    {formatIDR(simEval.estimatedCodFee)}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] text-slate-400">Eksposur Rugi RTS</div>
+                  <div className="font-mono font-semibold tabular-nums text-red-600 dark:text-red-400 mt-0.5">
+                    {formatIDR(simEval.estimatedTotalRtsExposure)}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] text-slate-400">Saran DP Aman</div>
+                  <div className="font-mono font-semibold tabular-nums text-blue-600 dark:text-blue-400 mt-0.5">
+                    {simEval.paymentPath === 'COD' ? formatIDR(simEval.recommendedDpAmount) : '-'}
+                  </div>
+                </div>
+                <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] text-slate-400">Min. Sukses Kirim</div>
+                  <div className="font-mono font-semibold tabular-nums mt-0.5">
+                    {simEval.paymentPath === 'COD'
+                      ? `${simEval.breakEvenDeliveryRatePercent}%`
+                      : '100% Prepaid'}
+                  </div>
+                </div>
+              </div>
+
+              {/* 6 Factors Breakdown */}
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Rincian 6 Faktor Risiko
+                </div>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                  {simEval.riskFactors.map((f) => (
+                    <div key={f.id} className="py-2 flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <div className="font-medium text-slate-800 dark:text-slate-200">
+                          {f.label}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {f.evidence}
+                        </div>
+                      </div>
+                      <span
+                        className={`font-mono font-semibold tabular-nums shrink-0 ${
+                          f.points > 0
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        +{f.points}/{f.maxPoints}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Dynamic WhatsApp Script */}
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                    Skrip Konfirmasi WhatsApp Otomatis
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => copyScript(simEval.waConfirmationScript)}
+                  >
+                    <ClipboardCopy className="w-3.5 h-3.5" />
+                    <span>Salin Skrip</span>
+                  </Button>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {simEval.waConfirmationScript}
+                </p>
+              </div>
+            </div>
+          </Surface>
+        </div>
+      )}
+
+      {/* TAB 4: SOP DECISION MATRIX */}
+      {tab === 'sop' && (
+        <div className="space-y-4">
+          <Surface className="overflow-hidden">
+            <div className="p-4 border-b border-slate-200 dark:border-slate-800">
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                Matriks SOP Keputusan Validasi Pembayaran & COD
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Panduan standar tim CS, Finance, dan Operations sebelum menerbitkan Purchase Order ke supplier.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-900/50">
+                    <th className="py-2.5 px-4">Metode / Tier Risiko</th>
+                    <th className="py-2.5 px-3">Jalur Alur</th>
+                    <th className="py-2.5 px-3">Bukti Validasi Wajib</th>
+                    <th className="py-2.5 px-3">SLA Target</th>
+                    <th className="py-2.5 px-3">Tingkat Risiko RTS</th>
+                    <th className="py-2.5 px-3">Syarat Rilis PO</th>
+                    <th className="py-2.5 px-4">Aturan Eskalasi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {PAYMENT_COD_SOP_MATRIX.map((row) => (
+                    <tr
+                      key={row.methodOrTier}
+                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                    >
+                      <td className="py-3 px-4 font-semibold text-slate-900 dark:text-slate-100">
+                        {row.methodOrTier}
+                      </td>
+                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
+                        {row.pathLabel}
+                      </td>
+                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
+                        {row.proofRequired}
+                      </td>
+                      <td className="py-3 px-3 font-mono text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                        {row.slaTarget}
+                      </td>
+                      <td className="py-3 px-3 text-slate-700 dark:text-slate-200">
+                        {row.rtsRiskLevel}
+                      </td>
+                      <td className="py-3 px-3 text-slate-600 dark:text-slate-300">
+                        {row.releaseCondition}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
+                        {row.escalationRule}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Surface>
+        </div>
+      )}
+
+      {/* ORDER PAYMENT & COD AUDIT MODAL */}
+      <Modal
+        open={Boolean(auditOrder && auditEval)}
+        onClose={() => setAuditOrderId(null)}
+        title={auditOrder ? `Audit Pembayaran & COD · ${auditOrder.orderNumber}` : ''}
+        subtitle={
+          auditOrder && auditEval
+            ? `${auditOrder.customerName} (${auditCustomer?.segment || 'NEW'}) · ${PAYMENT_METHOD_META[auditEval.paymentMethod].label}`
+            : undefined
+        }
+        maxWidth="max-w-3xl"
+      >
+        {auditOrder && auditEval && (
+          <div className="space-y-5 text-xs">
+            {/* Summary Strip */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-400">Nilai Tagihan</div>
+                <div className="text-sm font-bold font-mono tabular-nums mt-0.5">
+                  {formatIDR(auditOrder.totalOrderValue)}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-400">Status Pembayaran</div>
+                <div className="text-sm font-bold font-mono mt-0.5">{auditOrder.paymentStatus}</div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-400">Skor Risiko COD</div>
+                <div
+                  className={`text-sm font-bold font-mono tabular-nums mt-0.5 ${
+                    COD_RISK_LEVEL_META[auditEval.riskLevel].textClass
+                  }`}
+                >
+                  {auditEval.riskScore}/100 · {COD_RISK_LEVEL_META[auditEval.riskLevel].label}
+                </div>
+              </div>
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                <div className="text-[11px] text-slate-400">Eksposur Rugi RTS</div>
+                <div className="text-sm font-bold font-mono tabular-nums text-red-600 dark:text-red-400 mt-0.5">
+                  {formatIDR(auditEval.estimatedTotalRtsExposure)}
+                </div>
+              </div>
+            </div>
+
+            {/* Recommendation Callout */}
+            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-start gap-2.5">
+              {auditEval.riskLevel === 'HIGH' ? (
+                <ShieldAlert className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
+              ) : auditEval.recommendedAction === 'APPROVE_TO_PO' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+              )}
+              <div>
+                <div className="font-semibold text-slate-900 dark:text-slate-100">
+                  Keputusan Sistem: {auditEval.recommendedActionLabel}
+                </div>
+                <div className="text-slate-500 dark:text-slate-400 mt-0.5">
+                  {auditEval.recommendedActionSummary}
+                </div>
+                {auditOrder.codVerifiedAt && (
+                  <div className="text-emerald-600 dark:text-emerald-400 font-medium mt-1">
+                    Terkonfirmasi pada {formatDateID(auditOrder.codVerifiedAt, true)} ·{' '}
+                    {auditOrder.codVerificationNote}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 6 Factors Audit */}
+            <div>
+              <h4 className="font-semibold text-slate-900 dark:text-slate-100 mb-2">
+                Audit 6 Faktor Risiko & Kelengkapan Alamat
+              </h4>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                {auditEval.riskFactors.map((f) => (
+                  <div
+                    key={f.id}
+                    className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 flex items-start justify-between gap-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-medium text-slate-900 dark:text-slate-100">{f.label}</div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {f.evidence}
+                      </div>
+                    </div>
+                    <span
+                      className={`font-mono font-semibold tabular-nums shrink-0 ${
+                        f.points > 0
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-emerald-600 dark:text-emerald-400'
+                      }`}
+                    >
+                      +{f.points}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* WA Script */}
+            <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                  Template Pesan Konfirmasi WhatsApp
+                </span>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => copyScript(auditEval.waConfirmationScript)}
+                >
+                  <ClipboardCopy className="w-3.5 h-3.5" />
+                  <span>Salin Skrip WA</span>
+                </Button>
+              </div>
+              <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                {auditEval.waConfirmationScript}
+              </p>
+            </div>
+
+            {/* Operational Decision Actions */}
+            <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                Eksekusi Keputusan Validasi
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="audit-ref" className="block text-[11px] text-slate-500 mb-1">
+                    Referensi Mutasi / Catatan Konfirmasi
+                  </label>
+                  <input
+                    id="audit-ref"
+                    type="text"
+                    value={paymentRefDraft}
+                    onChange={(e) => setPaymentRefDraft(e.target.value)}
+                    placeholder="Mis. Mutasi BCA 12/12 atau WA balas SIAP"
+                    className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="audit-dp" className="block text-[11px] text-slate-500 mb-1">
+                    Nominal DP Keamanan COD (IDR)
+                  </label>
+                  <input
+                    id="audit-dp"
+                    type="number"
+                    min={0}
+                    step={5000}
+                    value={dpDraft}
+                    onChange={(e) => setDpDraft(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full px-3 py-1.5 font-mono rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  {auditOrder.paymentStatus !== 'PAID' && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        updateOrderPaymentValidation(auditOrder.id, {
+                          paymentStatus: 'PAID',
+                          paymentMethod:
+                            auditEval.paymentMethod === 'COD'
+                              ? 'TRANSFER_BANK'
+                              : auditEval.paymentMethod,
+                          paymentReference: paymentRefDraft.trim() || 'MUTASI-TERVERIFIKASI',
+                          markPaymentCheckDone: true,
+                          note:
+                            auditEval.paymentMethod === 'COD'
+                              ? `Order COD dialihkan ke Lunas (${paymentRefDraft.trim() || 'Transfer/QRIS'})`
+                              : `Mutasi pembayaran lunas terverifikasi (${paymentRefDraft.trim() || 'Bank'})`,
+                        });
+                        setAuditOrderId(null);
+                      }}
+                    >
+                      <Wallet className="w-3.5 h-3.5" />
+                      <span>
+                        {auditEval.paymentMethod === 'COD'
+                          ? 'Alihkan ke Lunas (PAID)'
+                          : 'Konfirmasi Lunas (PAID)'}
+                      </span>
+                    </Button>
+                  )}
+
+                  {auditEval.paymentMethod === 'COD' && !auditOrder.codVerifiedAt && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        updateOrderPaymentValidation(auditOrder.id, {
+                          codVerified: true,
+                          markPaymentCheckDone: true,
+                          note:
+                            paymentRefDraft.trim() ||
+                            'Konfirmasi WA kesiapan tunai & patokan alamat disetujui.',
+                        });
+                        setAuditOrderId(null);
+                      }}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Setujui COD (WA OK)</span>
+                    </Button>
+                  )}
+
+                  {auditEval.paymentMethod === 'COD' && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        updateOrderPaymentValidation(auditOrder.id, {
+                          paymentStatus: 'PARTIAL',
+                          downPaymentAmount: dpDraft,
+                          codVerified: true,
+                          markPaymentCheckDone: true,
+                          note: `DP keamanan COD diterima ${formatIDR(dpDraft)}`,
+                        });
+                        setAuditOrderId(null);
+                      }}
+                    >
+                      <span>Catat DP {formatIDR(dpDraft)}</span>
+                    </Button>
+                  )}
+
+                  {(auditOrder.fulfillmentStatus === 'NEW' ||
+                    auditOrder.fulfillmentStatus === 'VERIFICATION' ||
+                    auditOrder.fulfillmentStatus === 'VERIFIED' ||
+                    auditOrder.fulfillmentStatus === 'WAITING FOR SUPPLIER') && (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() => {
+                        advanceOrderStatus(
+                          auditOrder.id,
+                          'CANCELLED',
+                          'Dibatalkan aman pada tahap validasi pembayaran / mitigasi risiko COD'
+                        );
+                        setAuditOrderId(null);
+                      }}
+                    >
+                      <span>Batalkan Aman</span>
+                    </Button>
+                  )}
+                </div>
+
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setSelectedOrderId(auditOrder.id);
+                    setActivePage('orders');
+                    setAuditOrderId(null);
+                  }}
+                >
+                  <span>Buka di Pesanan ({ORDER_STATUS_META[auditOrder.fulfillmentStatus].label})</span>
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}

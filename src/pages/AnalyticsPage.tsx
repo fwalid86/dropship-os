@@ -13,7 +13,13 @@ import {
 } from 'recharts';
 import { useAppStore } from '../stores/useAppStore';
 import { calculateUnitEconomics } from '../utils/businessLogic';
+import {
+  filterOrdersByHub,
+  filterProductsByHub,
+  isAllHubsFilter,
+} from '../utils/hubFilter';
 import { formatCompactIDR, formatIDR, formatPercent } from '../utils/formatters';
+import { HubSupplierFilter } from '../components/logistics/HubSupplierFilter';
 import { SectionHeader, Surface } from '../components/ui/Primitives';
 
 const PIE_COLORS = ['#3B82F6', '#10B981', '#F59E0B', '#6366F1', '#EC4899', '#14B8A6'];
@@ -23,6 +29,8 @@ export function AnalyticsPage() {
   const orders = useAppStore((s) => s.orders);
   const products = useAppStore((s) => s.products);
   const suppliers = useAppStore((s) => s.suppliers);
+  const selectedHubSupplierId = useAppStore((s) => s.selectedHubSupplierId);
+  const setSelectedHubSupplierId = useAppStore((s) => s.setSelectedHubSupplierId);
 
   const bizOrders = useMemo(
     () => orders.filter((o) => o.businessId === activeBusinessId),
@@ -37,9 +45,25 @@ export function AnalyticsPage() {
     [suppliers, activeBusinessId]
   );
 
+  const hubOrders = useMemo(
+    () => filterOrdersByHub(bizOrders, selectedHubSupplierId),
+    [bizOrders, selectedHubSupplierId]
+  );
+  const hubProducts = useMemo(
+    () => filterProductsByHub(bizProducts, selectedHubSupplierId),
+    [bizProducts, selectedHubSupplierId]
+  );
+  const hubSuppliers = useMemo(
+    () =>
+      isAllHubsFilter(selectedHubSupplierId)
+        ? bizSuppliers
+        : bizSuppliers.filter((s) => s.id === selectedHubSupplierId),
+    [bizSuppliers, selectedHubSupplierId]
+  );
+
   const channelBreakdown = useMemo(() => {
     const map = new Map<string, { name: string; revenue: number; orders: number }>();
-    for (const o of bizOrders) {
+    for (const o of hubOrders) {
       if (o.fulfillmentStatus === 'CANCELLED' || o.fulfillmentStatus === 'REFUNDED') continue;
       const cur = map.get(o.channelType) || { name: o.channelType, revenue: 0, orders: 0 };
       cur.revenue += o.subtotal - o.discount;
@@ -47,11 +71,11 @@ export function AnalyticsPage() {
       map.set(o.channelType, cur);
     }
     return Array.from(map.values()).sort((a, b) => b.revenue - a.revenue);
-  }, [bizOrders]);
+  }, [hubOrders]);
 
   const productMarginData = useMemo(
     () =>
-      bizProducts
+      hubProducts
         .map((p) => {
           const cost = p.supplierLinks[0]?.purchasePrice ?? 0;
           const econ = calculateUnitEconomics({
@@ -71,28 +95,38 @@ export function AnalyticsPage() {
         })
         .sort((a, b) => b.net - a.net)
         .slice(0, 8),
-    [bizProducts]
+    [hubProducts]
   );
 
   const supplierSpeedData = useMemo(
     () =>
-      bizSuppliers.map((s) => ({
+      hubSuppliers.map((s) => ({
         name: s.name.split(' ').slice(0, 2).join(' '),
         hours: s.avgProcessingHours,
         rating: s.rating,
       })),
-    [bizSuppliers]
+    [hubSuppliers]
   );
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-          Analitik Bisnis & Profitabilitas
-        </h1>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Evaluasi komposisi kanal penjualan, perbandingan margin kotor vs bersih, serta SLA supplier.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+            Analitik Bisnis & Profitabilitas
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Evaluasi komposisi kanal penjualan, perbandingan margin kotor vs bersih, serta SLA supplier.
+          </p>
+        </div>
+
+        <HubSupplierFilter
+          suppliers={bizSuppliers}
+          orders={bizOrders}
+          value={selectedHubSupplierId}
+          onChange={setSelectedHubSupplierId}
+          compact
+        />
       </div>
 
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
@@ -170,7 +204,7 @@ export function AnalyticsPage() {
               <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#94A3B8' }} />
               <YAxis tick={{ fontSize: 11, fill: '#94A3B8' }} />
               <Tooltip />
-              <Bar dataKey="hours" name="Rata-rata Jam Proses" fill="#F59E0B" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="hours" name="Rata-rata Jam Proses" fill="#F59E0B" radius={[4, 4, 0, 0]} maxBarSize={64} />
             </BarChart>
           </ResponsiveContainer>
         </div>

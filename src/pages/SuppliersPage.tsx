@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { Supplier } from '../types/domain';
+import { extractUniqueHubCities } from '../utils/hubFilter';
 import { formatDateID, formatIDR } from '../utils/formatters';
 import {
   Button,
@@ -35,6 +36,7 @@ export function SuppliersPage() {
   const deleteSupplier = useAppStore((s) => s.deleteSupplier);
 
   const [search, setSearch] = useState('');
+  const [cityFilter, setCityFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | Supplier['status']>('ALL');
   const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<Supplier | null>(null);
@@ -64,9 +66,15 @@ export function SuppliersPage() {
     [suppliers, activeBusinessId]
   );
 
+  const hubCities = useMemo(
+    () => extractUniqueHubCities(bizSuppliers),
+    [bizSuppliers]
+  );
+
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return bizSuppliers.filter((s) => {
+      if (cityFilter !== 'ALL' && s.city.trim() !== cityFilter) return false;
       if (statusFilter !== 'ALL' && s.status !== statusFilter) return false;
       if (!q) return true;
       return (
@@ -76,7 +84,7 @@ export function SuppliersPage() {
         s.code.toLowerCase().includes(q)
       );
     });
-  }, [bizSuppliers, search, statusFilter]);
+  }, [bizSuppliers, search, cityFilter, statusFilter]);
 
   const activeSupplier = useMemo(
     () => bizSuppliers.find((s) => s.id === selectedSupplierId) || null,
@@ -319,6 +327,19 @@ export function SuppliersPage() {
             className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
           />
         </div>
+        <select
+          value={cityFilter}
+          onChange={(e) => setCityFilter(e.target.value)}
+          aria-label="Filter kota hub supplier"
+          className="px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+        >
+          <option value="ALL">Semua Kota Hub</option>
+          {hubCities.map((c) => (
+            <option key={c} value={c}>
+              Hub {c}
+            </option>
+          ))}
+        </select>
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}

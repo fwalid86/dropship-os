@@ -11,7 +11,9 @@ import {
 import { useAppStore } from '../stores/useAppStore';
 import { Product } from '../types/domain';
 import { calculateUnitEconomics } from '../utils/businessLogic';
+import { productBelongsToHub } from '../utils/hubFilter';
 import { formatIDR, formatPercent } from '../utils/formatters';
+import { HubSupplierFilter } from '../components/logistics/HubSupplierFilter';
 import {
   Button,
   ConfirmDialog,
@@ -25,6 +27,8 @@ export function ProductsPage() {
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
   const products = useAppStore((s) => s.products);
   const suppliers = useAppStore((s) => s.suppliers);
+  const selectedHubSupplierId = useAppStore((s) => s.selectedHubSupplierId);
+  const setSelectedHubSupplierId = useAppStore((s) => s.setSelectedHubSupplierId);
   const addProduct = useAppStore((s) => s.addProduct);
   const updateProduct = useAppStore((s) => s.updateProduct);
   const deleteProduct = useAppStore((s) => s.deleteProduct);
@@ -76,6 +80,7 @@ export function ProductsPage() {
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return bizProducts.filter((p) => {
+      if (!productBelongsToHub(p, selectedHubSupplierId)) return false;
       if (categoryFilter !== 'ALL' && p.category !== categoryFilter) return false;
       if (statusFilter !== 'ALL' && p.status !== statusFilter) return false;
       if (!q) return true;
@@ -85,7 +90,7 @@ export function ProductsPage() {
         p.category.toLowerCase().includes(q)
       );
     });
-  }, [bizProducts, search, categoryFilter, statusFilter]);
+  }, [bizProducts, selectedHubSupplierId, search, categoryFilter, statusFilter]);
 
   const liveCalc = useMemo(
     () =>
@@ -321,7 +326,7 @@ export function ProductsPage() {
       </div>
 
       {/* Filters */}
-      <Surface className="p-3.5 flex flex-col md:flex-row md:items-center gap-3">
+      <Surface className="p-3.5 flex flex-col lg:flex-row lg:items-center gap-3">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
           <input
@@ -332,6 +337,11 @@ export function ProductsPage() {
             className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
           />
         </div>
+        <HubSupplierFilter
+          suppliers={bizSuppliers}
+          value={selectedHubSupplierId}
+          onChange={setSelectedHubSupplierId}
+        />
         <select
           value={categoryFilter}
           onChange={(e) => setCategoryFilter(e.target.value)}

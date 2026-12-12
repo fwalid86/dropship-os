@@ -6,14 +6,19 @@ import {
   GitBranch,
   Plus,
   Search,
+  ShieldAlert,
   Table2,
   Upload,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { Order, OrderStatus } from '../types/domain';
 import { getNextAllowedStatuses } from '../utils/businessLogic';
+import { filterOrdersByHub, filterPurchaseOrdersByHub } from '../utils/hubFilter';
+import { isVerificationChecklistComplete } from '../utils/verificationChecklist';
 import { formatDateID, formatIDR, ORDER_STATUS_META } from '../utils/formatters';
+import { HubSupplierFilter } from '../components/logistics/HubSupplierFilter';
 import { OrderProgress2D, SingleOrderProgress2D } from '../components/orders/OrderProgress2D';
+import { VerificationChecklistPanel } from '../components/orders/VerificationChecklistPanel';
 import {
   Button,
   EmptyState,
@@ -44,6 +49,8 @@ export function OrdersPage() {
   const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
   const advanceOrderStatus = useAppStore((s) => s.advanceOrderStatus);
   const updateOrderNotes = useAppStore((s) => s.updateOrderNotes);
+  const toggleOrderVerificationCheck = useAppStore((s) => s.toggleOrderVerificationCheck);
+  const setOrderVerificationChecks = useAppStore((s) => s.setOrderVerificationChecks);
   const setQuickCreateOrderOpen = useAppStore((s) => s.setQuickCreateOrderOpen);
   const createOrder = useAppStore((s) => s.createOrder);
   const customers = useAppStore((s) => s.customers);
@@ -51,7 +58,10 @@ export function OrdersPage() {
   const products = useAppStore((s) => s.products);
   const suppliers = useAppStore((s) => s.suppliers);
   const purchaseOrders = useAppStore((s) => s.purchaseOrders);
+  const selectedHubSupplierId = useAppStore((s) => s.selectedHubSupplierId);
+  const setSelectedHubSupplierId = useAppStore((s) => s.setSelectedHubSupplierId);
   const generatePurchaseOrder = useAppStore((s) => s.generatePurchaseOrder);
+  const setActivePage = useAppStore((s) => s.setActivePage);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [viewMode, setViewMode] = useState<'progress2d' | 'table'>('progress2d');
@@ -72,10 +82,26 @@ export function OrdersPage() {
     () => orders.filter((o) => o.businessId === activeBusinessId),
     [orders, activeBusinessId]
   );
+  const bizSuppliers = useMemo(
+    () => suppliers.filter((s) => s.businessId === activeBusinessId),
+    [suppliers, activeBusinessId]
+  );
+  const bizPos = useMemo(
+    () => purchaseOrders.filter((p) => p.businessId === activeBusinessId),
+    [purchaseOrders, activeBusinessId]
+  );
+  const hubOrders = useMemo(
+    () => filterOrdersByHub(bizOrders, selectedHubSupplierId),
+    [bizOrders, selectedHubSupplierId]
+  );
+  const hubPos = useMemo(
+    () => filterPurchaseOrdersByHub(bizPos, selectedHubSupplierId),
+    [bizPos, selectedHubSupplierId]
+  );
 
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return bizOrders.filter((o) => {
+    return hubOrders.filter((o) => {
       if (statusFilter !== 'ALL' && o.fulfillmentStatus !== statusFilter) return false;
       if (channelFilter !== 'ALL' && o.channelType !== channelFilter) return false;
       if (!q) return true;
@@ -86,7 +112,7 @@ export function OrdersPage() {
         o.items.some((i) => i.productName.toLowerCase().includes(q))
       );
     });
-  }, [bizOrders, search, statusFilter, channelFilter]);
+  }, [hubOrders, search, statusFilter, channelFilter]);
 
   const activeOrder = useMemo(
     () => bizOrders.find((o) => o.id === selectedOrderId) || null,
@@ -206,6 +232,10 @@ export function OrdersPage() {
               <span>Tabel Pesanan</span>
             </button>
           </div>
+          <Button variant="secondary" size="sm" onClick={() => setActivePage('payment-validation')}>
+            <ShieldAlert className="w-3.5 h-3.5" />
+            <span>Alur Validasi & COD</span>
+          </Button>
           <Button variant="secondary" size="sm" onClick={() => setImportOpen(true)}>
             <Upload className="w-3.5 h-3.5" />
             <span>Impor CSV</span>
@@ -222,20 +252,34 @@ export function OrdersPage() {
       </div>
 
       {viewMode === 'progress2d' ? (
-        <OrderProgress2D
-          orders={bizOrders}
-          suppliers={suppliers.filter((s) => s.businessId === activeBusinessId)}
-          purchaseOrders={purchaseOrders.filter((p) => p.businessId === activeBusinessId)}
-          selectedOrderId={progressSelectedId}
-          onSelectOrder={(id) => setProgressSelectedId(id)}
-          onAdvanceStatus={advanceOrderStatus}
-          onGeneratePo={(supplierId, ordIds) => generatePurchaseOrder(supplierId, ordIds)}
-          onOpenOrderDetail={(ordId) => {
-            const ord = bizOrders.find((x) => x.id === ordId);
-            setSelectedOrderId(ordId);
-            setNoteDraft(ord?.internalNotes || '');
-          }}
-        />
+        <div className="space-y-3">
+          <Surface className="p-3 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
+              Cakupan Hub Gudang / Supplier ({hubOrders.length} dari {bizOrders.length} pesanan)
+            </span>
+            <HubSupplierFilter
+              suppliers={bizSuppliers}
+              orders={bizOrders}
+              value={selectedHubSupplierId}
+              onChange={setSelectedHubSupplierId}
+              compact
+            />
+          </Surface>
+          <OrderProgress2D
+            orders={hubOrders}
+            suppliers={bizSuppliers}
+            purchaseOrders={hubPos}
+            selectedOrderId={progressSelectedId}
+            onSelectOrder={(id) => setProgressSelectedId(id)}
+            onAdvanceStatus={advanceOrderStatus}
+            onGeneratePo={(supplierId, ordIds) => generatePurchaseOrder(supplierId, ordIds)}
+            onOpenOrderDetail={(ordId) => {
+              const ord = bizOrders.find((x) => x.id === ordId);
+              setSelectedOrderId(ordId);
+              setNoteDraft(ord?.internalNotes || '');
+            }}
+          />
+        </div>
       ) : (
         <>
           {/* Filters */}
@@ -251,6 +295,12 @@ export function OrdersPage() {
                   className="w-full pl-9 pr-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                 />
               </div>
+              <HubSupplierFilter
+                suppliers={bizSuppliers}
+                orders={bizOrders}
+                value={selectedHubSupplierId}
+                onChange={setSelectedHubSupplierId}
+              />
               <select
                 value={channelFilter}
                 onChange={(e) => setChannelFilter(e.target.value)}
@@ -521,6 +571,22 @@ export function OrdersPage() {
               </div>
             </div>
 
+            {/* Interactive Verification Checklist */}
+            {(activeOrder.fulfillmentStatus === 'NEW' ||
+              activeOrder.fulfillmentStatus === 'VERIFICATION' ||
+              activeOrder.fulfillmentStatus === 'VERIFIED' ||
+              Boolean(activeOrder.verificationChecklist)) && (
+              <VerificationChecklistPanel
+                order={activeOrder}
+                allBusinessOrders={bizOrders}
+                customer={customers.find((c) => c.id === activeOrder.customerId)}
+                suppliers={suppliers.filter((s) => s.businessId === activeBusinessId)}
+                products={products.filter((p) => p.businessId === activeBusinessId)}
+                onToggleCheck={toggleOrderVerificationCheck}
+                onApplyChecks={setOrderVerificationChecks}
+              />
+            )}
+
             {/* Workflow Status Transition */}
             <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3">
               <div className="flex items-center justify-between">
@@ -535,24 +601,40 @@ export function OrdersPage() {
                   placeholder="Nomor resi (opsional saat kirim)"
                   className="px-3 py-1.5 text-xs font-mono rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
                 />
-                {getNextAllowedStatuses(activeOrder.fulfillmentStatus).map((nextSt) => (
-                  <Button
-                    key={nextSt}
-                    size="sm"
-                    variant={nextSt === 'CANCELLED' || nextSt === 'REFUNDED' ? 'danger' : 'primary'}
-                    onClick={() => {
-                      advanceOrderStatus(
-                        activeOrder.id,
-                        nextSt,
-                        undefined,
-                        trackingInput.trim() || undefined
-                      );
-                      setTrackingInput('');
-                    }}
-                  >
-                    Ubah ke {ORDER_STATUS_META[nextSt].label}
-                  </Button>
-                ))}
+                {getNextAllowedStatuses(activeOrder.fulfillmentStatus).map((nextSt) => {
+                  const blockedByChecklist =
+                    activeOrder.fulfillmentStatus === 'VERIFICATION' &&
+                    nextSt === 'VERIFIED' &&
+                    !isVerificationChecklistComplete(activeOrder.verificationChecklist);
+                  return (
+                    <Button
+                      key={nextSt}
+                      size="sm"
+                      disabled={blockedByChecklist}
+                      title={
+                        blockedByChecklist
+                          ? 'Lengkapi 5 poin checklist verifikasi terlebih dahulu'
+                          : undefined
+                      }
+                      variant={
+                        nextSt === 'CANCELLED' || nextSt === 'REFUNDED' ? 'danger' : 'primary'
+                      }
+                      onClick={() => {
+                        advanceOrderStatus(
+                          activeOrder.id,
+                          nextSt,
+                          nextSt === 'VERIFIED'
+                            ? 'Lolos checklist verifikasi 5/5'
+                            : undefined,
+                          trackingInput.trim() || undefined
+                        );
+                        setTrackingInput('');
+                      }}
+                    >
+                      Ubah ke {ORDER_STATUS_META[nextSt].label}
+                    </Button>
+                  );
+                })}
               </div>
             </div>
 

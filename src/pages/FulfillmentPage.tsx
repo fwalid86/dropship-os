@@ -9,7 +9,14 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { PurchaseOrder } from '../types/domain';
+import {
+  filterOrdersByHub,
+  filterPurchaseOrdersByHub,
+  filterShipmentsByHub,
+  isAllHubsFilter,
+} from '../utils/hubFilter';
 import { formatDateID, formatIDR } from '../utils/formatters';
+import { HubSupplierFilter } from '../components/logistics/HubSupplierFilter';
 import { Button, Modal, SectionHeader, Surface } from '../components/ui/Primitives';
 
 export function FulfillmentPage() {
@@ -19,7 +26,9 @@ export function FulfillmentPage() {
   const purchaseOrders = useAppStore((s) => s.purchaseOrders);
   const shipments = useAppStore((s) => s.shipments);
   const selectedPoId = useAppStore((s) => s.selectedPoId);
+  const selectedHubSupplierId = useAppStore((s) => s.selectedHubSupplierId);
   const setSelectedPoId = useAppStore((s) => s.setSelectedPoId);
+  const setSelectedHubSupplierId = useAppStore((s) => s.setSelectedHubSupplierId);
   const generatePurchaseOrder = useAppStore((s) => s.generatePurchaseOrder);
   const updatePurchaseOrderStatus = useAppStore((s) => s.updatePurchaseOrderStatus);
   const markPurchaseOrderPaid = useAppStore((s) => s.markPurchaseOrderPaid);
@@ -30,39 +39,60 @@ export function FulfillmentPage() {
   const [courierDraft, setCourierDraft] = useState('SiCepat BEST');
   const [actualCostDraft, setActualCostDraft] = useState<number>(0);
 
+  const bizSuppliers = useMemo(
+    () => suppliers.filter((s) => s.businessId === activeBusinessId),
+    [suppliers, activeBusinessId]
+  );
+
+  const bizOrders = useMemo(
+    () => orders.filter((o) => o.businessId === activeBusinessId),
+    [orders, activeBusinessId]
+  );
+
   // Orders waiting for PO generation
   const unfulfilledGroupedBySupplier = useMemo(() => {
     const queueStatuses = new Set(['NEW', 'VERIFICATION', 'VERIFIED', 'WAITING FOR SUPPLIER']);
-    const pendingOrders = orders.filter(
-      (o) => o.businessId === activeBusinessId && queueStatuses.has(o.fulfillmentStatus)
+    const pendingOrders = filterOrdersByHub(
+      bizOrders.filter((o) => queueStatuses.has(o.fulfillmentStatus)),
+      selectedHubSupplierId
     );
     const groups = new Map<string, typeof pendingOrders>();
     for (const o of pendingOrders) {
-      const supId = o.items[0]?.supplierId || 'unknown';
+      const supId = isAllHubsFilter(selectedHubSupplierId)
+        ? o.items[0]?.supplierId || 'unknown'
+        : selectedHubSupplierId;
       const arr = groups.get(supId) || [];
       arr.push(o);
       groups.set(supId, arr);
     }
     return Array.from(groups.entries()).map(([supplierId, list]) => ({
-      supplier: suppliers.find((s) => s.id === supplierId),
+      supplier: bizSuppliers.find((s) => s.id === supplierId),
       supplierId,
       orders: list,
     }));
-  }, [orders, suppliers, activeBusinessId]);
+  }, [bizOrders, bizSuppliers, selectedHubSupplierId]);
 
   const bizPos = useMemo(
-    () => purchaseOrders.filter((po) => po.businessId === activeBusinessId),
-    [purchaseOrders, activeBusinessId]
+    () =>
+      filterPurchaseOrdersByHub(
+        purchaseOrders.filter((po) => po.businessId === activeBusinessId),
+        selectedHubSupplierId
+      ),
+    [purchaseOrders, activeBusinessId, selectedHubSupplierId]
   );
 
   const bizShipments = useMemo(
-    () => shipments.filter((sh) => sh.businessId === activeBusinessId),
-    [shipments, activeBusinessId]
+    () =>
+      filterShipmentsByHub(
+        shipments.filter((sh) => sh.businessId === activeBusinessId),
+        selectedHubSupplierId
+      ),
+    [shipments, activeBusinessId, selectedHubSupplierId]
   );
 
   const activePo = useMemo(
-    () => bizPos.find((po) => po.id === selectedPoId) || null,
-    [bizPos, selectedPoId]
+    () => purchaseOrders.find((po) => po.id === selectedPoId) || null,
+    [purchaseOrders, selectedPoId]
   );
 
   const delayedPos = useMemo(
@@ -95,7 +125,7 @@ export function FulfillmentPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white">
             Fulfillment & Purchase Order Supplier
@@ -105,27 +135,37 @@ export function FulfillmentPage() {
           </p>
         </div>
 
-        <div className="inline-flex p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-          {(
-            [
-              ['queue', `Antrean Supplier (${unfulfilledGroupedBySupplier.reduce((s, g) => s + g.orders.length, 0)})`],
-              ['pos', `Purchase Order (${bizPos.length})`],
-              ['shipments', `Pengiriman & Resi (${bizShipments.length})`],
-            ] as const
-          ).map(([k, label]) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => setTab(k)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
-                tab === k
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-              }`}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <HubSupplierFilter
+            suppliers={bizSuppliers}
+            orders={bizOrders}
+            value={selectedHubSupplierId}
+            onChange={setSelectedHubSupplierId}
+            compact
+          />
+
+          <div className="inline-flex p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+            {(
+              [
+                ['queue', `Antrean Supplier (${unfulfilledGroupedBySupplier.reduce((s, g) => s + g.orders.length, 0)})`],
+                ['pos', `Purchase Order (${bizPos.length})`],
+                ['shipments', `Pengiriman & Resi (${bizShipments.length})`],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setTab(k)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
+                  tab === k
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 

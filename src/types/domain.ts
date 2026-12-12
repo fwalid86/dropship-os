@@ -2,6 +2,7 @@ export type NavPage =
   | 'overview'
   | 'world'
   | 'orders'
+  | 'payment-validation'
   | 'products'
   | 'suppliers'
   | 'fulfillment'
@@ -33,6 +34,13 @@ export type OrderStatus =
   | 'DISPUTED';
 
 export type PaymentStatus = 'UNPAID' | 'PENDING' | 'PAID' | 'REFUNDED' | 'PARTIAL';
+
+export type OrderPaymentMethod =
+  | 'COD'
+  | 'TRANSFER_BANK'
+  | 'VIRTUAL_ACCOUNT'
+  | 'QRIS_EWALLET'
+  | 'MARKETPLACE_ESCROW';
 
 export type ChannelType =
   | 'Shopee'
@@ -196,6 +204,15 @@ export interface OrderItem {
   supplierId: string;
 }
 
+export type VerificationCheckKey =
+  | 'payment'
+  | 'duplicate_customer'
+  | 'address_courier'
+  | 'supplier_stock'
+  | 'margin';
+
+export type OrderVerificationChecklist = Partial<Record<VerificationCheckKey, boolean>>;
+
 export interface OrderStatusHistory {
   id: string;
   fromStatus: OrderStatus | null;
@@ -223,12 +240,18 @@ export interface Order {
   adCostAttributed: number;
   totalOrderValue: number;
   paymentStatus: PaymentStatus;
+  paymentMethod?: OrderPaymentMethod;
+  paymentReference?: string;
+  downPaymentAmount?: number;
+  codVerifiedAt?: string;
+  codVerificationNote?: string;
   fulfillmentStatus: OrderStatus;
   shippingProvider: string;
   trackingNumber: string;
   notes: string;
   internalNotes: string;
   statusHistory: OrderStatusHistory[];
+  verificationChecklist?: OrderVerificationChecklist;
   isDemoData: boolean;
 }
 
@@ -514,6 +537,28 @@ export interface ToastMessage {
   variant: 'success' | 'info' | 'warning' | 'error';
 }
 
+export interface PaymentAutomationRuleConfig {
+  enabledOnOrderCreate: boolean;
+  autoVerifyPaidPrepaid: boolean;
+  autoApproveLowRiskCod: boolean;
+  autoHoldHighRiskCod: boolean;
+  autoCancelExpiredHold24h: boolean;
+}
+
+export interface PaymentAutomationRunLog {
+  id: string;
+  businessId: string;
+  timestamp: string;
+  trigger: 'MANUAL_BATCH' | 'PROCESS_BATCH' | 'ORDER_CREATED';
+  processLabel: string;
+  processedCount: number;
+  autoReleasedCount: number;
+  codAutoApprovedCount: number;
+  highRiskHeldCount: number;
+  expiredCancelledCount: number;
+  details: string[];
+}
+
 export interface DropshipStateData {
   activeBusinessId: string;
   businesses: Business[];
@@ -536,4 +581,6 @@ export interface DropshipStateData {
   world: WorldConfiguration;
   aiMessages: AiChatMessage[];
   notifications: AppNotification[];
+  paymentAutomation?: PaymentAutomationRuleConfig;
+  automationLogs?: PaymentAutomationRunLog[];
 }

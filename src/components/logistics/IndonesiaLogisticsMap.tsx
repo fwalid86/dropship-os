@@ -21,6 +21,11 @@ import {
   resolveOrderDestination,
   SupplierHubNode,
 } from '../../utils/logisticsMap';
+import {
+  ALL_HUBS_VALUE,
+  isAllHubsFilter,
+  orderBelongsToHub,
+} from '../../utils/hubFilter';
 import { calculateOrderProgressSummary, getNextAllowedStatuses } from '../../utils/businessLogic';
 import { formatCompactIDR, formatIDR, ORDER_STATUS_META } from '../../utils/formatters';
 import { Button, OrderStatusText, Surface } from '../ui/Primitives';
@@ -30,6 +35,8 @@ interface IndonesiaLogisticsMapProps {
   suppliers: Supplier[];
   customers: Customer[];
   purchaseOrders: PurchaseOrder[];
+  selectedHubSupplierId?: string;
+  onSelectHubSupplier?: (supplierId: string) => void;
   onAdvanceStatus: (
     orderId: string,
     nextStatus: OrderStatus,
@@ -84,6 +91,8 @@ export function IndonesiaLogisticsMap({
   suppliers,
   customers,
   purchaseOrders,
+  selectedHubSupplierId = ALL_HUBS_VALUE,
+  onSelectHubSupplier,
   onAdvanceStatus,
   onGeneratePo,
   onOpenOrderDetail,
@@ -103,9 +112,33 @@ export function IndonesiaLogisticsMap({
   }, [customers]);
 
   const { corridors, destinationNodes, supplierHubs, courierStats } = useMemo(
-    () => buildLogisticsCorridors(orders, suppliers, statusFilter, customers),
-    [orders, suppliers, statusFilter, customers]
+    () =>
+      buildLogisticsCorridors(
+        orders,
+        suppliers,
+        statusFilter,
+        customers,
+        selectedHubSupplierId
+      ),
+    [orders, suppliers, statusFilter, customers, selectedHubSupplierId]
   );
+
+  const activeHubSupplier = useMemo(
+    () =>
+      isAllHubsFilter(selectedHubSupplierId)
+        ? null
+        : suppliers.find((s) => s.id === selectedHubSupplierId) || null,
+    [suppliers, selectedHubSupplierId]
+  );
+
+  const handleToggleHub = (supplierId: string) => {
+    if (onSelectHubSupplier) {
+      setSelection(null);
+      onSelectHubSupplier(selectedHubSupplierId === supplierId ? ALL_HUBS_VALUE : supplierId);
+    } else {
+      setSelection({ type: 'hub', supplierId });
+    }
+  };
 
   const islandPolygons = useMemo(
     () =>
@@ -144,6 +177,7 @@ export function IndonesiaLogisticsMap({
 
       const matching = orders
         .filter((o) => {
+          if (!orderBelongsToHub(o, selectedHubSupplierId)) return false;
           if (o.fulfillmentStatus === 'CANCELLED' || o.fulfillmentStatus === 'REFUNDED') return false;
           if (statusFilter === 'ALL') return o.fulfillmentStatus !== 'COMPLETED' && o.fulfillmentStatus !== 'DELIVERED';
           if (statusFilter === 'SHIPPED') return o.fulfillmentStatus === 'SHIPPED';
@@ -168,12 +202,16 @@ export function IndonesiaLogisticsMap({
         })
         .sort((a, b) => priorityRank(a.fulfillmentStatus) - priorityRank(b.fulfillmentStatus));
 
+      const statusLabel = FILTER_BUTTONS.find((b) => b.id === statusFilter)?.label || 'Rute';
       return {
-        title:
-          statusFilter === 'ALL'
+        title: activeHubSupplier
+          ? `Hub: ${activeHubSupplier.name}`
+          : statusFilter === 'ALL'
             ? 'Prioritas Tindakan Nusantara'
-            : `Filter: ${FILTER_BUTTONS.find((b) => b.id === statusFilter)?.label || 'Rute'}`,
-        subtitle: `${matching.length} pesanan aktif · Klik rute/kota di peta untuk fokus`,
+            : `Filter: ${statusLabel}`,
+        subtitle: activeHubSupplier
+          ? `${activeHubSupplier.city} · ${matching.length} pesanan cocok (${statusLabel})`
+          : `${matching.length} pesanan aktif · Klik rute/kota di peta untuk fokus`,
         matchedOrders: matching.slice(0, 12),
       };
     }
@@ -237,7 +275,16 @@ export function IndonesiaLogisticsMap({
       subtitle: `${hub.city} · Proses ${hub.avgProcessingHours} jam · Rating ${hub.rating.toFixed(1)}/5`,
       matchedOrders: matched,
     };
-  }, [effectiveSelection, statusFilter, orders, corridors, destinationNodes, supplierHubs]);
+  }, [
+    effectiveSelection,
+    statusFilter,
+    orders,
+    corridors,
+    destinationNodes,
+    supplierHubs,
+    selectedHubSupplierId,
+    activeHubSupplier,
+  ]);
 
   // ViewBox zoom: Nusantara full vs Jawa-Bali corridor close-up
   const viewBox =
@@ -555,9 +602,12 @@ export function IndonesiaLogisticsMap({
               {showHubs && (
                 <g>
                   {supplierHubs.map((hub: SupplierHubNode) => {
+                    const isHubFiltered = !isAllHubsFilter(selectedHubSupplierId);
+                    const isActiveGlobalHub = selectedHubSupplierId === hub.supplierId;
                     const isSelected =
-                      effectiveSelection?.type === 'hub' &&
-                      effectiveSelection.supplierId === hub.supplierId;
+                      isActiveGlobalHub ||
+                      (effectiveSelection?.type === 'hub' &&
+                        effectiveSelection.supplierId === hub.supplierId);
                     const size = zoomRegion === 'JAWA_BALI' ? 4.4 : 7.5;
                     return (
                       <g
@@ -566,13 +616,12 @@ export function IndonesiaLogisticsMap({
                         tabIndex={0}
                         aria-label={`Hub supplier ${hub.supplierName} di ${hub.city}`}
                         className="cursor-pointer focus:outline-none"
-                        onClick={() =>
-                          setSelection({ type: 'hub', supplierId: hub.supplierId })
-                        }
+                        opacity={isHubFiltered && !isActiveGlobalHub ? 0.32 : 1}
+                        onClick={() => handleToggleHub(hub.supplierId)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
-                            setSelection({ type: 'hub', supplierId: hub.supplierId });
+                            handleToggleHub(hub.supplierId);
                           }
                         }}
                         onMouseEnter={() =>
@@ -603,7 +652,9 @@ export function IndonesiaLogisticsMap({
             <div className="px-3 py-2 border-t border-slate-200 dark:border-slate-800 bg-white/85 dark:bg-[#0F172A]/90 flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-slate-600 dark:text-slate-300">
                 {hoveredLabel ||
-                  `Menampilkan ${corridors.length} koridor pengiriman ke ${destinationNodes.length} kota tujuan Indonesia.`}
+                  (activeHubSupplier
+                    ? `Hub ${activeHubSupplier.name} (${activeHubSupplier.city}): ${corridors.length} koridor ke ${destinationNodes.length} kota tujuan.`
+                    : `Menampilkan ${corridors.length} koridor pengiriman ke ${destinationNodes.length} kota tujuan Indonesia.`)}
               </span>
               <span className="text-[11px] text-slate-400">
                 Kotak biru = Hub Supplier · Lingkaran = Kota Pelanggan
@@ -897,15 +948,14 @@ export function IndonesiaLogisticsMap({
             <div className="flex flex-wrap gap-1.5">
               {supplierHubs.map((hub) => {
                 const isSelected =
-                  effectiveSelection?.type === 'hub' &&
-                  effectiveSelection.supplierId === hub.supplierId;
+                  selectedHubSupplierId === hub.supplierId ||
+                  (effectiveSelection?.type === 'hub' &&
+                    effectiveSelection.supplierId === hub.supplierId);
                 return (
                   <button
                     key={hub.supplierId}
                     type="button"
-                    onClick={() =>
-                      setSelection({ type: 'hub', supplierId: hub.supplierId })
-                    }
+                    onClick={() => handleToggleHub(hub.supplierId)}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs cursor-pointer transition-colors ${
                       isSelected
                         ? 'bg-blue-600/15 border-blue-500 text-blue-600 dark:text-blue-400 font-semibold'

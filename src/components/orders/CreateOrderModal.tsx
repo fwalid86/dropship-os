@@ -2,10 +2,16 @@ import { useMemo } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, ShieldAlert } from 'lucide-react';
 import { useAppStore } from '../../stores/useAppStore';
 import { detectDuplicateOrder, calculateUnitEconomics } from '../../utils/businessLogic';
 import { formatIDR } from '../../utils/formatters';
+import {
+  COD_RISK_LEVEL_META,
+  evaluatePaymentAndCodRisk,
+  PAYMENT_METHOD_LIST,
+  PAYMENT_METHOD_META,
+} from '../../utils/paymentCodRisk';
 import { Button, Modal } from '../ui/Primitives';
 
 const orderSchema = z.object({
@@ -18,6 +24,13 @@ const orderSchema = z.object({
   discount: z.number().min(0),
   shippingFeeCharged: z.number().min(0),
   shippingProvider: z.string().min(1, 'Pilih ekspedisi'),
+  paymentMethod: z.enum([
+    'COD',
+    'TRANSFER_BANK',
+    'VIRTUAL_ACCOUNT',
+    'QRIS_EWALLET',
+    'MARKETPLACE_ESCROW',
+  ]),
   paymentStatus: z.enum(['PAID', 'PENDING', 'UNPAID']),
   notes: z.string().optional(),
 });
@@ -65,6 +78,7 @@ export function CreateOrderModal() {
       discount: 0,
       shippingFeeCharged: 15000,
       shippingProvider: 'JNE Reguler',
+      paymentMethod: 'MARKETPLACE_ESCROW',
       paymentStatus: 'PAID',
       notes: '',
     },
@@ -78,6 +92,9 @@ export function CreateOrderModal() {
   const watchedQty = Number(watch('quantity') || 1);
   const watchedDiscount = Number(watch('discount') || 0);
   const watchedShipping = Number(watch('shippingFeeCharged') || 0);
+  const watchedPaymentMethod = watch('paymentMethod');
+  const watchedPaymentStatus = watch('paymentStatus');
+  const watchedProvider = watch('shippingProvider');
 
   const selectedProduct = bizProducts.find((p) => p.id === watchedProductId) || defaultProduct;
   const selectedVariant =
@@ -117,6 +134,52 @@ export function CreateOrderModal() {
     };
   }, [selectedProduct, selectedVariant, selectedChannel, supplierLink, watchedQty, watchedDiscount, watchedShipping]);
 
+  const selectedCustomer = bizCustomers.find((c) => c.id === watchedCustomerId);
+
+  const liveCodRisk = useMemo(() => {
+    if (!preview || !selectedCustomer || !selectedChannel) return null;
+    const addr = selectedCustomer.addresses[0];
+    const shippingAddress = addr
+      ? `${addr.street}, ${addr.city}, ${addr.province}`
+      : selectedCustomer.city;
+    const pastReturns = orders.filter(
+      (o) =>
+        o.businessId === activeBusinessId &&
+        o.customerId === selectedCustomer.id &&
+        (o.fulfillmentStatus === 'RETURNED' || o.fulfillmentStatus === 'FAILED DELIVERY')
+    ).length;
+    return evaluatePaymentAndCodRisk({
+      paymentMethod: watchedPaymentMethod,
+      paymentStatus: watchedPaymentStatus,
+      totalOrderValue: preview.total,
+      shippingFeeCharged: watchedShipping,
+      adCostAttributed: (selectedProduct?.estimatedAdCostPerUnit || 0) * watchedQty,
+      channelType: selectedChannel.type,
+      customerSegment: selectedCustomer.segment,
+      unresolvedComplaintsCount: selectedCustomer.notes.filter(
+        (n) => n.type === 'COMPLAINT' && !n.resolved
+      ).length,
+      pastReturnedOrdersCount: pastReturns,
+      shippingAddress,
+      shippingProvider: watchedProvider || 'JNE Reguler',
+      isDuplicate24h: Boolean(duplicateOrder),
+      customerName: selectedCustomer.name,
+    });
+  }, [
+    preview,
+    selectedCustomer,
+    selectedChannel,
+    orders,
+    activeBusinessId,
+    watchedPaymentMethod,
+    watchedPaymentStatus,
+    watchedShipping,
+    selectedProduct,
+    watchedQty,
+    watchedProvider,
+    duplicateOrder,
+  ]);
+
   const onSubmit = (data: OrderFormValues) => {
     const created = createOrder({
       customerId: data.customerId,
@@ -129,6 +192,7 @@ export function CreateOrderModal() {
       shippingFeeCharged: data.shippingFeeCharged,
       shippingProvider: data.shippingProvider,
       paymentStatus: data.paymentStatus,
+      paymentMethod: data.paymentMethod,
       notes: data.notes,
     });
     if (created) {
@@ -271,6 +335,35 @@ export function CreateOrderModal() {
 
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+              Metode Pembayaran
+            </label>
+            <select
+              {...register('paymentMethod')}
+              onChange={(e) => {
+                const nextMethod = e.target.value as OrderFormValues['paymentMethod'];
+                setValue('paymentMethod', nextMethod);
+                if (nextMethod === 'COD') {
+                  setValue('paymentStatus', 'UNPAID');
+                } else if (nextMethod === 'TRANSFER_BANK') {
+                  setValue('paymentStatus', 'PENDING');
+                } else {
+                  setValue('paymentStatus', 'PAID');
+                }
+              }}
+              className="w-full px-3 py-2 rounded-lg text-sm bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+            >
+              {PAYMENT_METHOD_LIST.map((m) => (
+                <option key={m} value={m}>
+                  {PAYMENT_METHOD_META[m].label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+          <div>
+            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
               Status Pembayaran
             </label>
             <select
@@ -281,6 +374,27 @@ export function CreateOrderModal() {
               <option value="PENDING">Menunggu Konfirmasi</option>
               <option value="UNPAID">Belum Dibayar (COD/Tempo)</option>
             </select>
+          </div>
+
+          <div className="flex items-end">
+            {liveCodRisk && liveCodRisk.paymentPath === 'COD' ? (
+              <div
+                className={`w-full px-3 py-2 rounded-lg border text-xs flex items-center gap-2 ${
+                  COD_RISK_LEVEL_META[liveCodRisk.riskLevel].bgClass
+                } ${COD_RISK_LEVEL_META[liveCodRisk.riskLevel].borderClass} ${
+                  COD_RISK_LEVEL_META[liveCodRisk.riskLevel].textClass
+                }`}
+              >
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span className="truncate font-medium">
+                  Skor COD: {liveCodRisk.riskScore}/100 ({COD_RISK_LEVEL_META[liveCodRisk.riskLevel].label}) · {liveCodRisk.recommendedActionLabel}
+                </span>
+              </div>
+            ) : (
+              <div className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs text-slate-500 dark:text-slate-400">
+                {PAYMENT_METHOD_META[watchedPaymentMethod].verificationType}
+              </div>
+            )}
           </div>
         </div>
 

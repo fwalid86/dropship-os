@@ -400,7 +400,8 @@ export function buildLogisticsCorridors(
   orders: Order[],
   suppliers: Supplier[],
   statusFilter: 'ALL' | CorridorCategory = 'ALL',
-  customers: Customer[] = []
+  customers: Customer[] = [],
+  supplierFilter: string = 'ALL'
 ): {
   corridors: LogisticsCorridor[];
   destinationNodes: DestinationCityNode[];
@@ -415,6 +416,13 @@ export function buildLogisticsCorridors(
 
   const filteredOrders = orders.filter((o) => {
     if (o.fulfillmentStatus === 'CANCELLED' || o.fulfillmentStatus === 'REFUNDED') {
+      return false;
+    }
+    if (
+      supplierFilter &&
+      supplierFilter !== 'ALL' &&
+      !o.items.some((i) => i.supplierId === supplierFilter)
+    ) {
       return false;
     }
     if (statusFilter === 'ALL') return true;

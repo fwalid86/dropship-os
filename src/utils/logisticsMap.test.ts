@@ -49,4 +49,9 @@ test('buildLogisticsCorridors aggregates seed orders into corridors, destination
 
   const shippedOnly = buildLogisticsCorridors(bizOrders, bizSuppliers, 'SHIPPED', bizCustomers);
   assert.ok(shippedOnly.corridors.every((c) => c.shippedCount > 0));
+
+  const singleHub = buildLogisticsCorridors(bizOrders, bizSuppliers, 'ALL', bizCustomers, 'sup-3');
+  assert.ok(singleHub.corridors.length > 0);
+  assert.ok(singleHub.corridors.every((c) => c.supplierId === 'sup-3'));
+  assert.ok(singleHub.corridors.length < all.corridors.length);
 });

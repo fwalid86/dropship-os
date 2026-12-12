@@ -876,12 +876,50 @@ export function createSeedData(): DropshipStateData {
     const orderNumber = `ORD-2612-${String(1045 - i).padStart(4, '0')}`;
     const orderDate = daysAgoIso(daysAgo, 9 + (i % 10));
 
-    const paymentStatus =
+    const paymentMethod: Order['paymentMethod'] =
+      i === 0 ||
+      i === 2 ||
+      i === 4 ||
+      i === 13 ||
+      i === 14 ||
+      i === 17 ||
+      i === 19 ||
+      i === 21 ||
+      i === 23 ||
+      i === 25 ||
+      i === 27 ||
+      i === 28 ||
+      i === 30
+        ? 'COD'
+        : i === 1 || i === 5
+          ? 'TRANSFER_BANK'
+          : channel.type === 'Website'
+            ? 'VIRTUAL_ACCOUNT'
+            : channel.type === 'WhatsApp' || channel.type === 'Manual Sales'
+              ? 'QRIS_EWALLET'
+              : 'MARKETPLACE_ESCROW';
+
+    const paymentStatus: Order['paymentStatus'] =
       status === 'CANCELLED' || status === 'REFUNDED'
         ? 'REFUNDED'
-        : status === 'NEW' && i % 2 === 0
-          ? 'PENDING'
-          : 'PAID';
+        : paymentMethod === 'COD' && status !== 'COMPLETED' && status !== 'DELIVERED'
+          ? 'UNPAID'
+          : (status === 'NEW' || status === 'VERIFICATION') && paymentMethod === 'TRANSFER_BANK'
+            ? 'PENDING'
+            : 'PAID';
+
+    const effectiveChannel = i === 0 ? channels[4] : channel; // WhatsApp channel for i === 0
+    const effectiveCust =
+      i === 0
+        ? customers[29] // AT_RISK customer on active COD order for High Risk example
+        : i === 2
+          ? customers[18] // NEW customer on active COD order for Medium Risk example
+          : cust;
+    const effectiveAddress =
+      i === 0
+        ? 'Depan pasar'
+        : `${effectiveCust.addresses[0].street}, ${effectiveCust.addresses[0].city}, ${effectiveCust.addresses[0].province}`;
+    const effectiveTotal = i === 0 ? Math.max(totalOrderValue, 560_000) : totalOrderValue;
 
     const courier = couriers[i % couriers.length];
     const hasTracking =
@@ -897,7 +935,7 @@ export function createSeedData(): DropshipStateData {
         fromStatus: null,
         toStatus: 'NEW',
         changedBy: 'Sistem / Channel Sync',
-        note: `Pesanan masuk via ${channel.channelName}`,
+        note: `Pesanan masuk via ${effectiveChannel.channelName}`,
         timestamp: orderDate,
       },
     ];
@@ -918,11 +956,11 @@ export function createSeedData(): DropshipStateData {
       businessId: 'biz-nusantara',
       orderNumber,
       orderDate,
-      channelId: channel.id,
-      channelType: channel.type,
-      customerId: cust.id,
-      customerName: cust.name,
-      shippingAddress: `${cust.addresses[0].street}, ${cust.addresses[0].city}, ${cust.addresses[0].province}`,
+      channelId: effectiveChannel.id,
+      channelType: effectiveChannel.type,
+      customerId: effectiveCust.id,
+      customerName: effectiveCust.name,
+      shippingAddress: effectiveAddress,
       items: [
         {
           id: `oi-${i + 1}`,
@@ -937,13 +975,19 @@ export function createSeedData(): DropshipStateData {
           supplierId: supplier.id,
         },
       ],
-      subtotal,
+      subtotal: i === 0 ? Math.max(subtotal, effectiveTotal - shippingCharged + discount) : subtotal,
       discount,
       shippingFeeCharged: shippingCharged,
       marketplaceFee,
       adCostAttributed: adCost,
-      totalOrderValue,
+      totalOrderValue: effectiveTotal,
       paymentStatus,
+      paymentMethod,
+      codVerifiedAt: paymentMethod === 'COD' && i === 13 ? daysAgoIso(1, 11) : undefined,
+      codVerificationNote:
+        paymentMethod === 'COD' && i === 13
+          ? 'Konfirmasi WA selesai · Pembeli siap tunai di lokasi.'
+          : undefined,
       fulfillmentStatus: status,
       shippingProvider: courier,
       trackingNumber,
