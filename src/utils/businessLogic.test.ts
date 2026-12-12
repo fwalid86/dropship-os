@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {
   calculateDashboardMetrics,
   calculateLevelFromXp,
+  calculateOrderPhaseProgress,
   calculateOrderProgressSummary,
+  calculateOverallOrderPhasePipeline,
   calculateOverallOrderPipeline,
   calculateUnitEconomics,
   canAwardXpForEvent,
@@ -11,8 +13,10 @@ import {
   canRollbackOrderToStage,
   detectDuplicateOrder,
   getAllowedRollbackStages,
+  getPhaseForOrderStatus,
   getPreviousSequentialStage,
   isValidOrderTransition,
+  ORDER_PROGRESS_PHASES,
 } from './businessLogic';
 import type { FinanceTransaction, Order, PurchaseOrder } from '../types/domain';
 
@@ -385,3 +389,72 @@ test('order stage rollback and cancellation rules allow non-terminal rewind and 
   assert.equal(canCancelOrderAtStage('SHIPPED'), false);
   assert.equal(canCancelOrderAtStage('COMPLETED'), false);
 });
+
+test('4-phase progress merges Siap Kirim & Dalam Pengiriman into Pengiriman without losing sub-stage granularity', () => {
+  assert.equal(ORDER_PROGRESS_PHASES.length, 4);
+  assert.equal(ORDER_PROGRESS_PHASES[2].label, 'Pengiriman');
+  assert.deepEqual(ORDER_PROGRESS_PHASES[2].stages, ['READY TO SHIP', 'SHIPPED']);
+  assert.deepEqual(ORDER_PROGRESS_PHASES[1].stages, [
+    'VERIFIED',
+    'WAITING FOR SUPPLIER',
+    'SUPPLIER PROCESSING',
+  ]);
+
+  assert.equal(getPhaseForOrderStatus('READY TO SHIP').id, 'SHIPPING_PHASE');
+  assert.equal(getPhaseForOrderStatus('SHIPPED').id, 'SHIPPING_PHASE');
+
+  const mkOrder = (status: Order['fulfillmentStatus'], value = 100_000): Order => ({
+    id: `ord-${status}`,
+    businessId: 'b1',
+    orderNumber: `ORD-${status}`,
+    orderDate: '2026-12-10T08:00:00Z',
+    channelId: 'c1',
+    channelType: 'Shopee',
+    customerId: 'cu1',
+    customerName: 'User',
+    shippingAddress: 'Jakarta',
+    items: [],
+    subtotal: value,
+    discount: 0,
+    shippingFeeCharged: 0,
+    marketplaceFee: 0,
+    adCostAttributed: 0,
+    totalOrderValue: value,
+    paymentStatus: 'PAID',
+    fulfillmentStatus: status,
+    shippingProvider: 'JNE',
+    trackingNumber: 'JNE001',
+    notes: '',
+    internalNotes: '',
+    statusHistory: [],
+    isDemoData: false,
+  });
+
+  const readyProg = calculateOrderPhaseProgress(mkOrder('READY TO SHIP'));
+  assert.equal(readyProg.currentPhaseNumber, 3);
+  assert.equal(readyProg.totalPhases, 4);
+  assert.equal(readyProg.activeSubStage, 'READY TO SHIP');
+  assert.equal(readyProg.phases[0].state, 'completed');
+  assert.equal(readyProg.phases[1].state, 'completed');
+  assert.equal(readyProg.phases[2].state, 'current');
+  assert.equal(readyProg.phases[2].subStagesCompletedCount, 0);
+  assert.equal(readyProg.phases[2].subStagesTotalCount, 2);
+
+  const shippedProg = calculateOrderPhaseProgress(mkOrder('SHIPPED'));
+  assert.equal(shippedProg.currentPhaseNumber, 3);
+  assert.equal(shippedProg.activeSubStage, 'SHIPPED');
+  assert.equal(shippedProg.phases[2].subStagesCompletedCount, 1);
+
+  const phasePipeline = calculateOverallOrderPhasePipeline([
+    mkOrder('READY TO SHIP', 120_000),
+    mkOrder('SHIPPED', 200_000),
+    mkOrder('COMPLETED', 300_000),
+  ]);
+  assert.equal(phasePipeline.phases.length, 4);
+  const shippingBucket = phasePipeline.phases[2];
+  assert.equal(shippingBucket.phase.label, 'Pengiriman');
+  assert.equal(shippingBucket.count, 2);
+  assert.equal(shippingBucket.totalValue, 320_000);
+  assert.equal(phasePipeline.bottleneckPhaseId, 'SHIPPING_PHASE');
+});
+

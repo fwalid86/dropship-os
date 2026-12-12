@@ -12,13 +12,13 @@ import {
   MessageCircle,
   RefreshCw,
   Save,
-  ShieldCheck,
   Truck,
-  Wallet,
 } from 'lucide-react';
 import { useAppStore } from '../../stores/useAppStore';
 import { requestConfirm } from '../../stores/useConfirmStore';
 import {
+  CommunicationPartyType,
+  ConversationMessage,
   Customer,
   Order,
   OrderRajaOngkirCheck,
@@ -30,17 +30,25 @@ import {
   WaIntentCategory,
 } from '../../types/domain';
 import {
+  getPhaseForOrderStatus,
+  ORDER_WORKFLOW_SEQUENCE,
+  OrderProgressPhaseDefinition,
+} from '../../utils/businessLogic';
+import {
   buildWizardStageSummary,
   canAdvanceWizardStep,
   canRerunWizardStep,
+  canResetWizardStep,
   getMaxUnlockedWizardStepIndex,
   getOrderStageLifecycleControls,
-  getStageOperationalControlSpec,
+  getPhaseOperationalControlSpec,
   getVerificationKeyForStepControl,
   isWizardStepLocked,
-  StageWorkflowStep,
+  PhaseWorkflowStep,
   WizardStepProcessResult,
+  WizardStepWaExchangeState,
 } from '../../utils/orderOperationalControl';
+import { normalizeIndonesianPhone } from '../../utils/communicationTemplates';
 import { getDeterministicUniqueCode } from '../../utils/paymentValidationAutomation';
 import {
   calculateOrderWeightGrams,
@@ -57,6 +65,7 @@ import { StageLifecycleActionBar } from './StageLifecycleActionBar';
 interface OrderStageControlPanelProps {
   order: Order;
   inspectedStage: OrderStatus;
+  inspectedPhase?: OrderProgressPhaseDefinition | null;
   allBusinessOrders: Order[];
   customer?: Customer;
   suppliers: Supplier[];
@@ -75,6 +84,7 @@ interface OrderStageControlPanelProps {
 export function OrderStageControlPanel({
   order,
   inspectedStage,
+  inspectedPhase,
   allBusinessOrders,
   customer,
   suppliers,
@@ -89,11 +99,14 @@ export function OrderStageControlPanel({
   const updateOrderPaymentValidation = useAppStore((s) => s.updateOrderPaymentValidation);
   const updatePurchaseOrderStatus = useAppStore((s) => s.updatePurchaseOrderStatus);
   const confirmCustomerPaymentClaim = useAppStore((s) => s.confirmCustomerPaymentClaim);
+  const markPurchaseOrderPaid = useAppStore((s) => s.markPurchaseOrderPaid);
   const switchOrderSupplier = useAppStore((s) => s.switchOrderSupplier);
   const updateOrderRajaOngkirCheck = useAppStore((s) => s.updateOrderRajaOngkirCheck);
   const rerunWizardStep = useAppStore((s) => s.rerunWizardStep);
   const resetWizardStep = useAppStore((s) => s.resetWizardStep);
   const cancelOrderStage = useAppStore((s) => s.cancelOrderStage);
+  const conversations = useAppStore((s) => s.conversations);
+  const player = useAppStore((s) => s.player);
 
   const [addressDraft, setAddressDraft] = useState(order.shippingAddress || '');
   const [courierDraft, setCourierDraft] = useState(order.shippingProvider || 'JNE Reguler');
@@ -109,23 +122,48 @@ export function OrderStageControlPanel({
   const [ongkirRates, setOngkirRates] = useState<RajaOngkirServiceRate[]>([]);
   const [ongkirMode, setOngkirMode] = useState<'LIVE' | 'SANDBOX'>('SANDBOX');
 
+  const activeOrderStage: OrderStatus =
+    order.fulfillmentStatus === 'NEW' ? 'VERIFICATION' : order.fulfillmentStatus;
+  const normalizedInspectedStage: OrderStatus =
+    inspectedStage === 'NEW' ? 'VERIFICATION' : inspectedStage;
+
+  const effectivePhase = useMemo(() => {
+    if (inspectedPhase !== undefined) return inspectedPhase;
+    if (ORDER_WORKFLOW_SEQUENCE.includes(normalizedInspectedStage)) {
+      return getPhaseForOrderStatus(normalizedInspectedStage, order.statusHistory);
+    }
+    return null;
+  }, [inspectedPhase, normalizedInspectedStage, order.statusHistory]);
+
   const spec = useMemo(
     () =>
-      getStageOperationalControlSpec({
+      getPhaseOperationalControlSpec({
         order,
-        stage: inspectedStage,
+        phase: effectivePhase,
+        exceptionStage: effectivePhase ? undefined : normalizedInspectedStage,
         allBusinessOrders,
         customer,
         suppliers,
         products,
         purchaseOrders,
+        conversations,
       }),
-    [order, inspectedStage, allBusinessOrders, customer, suppliers, products, purchaseOrders]
+    [
+      order,
+      effectivePhase,
+      normalizedInspectedStage,
+      allBusinessOrders,
+      customer,
+      suppliers,
+      products,
+      purchaseOrders,
+      conversations,
+    ]
   );
 
   const lifecycle = useMemo(
-    () => getOrderStageLifecycleControls({ order, inspectedStage }),
-    [order, inspectedStage]
+    () => getOrderStageLifecycleControls({ order, inspectedStage: spec.activeStage }),
+    [order, spec.activeStage]
   );
 
   const maxUnlockedStepIdx = useMemo(
@@ -145,7 +183,7 @@ export function OrderStageControlPanel({
 
   useEffect(() => {
     setActiveStepIdx(defaultStepIdx);
-  }, [order.id, inspectedStage, defaultStepIdx]);
+  }, [order.id, effectivePhase?.id, normalizedInspectedStage, defaultStepIdx]);
 
   const safeStepIdx = Math.min(
     activeStepIdx,
@@ -193,18 +231,18 @@ export function OrderStageControlPanel({
     () =>
       buildWizardStageSummary({
         order,
-        spec,
+        spec: spec.activeSubStageSpec,
         supplier,
         linkedPo,
       }),
-    [order, spec, supplier, linkedPo]
+    [order, spec.activeSubStageSpec, supplier, linkedPo]
   );
 
-  const activeOrderStage: OrderStatus =
-    order.fulfillmentStatus === 'NEW' ? 'VERIFICATION' : order.fulfillmentStatus;
-  const normalizedInspectedStage: OrderStatus =
-    inspectedStage === 'NEW' ? 'VERIFICATION' : inspectedStage;
-  const isViewingActiveStage = normalizedInspectedStage === activeOrderStage;
+  const isViewingActivePhase = effectivePhase
+    ? effectivePhase.stages.includes(activeOrderStage)
+    : normalizedInspectedStage === activeOrderStage;
+  const isStepInteractive = (step: PhaseWorkflowStep) =>
+    isViewingActivePhase && step.ownerStage === activeOrderStage;
   const recentLogs = (order.operationalLogs || []).slice(0, 4);
   const uniqueCode = getDeterministicUniqueCode(order.orderNumber);
   const auditByKey = useMemo(
@@ -395,6 +433,171 @@ export function OrderStageControlPanel({
     </div>
   );
 
+  const getPartyWaThread = (partyType: CommunicationPartyType): {
+    partyName: string;
+    partyPhone: string;
+    messages: ConversationMessage[];
+  } => {
+    const partyName =
+      partyType === 'SUPPLIER'
+        ? supplier?.name || 'Supplier'
+        : customer?.name || order.customerName;
+    const partyPhone =
+      partyType === 'SUPPLIER'
+        ? supplier?.whatsapp || supplier?.phone || ''
+        : customer?.whatsapp || customer?.phone || '';
+    const targetPhone = normalizeIndonesianPhone(partyPhone);
+    const conv = conversations.find((c) => {
+      if (c.businessId !== order.businessId || c.channel !== 'WhatsApp') return false;
+      if ((c.partyType || 'CUSTOMER') !== partyType) return false;
+      if (partyType === 'CUSTOMER') {
+        if (c.customerId && c.customerId === order.customerId) return true;
+      } else if (c.supplierId && primarySupplierId && c.supplierId === primarySupplierId) {
+        return true;
+      }
+      return Boolean(targetPhone && normalizeIndonesianPhone(c.phone || '') === targetPhone);
+    });
+    const messages = conv
+      ? conv.messages
+          .filter(
+            (m) =>
+              (m.sender === 'AGENT' || m.sender === partyType) &&
+              (!m.relatedOrderNumber || m.relatedOrderNumber === order.orderNumber)
+          )
+          .slice(-6)
+      : [];
+    return { partyName, partyPhone, messages };
+  };
+
+  const renderSingleWaChatBox = (
+    exchange: WizardStepWaExchangeState,
+    canInteract: boolean
+  ) => {
+    const { partyName, partyPhone, messages } = getPartyWaThread(exchange.partyType);
+    const partyRoleLabel = exchange.partyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli';
+    const isWaiting = exchange.state === 'WAITING_REPLY';
+    const isReplied = exchange.state === 'REPLIED';
+
+    return (
+      <div
+        key={`${exchange.partyType}-${exchange.expectedIntent}`}
+        data-testid={`step-wa-chat-${exchange.partyType}`}
+        className="p-3 rounded-lg bg-slate-50/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 space-y-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-200/70 dark:border-slate-800">
+          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-900 dark:text-slate-100">
+            <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+            <span>
+              Chat Khusus: {player.ownerName} (Admin) &harr; {partyName} ({partyRoleLabel})
+            </span>
+          </div>
+          <span
+            className={`text-[10px] font-mono font-semibold ${
+              isReplied
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : isWaiting
+                  ? 'text-amber-600 dark:text-amber-400'
+                  : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            {isReplied
+              ? 'Balasan Konfirmasi Diterima'
+              : isWaiting
+                ? 'Menunggu Balasan Konfirmasi'
+                : 'Belum Dikirim WA'}
+          </span>
+        </div>
+
+        {isWaiting && (
+          <div
+            data-testid="step-wa-waiting-notice"
+            className="p-2 rounded-md bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-700 dark:text-amber-300"
+          >
+            Pesan WA terkirim pada {formatDateID(exchange.outboundAt || '', true)}. Langkah ini{' '}
+            <strong>wajib menunggu balasan konfirmasi {partyRoleLabel.toLowerCase()}</strong> sebelum dapat lanjut ke langkah berikutnya.
+          </div>
+        )}
+
+        <div className="rounded-md bg-white dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 p-2.5 space-y-1.5 max-h-48 overflow-y-auto">
+          {messages.length === 0 ? (
+            <div className="text-[11px] text-slate-500 dark:text-slate-400 py-2 text-center">
+              Belum ada percakapan WhatsApp antara Admin dan {partyName} ({partyPhone || 'No WA belum diisi'}) untuk pesanan ini.
+            </div>
+          ) : (
+            messages.map((msg) => {
+              const isAgent = msg.sender === 'AGENT';
+              return (
+                <div
+                  key={msg.id}
+                  className={`flex ${isAgent ? 'justify-end' : 'justify-start'}`}
+                >
+                  <div
+                    className={`max-w-[85%] rounded-lg px-2.5 py-1.5 border text-[11px] space-y-0.5 ${
+                      isAgent
+                        ? 'bg-blue-600 text-white border-blue-700'
+                        : 'bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-800'
+                    }`}
+                  >
+                    <div
+                      className={`text-[10px] font-semibold ${
+                        isAgent ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
+                      }`}
+                    >
+                      {isAgent
+                        ? msg.handledByAi
+                          ? 'Agen AI (Admin)'
+                          : msg.senderName || 'Admin'
+                        : `${msg.senderName || partyName} (${partyRoleLabel})`}
+                      <span className="font-mono font-normal ml-1.5 opacity-80">
+                        {formatDateID(msg.timestamp, true)}
+                      </span>
+                    </div>
+                    <div className="whitespace-pre-wrap leading-snug">{msg.text}</div>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+            Kontak {partyRoleLabel}: {partyPhone || 'Belum terdata'}
+          </span>
+          {canInteract && (
+            <Button
+              size="sm"
+              variant={isWaiting ? 'primary' : 'ghost'}
+              data-testid={`open-step-chat-${exchange.partyType}`}
+              disabled={exchange.partyType === 'SUPPLIER' && !supplier}
+              onClick={() =>
+                handleQuickWaTrigger(exchange.partyType, exchange.expectedIntent)
+              }
+            >
+              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {isWaiting
+                  ? `Buka Chat & Terima Balasan ${partyRoleLabel}`
+                  : `Buka Chat Khusus ${partyRoleLabel} (WA)`}
+              </span>
+            </Button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  const renderStepWaChatPanel = (step: PhaseWorkflowStep) => {
+    if (!step.waExchange && !step.secondaryWaExchange) return null;
+    const canInteract = isStepInteractive(step);
+    return (
+      <div data-testid="step-wa-chat-panel" className="space-y-2.5">
+        {step.waExchange && renderSingleWaChatBox(step.waExchange, canInteract)}
+        {step.secondaryWaExchange && renderSingleWaChatBox(step.secondaryWaExchange, canInteract)}
+      </div>
+    );
+  };
+
   const renderStageSummaryCard = () => (
     <div
       data-testid="wizard-stage-summary"
@@ -547,8 +750,8 @@ export function OrderStageControlPanel({
     </div>
   );
 
-  const renderStepControls = (step: StageWorkflowStep) => {
-    if (!isViewingActiveStage) {
+  const renderStepControls = (step: PhaseWorkflowStep) => {
+    if (!isStepInteractive(step)) {
       return null;
     }
 
@@ -660,7 +863,7 @@ export function OrderStageControlPanel({
       }
 
       case 'VERIFY_PAYMENT_OR_COD': {
-        if (step.status === 'done') return null;
+        const isStepDone = step.status === 'done';
         const payAudit = auditByKey.get('payment');
         const isClaimPendingAdmin =
           order.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' && order.paymentStatus !== 'PAID';
@@ -676,25 +879,27 @@ export function OrderStageControlPanel({
                   {order.paymentClaimNote || 'Pelanggan mengirim konfirmasi sudah transfer melalui chat.'}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      requestConfirm({
-                        title: 'Sahkan Pembayaran Lunas',
-                        message: `Konfirmasi mutasi transfer untuk pesanan ${order.orderNumber} (${formatIDR(order.totalOrderValue)}) sudah masuk rekening dan tandai LUNAS?`,
-                        confirmLabel: 'Ya, Sahkan Lunas',
-                        onConfirm: () =>
-                          confirmCustomerPaymentClaim(
-                            order.id,
-                            true,
-                            'Mutasi transfer pelanggan diverifikasi & disahkan manual oleh Admin melalui Wizard.'
-                          ),
-                      })
-                    }
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Sahkan Pembayaran Lunas (Admin)</span>
-                  </Button>
+                  {!isStepDone && (
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        requestConfirm({
+                          title: 'Sahkan Lunas & Tandai Selesai',
+                          message: `Konfirmasi mutasi transfer untuk pesanan ${order.orderNumber} (${formatIDR(order.totalOrderValue)}) sudah masuk rekening dan tandai langkah ini SELESAI?`,
+                          confirmLabel: 'Ya, Sahkan & Selesai',
+                          onConfirm: () =>
+                            confirmCustomerPaymentClaim(
+                              order.id,
+                              true,
+                              'Mutasi transfer pelanggan diverifikasi & disahkan manual oleh Admin melalui Wizard.'
+                            ),
+                        })
+                      }
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Sahkan Lunas &amp; Tandai Selesai (Admin)</span>
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="danger"
@@ -722,28 +927,41 @@ export function OrderStageControlPanel({
         }
 
         if (payEval.paymentPath === 'COD') {
+          const isWaitingBuyerWa = step.waExchange?.state === 'WAITING_REPLY';
+          const isBuyerWaReplied = step.waExchange?.state === 'REPLIED';
           if (payEval.riskLevel === 'LOW') {
             return (
               <div className="flex flex-wrap items-center gap-2">
+                {!isStepDone && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={isWaitingBuyerWa}
+                    onClick={() =>
+                      requestConfirm({
+                        title: 'Setujui COD & Tandai Selesai',
+                        message: `Setujui pengiriman COD untuk pesanan ${order.orderNumber} (Skor Risiko ${payEval.riskScore}/100) dan tandai langkah pembayaran SELESAI?`,
+                        confirmLabel: 'Ya, Setujui & Selesai',
+                        onConfirm: () =>
+                          updateOrderPaymentValidation(order.id, {
+                            codVerified: true,
+                            markPaymentCheckDone: true,
+                            note: `COD Risiko Rendah (${payEval.riskScore}/100) disetujui`,
+                          }),
+                      })
+                    }
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span>Setujui COD &amp; Tandai Selesai</span>
+                  </Button>
+                )}
                 <Button
                   size="sm"
-                  variant="secondary"
-                  onClick={() =>
-                    requestConfirm({
-                      title: 'Setujui COD Risiko Rendah',
-                      message: `Setujui pengiriman COD untuk pesanan ${order.orderNumber} (Skor Risiko ${payEval.riskScore}/100)?`,
-                      confirmLabel: 'Ya, Setujui COD',
-                      onConfirm: () =>
-                        updateOrderPaymentValidation(order.id, {
-                          codVerified: true,
-                          markPaymentCheckDone: true,
-                          note: `COD Risiko Rendah (${payEval.riskScore}/100) disetujui langsung`,
-                        }),
-                    })
-                  }
+                  variant="ghost"
+                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
                 >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Setujui COD Risiko Rendah</span>
+                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Kirim Invoice COD (WA)</span>
                 </Button>
                 <Button
                   size="sm"
@@ -761,17 +979,19 @@ export function OrderStageControlPanel({
             return (
               <div className="space-y-2 pt-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    value={codLandmarkDraft}
-                    onChange={(e) => setCodLandmarkDraft(e.target.value)}
-                    placeholder="Patokan rumah / warna pagar (opsional)..."
-                    aria-label="Catatan patokan alamat COD"
-                    className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                  />
+                  {!isStepDone && (
+                    <input
+                      type="text"
+                      value={codLandmarkDraft}
+                      onChange={(e) => setCodLandmarkDraft(e.target.value)}
+                      placeholder="Patokan rumah / warna pagar (opsional)..."
+                      aria-label="Catatan patokan alamat COD"
+                      className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                    />
+                  )}
                   <Button
                     size="sm"
-                    variant="secondary"
+                    variant={isStepDone ? 'ghost' : 'secondary'}
                     onClick={() => handleQuickWaTrigger('CUSTOMER', 'KONFIRMASI_COD')}
                   >
                     <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
@@ -779,29 +999,50 @@ export function OrderStageControlPanel({
                   </Button>
                   <Button
                     size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      const landmark = codLandmarkDraft;
-                      requestConfirm({
-                        title: 'Loloskan COD Risiko Sedang',
-                        message: `Tandai konfirmasi WhatsApp pembeli OK dan loloskan verifikasi COD pesanan ${order.orderNumber}?`,
-                        confirmLabel: 'Ya, Loloskan COD',
-                        onConfirm: () =>
-                          updateOrderPaymentValidation(order.id, {
-                            codVerified: true,
-                            markPaymentCheckDone: true,
-                            shippingAddressNote: landmark,
-                            note: landmark.trim()
-                              ? `COD Sedang terkonfirmasi WA · Patokan: ${landmark.trim()}`
-                              : 'COD Risiko Sedang terkonfirmasi WA SIAP TERIMA',
-                          }),
-                      });
-                    }}
+                    variant="ghost"
+                    onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
                   >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Tandai WA OK &amp; Loloskan COD</span>
+                    <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span>Kirim Invoice COD (WA)</span>
                   </Button>
+                  {!isStepDone && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={!isBuyerWaReplied}
+                      title={
+                        !isBuyerWaReplied
+                          ? 'Wajib kirim Konfirmasi COD (WA) dan tunggu balasan pembeli sebelum menandai selesai'
+                          : undefined
+                      }
+                      onClick={() => {
+                        const landmark = codLandmarkDraft;
+                        requestConfirm({
+                          title: 'Tandai WA OK & Selesaikan Langkah COD',
+                          message: `Tandai konfirmasi WhatsApp pembeli OK dan selesaikan verifikasi COD pesanan ${order.orderNumber}?`,
+                          confirmLabel: 'Ya, Tandai Selesai',
+                          onConfirm: () =>
+                            updateOrderPaymentValidation(order.id, {
+                              codVerified: true,
+                              markPaymentCheckDone: true,
+                              shippingAddressNote: landmark,
+                              note: landmark.trim()
+                                ? `COD Sedang terkonfirmasi WA · Patokan: ${landmark.trim()}`
+                                : 'COD Risiko Sedang terkonfirmasi WA SIAP TERIMA',
+                            }),
+                        });
+                      }}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span>Tandai WA OK &amp; Selesai</span>
+                    </Button>
+                  )}
                 </div>
+                {!isStepDone && !isBuyerWaReplied && (
+                  <div className="text-[11px] text-amber-600 dark:text-amber-400">
+                    Kirim WA Konfirmasi COD terlebih dahulu dan tunggu balasan konfirmasi &ldquo;SIAP TERIMA&rdquo; dari pembeli di chat di atas sebelum menandai langkah ini selesai.
+                  </div>
+                )}
               </div>
             );
           }
@@ -809,21 +1050,25 @@ export function OrderStageControlPanel({
           return (
             <div className="space-y-2 pt-1">
               <div className="flex flex-wrap items-center gap-2">
-                <label className="text-[11px] text-slate-500 dark:text-slate-400">
-                  DP Keamanan:
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={5000}
-                  value={dpDraft}
-                  onChange={(e) => setDpDraft(Math.max(0, Number(e.target.value) || 0))}
-                  aria-label="Nominal DP keamanan COD"
-                  className="w-32 px-2.5 py-1.5 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                />
+                {!isStepDone && (
+                  <>
+                    <label className="text-[11px] text-slate-500 dark:text-slate-400">
+                      DP Keamanan:
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={5000}
+                      value={dpDraft}
+                      onChange={(e) => setDpDraft(Math.max(0, Number(e.target.value) || 0))}
+                      aria-label="Nominal DP keamanan COD"
+                      className="w-32 px-2.5 py-1.5 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                    />
+                  </>
+                )}
                 <Button
                   size="sm"
-                  variant="secondary"
+                  variant={isStepDone ? 'ghost' : 'secondary'}
                   onClick={() => handleQuickWaTrigger('CUSTOMER', 'KONFIRMASI_COD')}
                 >
                   <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
@@ -831,49 +1076,62 @@ export function OrderStageControlPanel({
                 </Button>
                 <Button
                   size="sm"
-                  variant="secondary"
-                  disabled={dpDraft <= 0}
-                  onClick={() => {
-                    const dpAmount = dpDraft;
-                    requestConfirm({
-                      title: 'Catat DP Keamanan COD',
-                      message: `Catat pembayaran DP keamanan COD sebesar ${formatIDR(dpAmount)} dan loloskan pesanan ${order.orderNumber}?`,
-                      confirmLabel: 'Ya, Catat DP',
-                      onConfirm: () =>
-                        updateOrderPaymentValidation(order.id, {
-                          paymentStatus: 'PARTIAL',
-                          downPaymentAmount: dpAmount,
-                          codVerified: true,
-                          markPaymentCheckDone: true,
-                          note: `DP keamanan COD ${formatIDR(dpAmount)} tercatat`,
-                        }),
-                    });
-                  }}
-                >
-                  <Wallet className="w-3.5 h-3.5" />
-                  <span>Catat DP &amp; Loloskan</span>
-                </Button>
-                <Button
-                  size="sm"
                   variant="ghost"
-                  onClick={() =>
-                    requestConfirm({
-                      title: 'Alihkan ke Pembayaran Lunas Non-COD',
-                      message: `Ubah metode pembayaran pesanan ${order.orderNumber} dari COD menjadi QRIS/E-Wallet (Lunas)?`,
-                      confirmLabel: 'Ya, Alihkan ke Non-COD',
-                      onConfirm: () =>
-                        updateOrderPaymentValidation(order.id, {
-                          paymentStatus: 'PAID',
-                          paymentMethod: 'QRIS_EWALLET',
-                          paymentReference: `SWITCH-QRIS-${order.orderNumber.slice(-4)}`,
-                          markPaymentCheckDone: true,
-                          note: 'Dialihkan dari COD Risiko Tinggi ke lunas QRIS',
-                        }),
-                    })
-                  }
+                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
                 >
-                  <span>Alihkan Lunas Non-COD</span>
+                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Kirim Invoice (WA)</span>
                 </Button>
+                {!isStepDone && (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={dpDraft <= 0}
+                      onClick={() => {
+                        const dpAmount = dpDraft;
+                        requestConfirm({
+                          title: 'Catat DP Keamanan & Tandai Selesai',
+                          message: `Catat pembayaran DP keamanan COD sebesar ${formatIDR(dpAmount)} dan tandai langkah verifikasi pesanan ${order.orderNumber} SELESAI?`,
+                          confirmLabel: 'Ya, Catat DP & Selesai',
+                          onConfirm: () =>
+                            updateOrderPaymentValidation(order.id, {
+                              paymentStatus: 'PARTIAL',
+                              downPaymentAmount: dpAmount,
+                              codVerified: true,
+                              markPaymentCheckDone: true,
+                              note: `DP keamanan COD ${formatIDR(dpAmount)} tercatat`,
+                            }),
+                        });
+                      }}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span>Catat DP &amp; Tandai Selesai</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        requestConfirm({
+                          title: 'Alihkan Non-COD & Tandai Selesai',
+                          message: `Ubah metode pembayaran pesanan ${order.orderNumber} dari COD menjadi QRIS/E-Wallet (Lunas) dan tandai langkah SELESAI?`,
+                          confirmLabel: 'Ya, Alihkan & Selesai',
+                          onConfirm: () =>
+                            updateOrderPaymentValidation(order.id, {
+                              paymentStatus: 'PAID',
+                              paymentMethod: 'QRIS_EWALLET',
+                              paymentReference: `SWITCH-QRIS-${order.orderNumber.slice(-4)}`,
+                              markPaymentCheckDone: true,
+                              note: 'Dialihkan dari COD Risiko Tinggi ke lunas QRIS',
+                            }),
+                        })
+                      }
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span>Alihkan Non-COD (Tandai Selesai)</span>
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
           );
@@ -883,20 +1141,30 @@ export function OrderStageControlPanel({
           if (order.paymentStatus === 'PAID' && payAudit?.autoPassed) {
             return (
               <div className="flex flex-wrap items-center gap-2">
+                {!isStepDone && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      requestConfirm({
+                        title: 'Sahkan Bukti & Tandai Selesai',
+                        message: `Sahkan bukti transfer bank untuk pesanan ${order.orderNumber} dan tandai langkah pembayaran SELESAI?`,
+                        confirmLabel: 'Ya, Tandai Selesai',
+                        onConfirm: () => executeVerificationProcess(order.id, 'payment'),
+                      })
+                    }
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span>Sahkan Bukti &amp; Tandai Selesai</span>
+                  </Button>
+                )}
                 <Button
                   size="sm"
-                  variant="secondary"
-                  onClick={() =>
-                    requestConfirm({
-                      title: 'Sahkan Bukti Pembayaran',
-                      message: `Sahkan bukti transfer bank untuk pesanan ${order.orderNumber} dan tandai langkah pembayaran selesai?`,
-                      confirmLabel: 'Ya, Sahkan Bukti',
-                      onConfirm: () => executeVerificationProcess(order.id, 'payment'),
-                    })
-                  }
+                  variant="ghost"
+                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
                 >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Sahkan Bukti Pembayaran</span>
+                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Kirim Invoice + Kode Unik (WA)</span>
                 </Button>
               </div>
             );
@@ -909,36 +1177,48 @@ export function OrderStageControlPanel({
                 {uniqueCode})
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <input
-                  type="text"
-                  value={paymentRefDraft}
-                  onChange={(e) => setPaymentRefDraft(e.target.value)}
-                  placeholder={`ID Mutasi (mis. MUT-${order.orderNumber.slice(-4)})`}
-                  aria-label="Kode mutasi transfer bank"
-                  className="w-52 px-2.5 py-1.5 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                />
+                {!isStepDone && (
+                  <>
+                    <input
+                      type="text"
+                      value={paymentRefDraft}
+                      onChange={(e) => setPaymentRefDraft(e.target.value)}
+                      placeholder={`ID Mutasi (mis. MUT-${order.orderNumber.slice(-4)})`}
+                      aria-label="Kode mutasi transfer bank"
+                      className="w-52 px-2.5 py-1.5 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                    />
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        const ref = paymentRefDraft.trim() || `MUT-${order.orderNumber.slice(-4)}`;
+                        requestConfirm({
+                          title: 'Cocokkan Mutasi & Tandai Selesai',
+                          message: `Konfirmasi mutasi rekening (${ref}) untuk pesanan ${order.orderNumber} sudah masuk dan tandai LUNAS + SELESAI?`,
+                          confirmLabel: 'Ya, Lunas & Selesai',
+                          onConfirm: () =>
+                            updateOrderPaymentValidation(order.id, {
+                              paymentStatus: 'PAID',
+                              paymentMethod: 'TRANSFER_BANK',
+                              paymentReference: ref,
+                              markPaymentCheckDone: true,
+                              note: `Mutasi bank cocok (${ref})`,
+                            }),
+                        });
+                      }}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span>Cocokkan Mutasi &amp; Tandai Selesai</span>
+                    </Button>
+                  </>
+                )}
                 <Button
                   size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    const ref = paymentRefDraft.trim() || `MUT-${order.orderNumber.slice(-4)}`;
-                    requestConfirm({
-                      title: 'Cocokkan Mutasi & Tandai Lunas',
-                      message: `Konfirmasi mutasi rekening (${ref}) untuk pesanan ${order.orderNumber} sudah sesuai dan tandai LUNAS?`,
-                      confirmLabel: 'Ya, Tandai Lunas',
-                      onConfirm: () =>
-                        updateOrderPaymentValidation(order.id, {
-                          paymentStatus: 'PAID',
-                          paymentMethod: 'TRANSFER_BANK',
-                          paymentReference: ref,
-                          markPaymentCheckDone: true,
-                          note: `Mutasi bank cocok (${ref})`,
-                        }),
-                    });
-                  }}
+                  variant="ghost"
+                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
                 >
-                  <Wallet className="w-3.5 h-3.5" />
-                  <span>Cocokkan Mutasi &amp; Lunas</span>
+                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Kirim Invoice + Kode Unik (WA)</span>
                 </Button>
                 <Button
                   size="sm"
@@ -956,44 +1236,66 @@ export function OrderStageControlPanel({
         return (
           <div className="flex flex-wrap items-center gap-2">
             {order.paymentStatus === 'PAID' && payAudit?.autoPassed ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() =>
-                  requestConfirm({
-                    title: 'Sahkan Callback Gateway',
-                    message: `Sahkan verifikasi pembayaran gateway untuk pesanan ${order.orderNumber}?`,
-                    confirmLabel: 'Ya, Sahkan Pembayaran',
-                    onConfirm: () => executeVerificationProcess(order.id, 'payment'),
-                  })
-                }
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Sahkan Callback Gateway</span>
-              </Button>
-            ) : (
               <>
+                {!isStepDone && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      requestConfirm({
+                        title: 'Sahkan Gateway & Tandai Selesai',
+                        message: `Sahkan verifikasi pembayaran gateway untuk pesanan ${order.orderNumber} dan tandai langkah pembayaran SELESAI?`,
+                        confirmLabel: 'Ya, Tandai Selesai',
+                        onConfirm: () => executeVerificationProcess(order.id, 'payment'),
+                      })
+                    }
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span>Sahkan Gateway &amp; Tandai Selesai</span>
+                  </Button>
+                )}
                 <Button
                   size="sm"
-                  variant="secondary"
-                  onClick={() =>
-                    requestConfirm({
-                      title: 'Konfirmasi Dana Lunas',
-                      message: `Konfirmasi dana pembayaran gateway/escrow untuk pesanan ${order.orderNumber} sudah diterima lunas?`,
-                      confirmLabel: 'Ya, Konfirmasi Lunas',
-                      onConfirm: () =>
-                        updateOrderPaymentValidation(order.id, {
-                          paymentStatus: 'PAID',
-                          paymentReference:
-                            order.paymentReference || `GW-${order.orderNumber.slice(-4)}`,
-                          markPaymentCheckDone: true,
-                          note: 'Pembayaran gateway / escrow dikonfirmasi lunas',
-                        }),
-                    })
-                  }
+                  variant="ghost"
+                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Konfirmasi Dana Lunas</span>
+                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Kirim Invoice (WA)</span>
+                </Button>
+              </>
+            ) : (
+              <>
+                {!isStepDone && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      requestConfirm({
+                        title: 'Konfirmasi Lunas & Tandai Selesai',
+                        message: `Konfirmasi dana pembayaran gateway/escrow untuk pesanan ${order.orderNumber} sudah diterima lunas dan tandai langkah SELESAI?`,
+                        confirmLabel: 'Ya, Lunas & Selesai',
+                        onConfirm: () =>
+                          updateOrderPaymentValidation(order.id, {
+                            paymentStatus: 'PAID',
+                            paymentReference:
+                              order.paymentReference || `GW-${order.orderNumber.slice(-4)}`,
+                            markPaymentCheckDone: true,
+                            note: 'Pembayaran gateway / escrow dikonfirmasi lunas',
+                          }),
+                      })
+                    }
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span>Konfirmasi Lunas &amp; Tandai Selesai</span>
+                  </Button>
+                )}
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
+                >
+                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Kirim Invoice (WA)</span>
                 </Button>
                 <Button
                   size="sm"
@@ -1010,44 +1312,39 @@ export function OrderStageControlPanel({
       }
 
       case 'AUDIT_DUPLICATE_CUSTOMER': {
-        if (step.status === 'done') return null;
+        const isStepDone = step.status === 'done';
+        const isWaitingReply = step.waExchange?.state === 'WAITING_REPLY';
         const dupAudit = auditByKey.get('duplicate_customer');
         return (
           <div className="flex flex-wrap items-center gap-2">
-            {dupAudit?.autoPassed ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() =>
-                  requestConfirm({
-                    title: 'Jalankan Audit Pelanggan',
-                    message: `Jalankan dan sahkan audit duplikasi pelanggan untuk pesanan ${order.orderNumber}?`,
-                    confirmLabel: 'Ya, Sahkan Audit',
-                    onConfirm: () => executeVerificationProcess(order.id, 'duplicate_customer'),
-                  })
-                }
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Jalankan Audit Pelanggan</span>
-              </Button>
-            ) : (
-              <>
+            {!isStepDone && (
+              dupAudit?.autoPassed ? (
                 <Button
                   size="sm"
                   variant="secondary"
-                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'KONFIRMASI_COD')}
-                >
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>Klarifikasi Pembeli (WA)</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
+                  disabled={isWaitingReply}
                   onClick={() =>
                     requestConfirm({
-                      title: 'Sahkan Hasil Klarifikasi Pembeli',
-                      message: `Tandai audit duplikasi pelanggan pada pesanan ${order.orderNumber} sebagai valid dan selesai?`,
-                      confirmLabel: 'Ya, Sahkan Klarifikasi',
+                      title: 'Tandai Audit Pelanggan Selesai',
+                      message: `Tandai audit duplikasi pelanggan untuk pesanan ${order.orderNumber} sebagai SELESAI dan lolos pemeriksaan?`,
+                      confirmLabel: 'Ya, Tandai Selesai',
+                      onConfirm: () => executeVerificationProcess(order.id, 'duplicate_customer'),
+                    })
+                  }
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Tandai Bebas Duplikat (Selesai)</span>
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={isWaitingReply}
+                  onClick={() =>
+                    requestConfirm({
+                      title: 'Tandai Klarifikasi Selesai',
+                      message: `Tandai klarifikasi duplikasi pelanggan pada pesanan ${order.orderNumber} sudah beres dan SELESAI?`,
+                      confirmLabel: 'Ya, Tandai Selesai',
                       onConfirm: () =>
                         executeVerificationProcess(order.id, 'duplicate_customer', {
                           explicitEvidenceRef: `WA-CLR-${order.orderNumber.slice(-4)}`,
@@ -1057,11 +1354,19 @@ export function OrderStageControlPanel({
                     })
                   }
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Sahkan Hasil Klarifikasi</span>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Tandai Klarifikasi Selesai</span>
                 </Button>
-              </>
+              )
             )}
+            <Button
+              size="sm"
+              variant={!isStepDone && !dupAudit?.autoPassed ? 'secondary' : 'ghost'}
+              onClick={() => handleQuickWaTrigger('CUSTOMER', 'KONFIRMASI_COD')}
+            >
+              <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span>Klarifikasi Pembeli (WA)</span>
+            </Button>
           </div>
         );
       }
@@ -1191,29 +1496,25 @@ export function OrderStageControlPanel({
                   )}
                 </div>
               </div>
-            ) : step.status !== 'done' ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() =>
-                    requestConfirm({
-                      title: 'Jalankan Audit Alamat & Kurir',
-                      message: `Verifikasi kelengkapan alamat dan ekspedisi (${order.shippingProvider}) untuk pesanan ${order.orderNumber}?`,
-                      confirmLabel: 'Ya, Jalankan Audit',
-                      onConfirm: () => executeVerificationProcess(order.id, 'address_courier'),
-                    })
-                  }
-                >
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  <span>Jalankan Audit Alamat &amp; Kurir</span>
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => setEditingLogistics(true)}>
-                  <span>Ubah Alamat / Kurir</span>
-                </Button>
-              </div>
             ) : (
               <div className="flex flex-wrap items-center gap-2">
+                {step.status !== 'done' && addrAudit?.autoPassed && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() =>
+                      requestConfirm({
+                        title: 'Tandai Alamat & Kurir Selesai',
+                        message: `Konfirmasi kelengkapan alamat dan ekspedisi (${order.shippingProvider}) untuk pesanan ${order.orderNumber} sudah sesuai dan tandai SELESAI?`,
+                        confirmLabel: 'Ya, Tandai Selesai',
+                        onConfirm: () => executeVerificationProcess(order.id, 'address_courier'),
+                      })
+                    }
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span>Tandai Alamat &amp; Kurir Selesai</span>
+                  </Button>
+                )}
                 <Button size="sm" variant="ghost" onClick={() => setEditingLogistics(true)}>
                   <span>Ubah Alamat / Kurir</span>
                 </Button>
@@ -1326,70 +1627,84 @@ export function OrderStageControlPanel({
               </div>
             )}
 
-            {step.status !== 'done' && (
-              <div className="flex flex-wrap items-center gap-2">
-                {stockAudit?.autoPassed && stockStatus !== 'WAITING_SUPPLIER' && (
+            <div className="flex flex-wrap items-center gap-2">
+              {step.status !== 'done' &&
+                stockAudit?.autoPassed &&
+                stockStatus !== 'WAITING_SUPPLIER' && (
                   <Button
                     size="sm"
                     variant="secondary"
                     onClick={() =>
                       requestConfirm({
-                        title: 'Sahkan Audit Stok Katalog',
-                        message: `Konfirmasi ketersediaan stok katalog untuk pesanan ${order.orderNumber} siap dipenuhi?`,
-                        confirmLabel: 'Ya, Sahkan Stok',
+                        title: 'Tandai Stok Katalog Selesai',
+                        message: `Konfirmasi ketersediaan stok katalog untuk pesanan ${order.orderNumber} siap dipenuhi dan tandai langkah SELESAI?`,
+                        confirmLabel: 'Ya, Tandai Selesai',
                         onConfirm: () => executeVerificationProcess(order.id, 'supplier_stock'),
                       })
                     }
                   >
-                    <ShieldCheck className="w-3.5 h-3.5" />
-                    <span>Audit Stok Katalog</span>
-                  </Button>
-                )}
-                {stockStatus === 'WAITING_SUPPLIER' && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    data-testid="confirm-supplier-stock-manual-btn"
-                    onClick={() =>
-                      requestConfirm({
-                        title: 'Konfirmasi Supplier Ready (Manual)',
-                        message: `Tandai stok pesanan ${order.orderNumber} sudah dikonfirmasi READY oleh ${supplier?.name || 'supplier'}?`,
-                        confirmLabel: 'Ya, Konfirmasi Ready',
-                        onConfirm: () =>
-                          executeVerificationProcess(order.id, 'supplier_stock', {
-                            explicitMethod: 'WA_SUPPLIER_STOCK',
-                            explicitEvidenceRef: `WA-SUP-${order.orderNumber.slice(-4)}`,
-                            explicitSummary: `Stok dikonfirmasi READY dari ${supplier?.name || 'supplier'} oleh operator.`,
-                          }),
-                      })
-                    }
-                  >
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                    <span>Konfirmasi Supplier Ready (Manual)</span>
+                    <span>Tandai Stok Katalog Selesai</span>
                   </Button>
                 )}
+              {step.status !== 'done' && stockStatus === 'WAITING_SUPPLIER' && (
                 <Button
                   size="sm"
-                  variant={stockAudit?.autoPassed ? 'ghost' : 'secondary'}
-                  disabled={!supplier}
-                  onClick={() => handleQuickWaTrigger('SUPPLIER', 'TANYA_STOK')}
+                  variant="secondary"
+                  data-testid="confirm-supplier-stock-manual-btn"
+                  disabled={step.waExchange?.state === 'WAITING_REPLY'}
+                  title={
+                    step.waExchange?.state === 'WAITING_REPLY'
+                      ? 'Menunggu balasan konfirmasi supplier di chat WhatsApp terlebih dahulu'
+                      : undefined
+                  }
+                  onClick={() =>
+                    requestConfirm({
+                      title: 'Konfirmasi Stok Ready (Tandai Selesai)',
+                      message: `Tandai stok pesanan ${order.orderNumber} sudah dikonfirmasi READY oleh ${supplier?.name || 'supplier'} dan selesaikan langkah ini?`,
+                      confirmLabel: 'Ya, Ready & Selesai',
+                      onConfirm: () =>
+                        executeVerificationProcess(order.id, 'supplier_stock', {
+                          explicitMethod: 'WA_SUPPLIER_STOCK',
+                          explicitEvidenceRef: `WA-SUP-${order.orderNumber.slice(-4)}`,
+                          explicitSummary: `Stok dikonfirmasi READY dari ${supplier?.name || 'supplier'} oleh operator.`,
+                        }),
+                    })
+                  }
                 >
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>
-                    {stockStatus === 'WAITING_SUPPLIER'
-                      ? 'Follow-up Tanya Stok (WA)'
-                      : 'Tanya Stok Supplier (WA)'}
-                  </span>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Konfirmasi Stok Ready (Tandai Selesai)</span>
                 </Button>
-              </div>
-            )}
+              )}
+              <Button
+                size="sm"
+                variant={
+                  step.status === 'done'
+                    ? 'ghost'
+                    : stockAudit?.autoPassed
+                      ? 'ghost'
+                      : 'secondary'
+                }
+                disabled={!supplier}
+                onClick={() => handleQuickWaTrigger('SUPPLIER', 'TANYA_STOK')}
+              >
+                <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>
+                  {stockStatus === 'WAITING_SUPPLIER'
+                    ? 'Follow-up Tanya Stok (WA)'
+                    : 'Tanya Stok Supplier (WA)'}
+                </span>
+              </Button>
+            </div>
           </div>
         );
       }
 
       case 'AUDIT_MARGIN': {
-        if (step.status === 'done') return null;
         const marginAudit = auditByKey.get('margin');
+        if (step.status === 'done') {
+          return null;
+        }
         return (
           <div className="flex flex-wrap items-center gap-2">
             <Button
@@ -1398,15 +1713,15 @@ export function OrderStageControlPanel({
               disabled={!marginAudit?.autoPassed}
               onClick={() =>
                 requestConfirm({
-                  title: 'Jalankan Audit Margin',
-                  message: `Sahkan kelayakan margin penjualan pesanan ${order.orderNumber} sebelum lanjut ke PO?`,
-                  confirmLabel: 'Ya, Sahkan Margin',
+                  title: 'Tandai Margin Sehat (Selesai)',
+                  message: `Konfirmasi margin penjualan pesanan ${order.orderNumber} layak lanjut ke tagihan/PO dan tandai SELESAI?`,
+                  confirmLabel: 'Ya, Tandai Selesai',
                   onConfirm: () => executeVerificationProcess(order.id, 'margin'),
                 })
               }
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>Jalankan Audit Margin</span>
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span>Tandai Margin Sehat (Selesai)</span>
             </Button>
           </div>
         );
@@ -1488,30 +1803,34 @@ export function OrderStageControlPanel({
       }
 
       case 'CONFIRM_SUPPLIER_PO': {
+        const isWaitingSupReply = step.waExchange?.state === 'WAITING_REPLY';
         return (
           <div className="flex flex-wrap items-center gap-2">
-            {linkedPo && !linkedPo.supplierConfirmedAt && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() =>
-                  requestConfirm({
-                    title: 'Konfirmasi PO Diterima Supplier',
-                    message: `Tandai PO ${linkedPo.poNumber} sudah diterima & dikonfirmasi oleh ${linkedPo.supplierName}?`,
-                    confirmLabel: 'Ya, Konfirmasi PO',
-                    onConfirm: () =>
-                      updatePurchaseOrderStatus(
-                        linkedPo.id,
-                        'CONFIRMED',
-                        linkedPo.totalActualCost
-                      ),
-                  })
-                }
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Konfirmasi PO Diterima Supplier</span>
-              </Button>
-            )}
+            {step.status !== 'done' &&
+              !isWaitingSupReply &&
+              linkedPo &&
+              !linkedPo.supplierConfirmedAt && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    requestConfirm({
+                      title: 'Tandai PO Diterima Supplier (Selesai)',
+                      message: `Tandai PO ${linkedPo.poNumber} sudah diterima & dikonfirmasi oleh ${linkedPo.supplierName}, lalu selesaikan langkah ini?`,
+                      confirmLabel: 'Ya, Tandai Selesai',
+                      onConfirm: () =>
+                        updatePurchaseOrderStatus(
+                          linkedPo.id,
+                          'CONFIRMED',
+                          linkedPo.totalActualCost
+                        ),
+                    })
+                  }
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Tandai PO Diterima Supplier (Selesai)</span>
+                </Button>
+              )}
             <Button
               size="sm"
               variant={step.status === 'done' ? 'ghost' : 'secondary'}
@@ -1526,9 +1845,12 @@ export function OrderStageControlPanel({
       }
 
       case 'MONITOR_PACKING': {
+        const isWaitingSupReply = step.waExchange?.state === 'WAITING_REPLY';
         return (
           <div className="flex flex-wrap items-center gap-2">
-            {linkedPo &&
+            {step.status !== 'done' &&
+              !isWaitingSupReply &&
+              linkedPo &&
               linkedPo.status !== 'PROCESSING' &&
               linkedPo.status !== 'SHIPPED' && (
                 <Button
@@ -1536,9 +1858,9 @@ export function OrderStageControlPanel({
                   variant="secondary"
                   onClick={() =>
                     requestConfirm({
-                      title: 'Tandai Sedang Dikemas',
-                      message: `Perbarui status PO ${linkedPo.poNumber} menjadi sedang dikemas oleh supplier?`,
-                      confirmLabel: 'Ya, Tandai Dikemas',
+                      title: 'Tandai Sedang Dikemas (Selesai)',
+                      message: `Perbarui status PO ${linkedPo.poNumber} menjadi sedang dikemas oleh supplier dan selesaikan langkah ini?`,
+                      confirmLabel: 'Ya, Tandai Selesai',
                       onConfirm: () =>
                         updatePurchaseOrderStatus(
                           linkedPo.id,
@@ -1548,8 +1870,8 @@ export function OrderStageControlPanel({
                     })
                   }
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  <span>Tandai Sedang Dikemas</span>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Tandai Sedang Dikemas (Selesai)</span>
                 </Button>
               )}
             <Button
@@ -1584,14 +1906,14 @@ export function OrderStageControlPanel({
             >
               <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
               <span>
-                {inspectedStage === 'READY TO SHIP' || inspectedStage === 'SHIPPED'
+                {step.ownerStage === 'READY TO SHIP' || step.ownerStage === 'SHIPPED'
                   ? 'Kirim Info Resi ke Pembeli (WA)'
-                  : inspectedStage === 'DELIVERED'
+                  : step.ownerStage === 'DELIVERED'
                     ? 'Konfirmasi Paket Diterima (WA)'
                     : 'Kabari Status ke Pembeli (WA)'}
               </span>
             </Button>
-            {(inspectedStage === 'DELIVERED' || inspectedStage === 'SHIPPED') && (
+            {(step.ownerStage === 'DELIVERED' || step.ownerStage === 'SHIPPED') && (
               <Button
                 size="sm"
                 variant="ghost"
@@ -1647,7 +1969,7 @@ export function OrderStageControlPanel({
                 <Save className="w-3.5 h-3.5" />
                 <span>Simpan Resi</span>
               </Button>
-              {inspectedStage === 'READY TO SHIP' && (
+              {step.ownerStage === 'READY TO SHIP' && (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -1664,17 +1986,24 @@ export function OrderStageControlPanel({
       }
 
       case 'SETTLE_PAYMENT': {
+        const needsBuyerSettle = order.paymentStatus !== 'PAID';
+        const needsPoSettle = Boolean(linkedPo && !linkedPo.isPaid);
+        const showInvoiceButton =
+          step.ownerStage === 'DELIVERED' || step.ownerStage === 'COMPLETED';
+        if (!needsBuyerSettle && !needsPoSettle && !showInvoiceButton) {
+          return null;
+        }
         return (
           <div className="flex flex-wrap items-center gap-2">
-            {order.paymentStatus !== 'PAID' && (
+            {needsBuyerSettle && (
               <Button
                 size="sm"
                 variant="secondary"
                 onClick={() =>
                   requestConfirm({
-                    title: 'Konfirmasi Dana Lunas',
-                    message: `Tandai pembayaran pesanan ${order.orderNumber} (${formatIDR(order.totalOrderValue)}) telah lunas / settled?`,
-                    confirmLabel: 'Ya, Konfirmasi Lunas',
+                    title: 'Tandai Dana Pembeli Lunas (Selesai)',
+                    message: `Tandai pembayaran pesanan ${order.orderNumber} (${formatIDR(order.totalOrderValue)}) telah lunas / settled dan selesaikan bagian ini?`,
+                    confirmLabel: 'Ya, Tandai Lunas',
                     onConfirm: () =>
                       updateOrderPaymentValidation(order.id, {
                         paymentStatus: 'PAID',
@@ -1684,11 +2013,28 @@ export function OrderStageControlPanel({
                   })
                 }
               >
-                <Wallet className="w-3.5 h-3.5" />
-                <span>Konfirmasi Dana Lunas</span>
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>Tandai Dana Pembeli Lunas (Selesai)</span>
               </Button>
             )}
-            {inspectedStage === 'COMPLETED' && (
+            {linkedPo && needsPoSettle && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  requestConfirm({
+                    title: `Tandai ${linkedPo.poNumber} Lunas (Selesai)`,
+                    message: `Tandai tagihan ${linkedPo.poNumber} ke ${linkedPo.supplierName} sebesar ${formatIDR(linkedPo.totalActualCost || linkedPo.totalExpectedCost)} sebagai LUNAS?`,
+                    confirmLabel: 'Ya, Tandai PO Lunas',
+                    onConfirm: () => markPurchaseOrderPaid(linkedPo.id),
+                  })
+                }
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>Tandai {linkedPo.poNumber} Lunas (Selesai)</span>
+              </Button>
+            )}
+            {showInvoiceButton && (
               <Button
                 size="sm"
                 variant="ghost"
@@ -1744,6 +2090,7 @@ export function OrderStageControlPanel({
       case 'ADVANCE_STAGE': {
         const primaryNext = spec.primaryNextStatus;
         const secondaryNexts = spec.allowedNextStatuses.filter((st) => st !== primaryNext);
+        const subStageLabel = spec.activeSubStageSpec.stageLabel;
 
         return (
           <div className="space-y-3 pt-1">
@@ -1766,7 +2113,7 @@ export function OrderStageControlPanel({
                       const courierSnapshot = courierDraft || order.shippingProvider;
                       requestConfirm({
                         title: `Lanjut ke ${nextLabel}`,
-                        message: `Pindahkan status pesanan ${order.orderNumber} dari ${spec.stageLabel} ke ${nextLabel}?`,
+                        message: `Pindahkan status pesanan ${order.orderNumber} dari ${subStageLabel} ke ${nextLabel}?`,
                         confirmLabel: `Ya, Lanjut ke ${nextLabel}`,
                         onConfirm: () => {
                           if (
@@ -1787,7 +2134,7 @@ export function OrderStageControlPanel({
                           onAdvanceStatus(
                             order.id,
                             primaryNext,
-                            `Diproses dari Wizard tahap ${spec.stageLabel}`,
+                            `Diproses dari Wizard tahap ${subStageLabel}`,
                             resiSnapshot || undefined
                           );
                         },
@@ -1837,7 +2184,7 @@ export function OrderStageControlPanel({
                             onAdvanceStatus(
                               order.id,
                               altStatus,
-                              `Diubah ke ${ORDER_STATUS_META[altStatus].label} dari Wizard tahap ${spec.stageLabel}`
+                              `Diubah ke ${ORDER_STATUS_META[altStatus].label} dari Wizard tahap ${subStageLabel}`
                             ),
                         })
                       }
@@ -1867,7 +2214,9 @@ export function OrderStageControlPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-semibold text-slate-900 dark:text-white">
-              Wizard Kontrol Tahap: {spec.stageLabel}
+              {effectivePhase
+                ? `Wizard Fase ${effectivePhase.phaseNumber}: ${effectivePhase.label}`
+                : `Wizard Kontrol Tahap: ${spec.stageLabel}`}
             </span>
             <span className="text-slate-400">·</span>
             <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400">
@@ -1878,7 +2227,7 @@ export function OrderStageControlPanel({
               <Clock className="w-3 h-3" />
               SLA {spec.slaTarget}
             </span>
-            {!isViewingActiveStage && (
+            {!isViewingActivePhase && (
               <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
                 · Pratinjau (Status Aktif: {ORDER_STATUS_META[activeOrderStage].label})
               </span>
@@ -1892,6 +2241,34 @@ export function OrderStageControlPanel({
         <p className="text-[11px] text-slate-500 dark:text-slate-400">
           {spec.controlObjective}
         </p>
+
+        {effectivePhase && effectivePhase.stages.length > 1 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+            <span className="font-medium text-slate-600 dark:text-slate-300">Sub-tahap:</span>
+            {effectivePhase.stages.map((sub, idx) => {
+              const isActiveSub = sub === activeOrderStage;
+              const isDoneSub =
+                ORDER_WORKFLOW_SEQUENCE.indexOf(sub) <
+                ORDER_WORKFLOW_SEQUENCE.indexOf(activeOrderStage);
+              return (
+                <span key={sub} className="inline-flex items-center gap-1">
+                  {idx > 0 && <ArrowRight className="w-3 h-3 text-slate-400" />}
+                  <span
+                    className={
+                      isActiveSub
+                        ? 'font-semibold text-blue-600 dark:text-blue-400'
+                        : isDoneSub
+                          ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-400'
+                    }
+                  >
+                    {ORDER_STATUS_META[sub].label}
+                  </span>
+                </span>
+              );
+            })}
+          </div>
+        )}
 
         {/* Wizard Step Progress Bar */}
         <div className="w-full h-1.5 rounded-sm bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -1977,8 +2354,15 @@ export function OrderStageControlPanel({
                   {displayStatusLabel}
                 </span>
               </div>
-              <div className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 leading-snug">
-                {step.title}
+              <div className="space-y-0.5">
+                {effectivePhase && effectivePhase.stages.length > 1 && (
+                  <div className="text-[10px] font-mono text-slate-400 truncate">
+                    {step.ownerStageLabel}
+                  </div>
+                )}
+                <div className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+                  {step.title}
+                </div>
               </div>
             </button>
           );
@@ -1999,10 +2383,15 @@ export function OrderStageControlPanel({
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-xs font-bold text-blue-600 dark:text-blue-400">
                 LANGKAH {activeStep.stepNumber}/{totalSteps}
               </span>
+              {effectivePhase && effectivePhase.stages.length > 1 && (
+                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  [{activeStep.ownerStageLabel}]
+                </span>
+              )}
               <span className="text-sm font-bold text-slate-900 dark:text-white">
                 {activeStep.title}
               </span>
@@ -2033,61 +2422,94 @@ export function OrderStageControlPanel({
 
           {activeStep.processResult && renderStepProcessResultCard(activeStep.processResult)}
 
-          {isViewingActiveStage ? (
+          {renderStepWaChatPanel(activeStep)}
+
+          {isStepInteractive(activeStep) ? (
             <div className="space-y-2.5">
               {renderStepControls(activeStep)}
 
-              {canRerunWizardStep(order, activeStep) &&
-                (activeStep.status === 'done' ||
-                  activeStep.status === 'blocked' ||
-                  Boolean(order.wizardStepResets?.[activeStep.id])) && (
+              {(() => {
+                const verKey = getVerificationKeyForStepControl(activeStep.controlType);
+                const isAuditRerun = verKey !== null;
+                const showRefreshAudit =
+                  isAuditRerun &&
+                  canRerunWizardStep(order, activeStep) &&
+                  (activeStep.status === 'done' ||
+                    activeStep.status === 'blocked' ||
+                    Boolean(order.wizardStepResets?.[activeStep.id]));
+                const showResetDone =
+                  canResetWizardStep(order, activeStep) && activeStep.status === 'done';
+
+                if (!showRefreshAudit && !showResetDone) return null;
+
+                return (
                   <div className="pt-1 flex flex-wrap items-center gap-2">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      data-testid="wizard-step-rerun-btn"
-                      className="border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500/50"
-                      onClick={() => {
-                        const verKey = getVerificationKeyForStepControl(activeStep.controlType);
-                        const isAuditRerun = verKey !== null;
-                        requestConfirm({
-                          title: `Jalankan Ulang Langkah ${activeStep.stepNumber}`,
-                          message: isAuditRerun
-                            ? `Jalankan ulang proses audit "${activeStep.title}" pada pesanan ${order.orderNumber} dengan data terkini dan perbarui rincian hasilnya?`
-                            : `Jalankan ulang langkah "${activeStep.title}" pada pesanan ${order.orderNumber}? Status langkah akan dibuka kembali ke perlu diproses dan langkah setelahnya terkunci hingga diselesaikan ulang.`,
-                          confirmLabel: 'Ya, Jalankan Ulang',
-                          onConfirm: () => {
-                            if (isAuditRerun) {
+                    {showRefreshAudit && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        data-testid="wizard-step-rerun-btn"
+                        className="border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-blue-500/50"
+                        onClick={() =>
+                          requestConfirm({
+                            title: `Perbarui Evaluasi Langkah ${activeStep.stepNumber}`,
+                            message: `Evaluasi ulang "${activeStep.title}" pada pesanan ${order.orderNumber} dengan data terkini dan perbarui rincian hasilnya?`,
+                            confirmLabel: 'Ya, Perbarui Evaluasi',
+                            onConfirm: () =>
                               rerunWizardStep(
                                 order.id,
-                                normalizedInspectedStage,
+                                activeStep.ownerStage,
                                 activeStep.id,
                                 activeStep.controlType
-                              );
-                            } else {
+                              ),
+                          })
+                        }
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                        <span>Perbarui Hasil Evaluasi</span>
+                      </Button>
+                    )}
+
+                    {showResetDone && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        data-testid="wizard-step-reset-btn"
+                        className="border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:border-amber-500/50"
+                        onClick={() =>
+                          requestConfirm({
+                            title: `Batalkan Status Selesai Langkah ${activeStep.stepNumber}`,
+                            message: `Buka kembali langkah "${activeStep.title}" pada pesanan ${order.orderNumber} ke status belum selesai? Langkah berikutnya akan terkunci hingga diselesaikan ulang.`,
+                            confirmLabel: 'Ya, Buka Kembali Langkah',
+                            onConfirm: () =>
                               resetWizardStep(
                                 order.id,
-                                normalizedInspectedStage,
+                                activeStep.ownerStage,
                                 activeStep.id,
                                 activeStep.controlType
-                              );
-                            }
-                          },
-                        });
-                      }}
-                    >
-                      <RefreshCw className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                      <span>Jalankan Ulang Langkah</span>
-                    </Button>
+                              ),
+                          })
+                        }
+                      >
+                        <RefreshCw className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        <span>Batalkan Status Selesai</span>
+                      </Button>
+                    )}
                   </div>
-                )}
+                );
+              })()}
             </div>
           ) : (
             <div className="space-y-2.5">
               <div className="text-[11px] text-slate-400">
-                Mode pratinjau tahap — pilih node tahap aktif (
-                {ORDER_STATUS_META[activeOrderStage].label}) pada diagram di atas untuk
-                menjalankan aksi langkah ini.
+                {ORDER_WORKFLOW_SEQUENCE.includes(activeStep.ownerStage) &&
+                ORDER_WORKFLOW_SEQUENCE.includes(activeOrderStage) &&
+                ORDER_WORKFLOW_SEQUENCE.indexOf(activeStep.ownerStage) <
+                  ORDER_WORKFLOW_SEQUENCE.indexOf(activeOrderStage)
+                  ? `Sub-tahap ${activeStep.ownerStageLabel} sudah selesai dilewati (Mode Riwayat Audit).`
+                  : isViewingActivePhase
+                    ? `Langkah sub-tahap ${activeStep.ownerStageLabel} aktif setelah sub-tahap ${ORDER_STATUS_META[activeOrderStage].label} diselesaikan.`
+                    : `Mode pratinjau fase — pilih fase aktif (${ORDER_STATUS_META[activeOrderStage].label}) pada diagram di atas untuk memproses aksi langkah ini.`}
               </div>
             </div>
           )}
@@ -2100,7 +2522,10 @@ export function OrderStageControlPanel({
             >
               <Lock className="w-3 h-3 shrink-0" />
               <span>
-                Selesaikan langkah ini hingga berstatus selesai (done) sebelum lanjut ke langkah berikutnya — tidak ada langkah yang dapat dilewati.
+                {activeStep.waExchange?.state === 'WAITING_REPLY' ||
+                activeStep.secondaryWaExchange?.state === 'WAITING_REPLY'
+                  ? 'Pesan WhatsApp sudah terkirim — wajib menunggu balasan konfirmasi pembeli/supplier di chat sebelum lanjut ke langkah berikutnya.'
+                  : 'Selesaikan langkah ini hingga berstatus selesai (done) sebelum lanjut ke langkah berikutnya — tidak ada langkah yang dapat dilewati.'}
               </span>
             </div>
           )}
@@ -2156,7 +2581,7 @@ export function OrderStageControlPanel({
       {/* Cancel Order Action Bar */}
       <StageLifecycleActionBar
         order={order}
-        inspectedStage={normalizedInspectedStage}
+        inspectedStage={spec.activeStage}
         lifecycle={lifecycle}
         onCancelOrderStage={() => cancelOrderStage(order.id)}
       />

@@ -360,8 +360,8 @@ export function buildDailyWorkflowStages(
     {
       stepNumber: 1,
       key: 'incoming',
-      title: 'Pesanan Masuk & Verifikasi',
-      subtitle: 'Audit data, alamat, stok supplier & margin awal',
+      title: 'Audit Stok, Alamat & Margin',
+      subtitle: 'Pastikan stok supplier ready, ongkir RajaOngkir pas & margin positif',
       targetPage: 'orders',
       ctaLabel: 'Buka Daftar Pesanan',
       count: incomingOrders.length,
@@ -372,8 +372,8 @@ export function buildDailyWorkflowStages(
     {
       stepNumber: 2,
       key: 'validation',
-      title: 'Cek Bayar & COD',
-      subtitle: 'Pastikan uang masuk atau pembeli COD siap bayar',
+      title: 'Invoice, Cek Bayar & COD',
+      subtitle: 'Kirim invoice WA & pastikan uang masuk atau pembeli COD siap bayar',
       targetPage: 'payment-validation',
       ctaLabel: 'Validasi Pembayaran',
       count: validationOrders.length,
@@ -384,8 +384,8 @@ export function buildDailyWorkflowStages(
     {
       stepNumber: 3,
       key: 'po_supplier',
-      title: 'Pesan ke Supplier (PO)',
-      subtitle: 'Terbitkan PO hanya untuk pesanan yang lolos validasi',
+      title: 'Terbitkan PO ke Supplier',
+      subtitle: 'Terbitkan PO hanya untuk pesanan yang lolos audit & validasi bayar/COD',
       targetPage: 'fulfillment',
       ctaLabel: 'Buat PO Supplier',
       count: readyForPoOrders.length,
@@ -396,10 +396,10 @@ export function buildDailyWorkflowStages(
     {
       stepNumber: 4,
       key: 'processing',
-      title: 'Proses & Input Resi',
-      subtitle: 'Pantau pengemasan supplier dan minta nomor resi',
+      title: 'Kirim PO, Kemas QC & Resi',
+      subtitle: 'Kirim WA PO, konfirmasi antrean, pantau packing & input nomor resi',
       targetPage: 'fulfillment',
-      ctaLabel: 'Input Resi & Follow-up',
+      ctaLabel: 'Kelola PO & Input Resi',
       count: processingOrders.length,
       valueTotal: sumValue(processingOrders),
       orderIds: processingOrders.map((o) => o.id),
@@ -477,13 +477,13 @@ export function getOrderNextGuidance(order: Order, hasLinkedPo: boolean): OrderN
     case 'VERIFICATION':
       return {
         stepNumber: 1,
-        stepLabel: 'Tahap 1: Verifikasi Pesanan & Cek Bayar',
+        stepLabel: 'Tahap 1/8: Audit Pra-PO & Validasi Bayar/COD',
         title:
           order.paymentMethod === 'COD'
-            ? 'Verifikasi risiko COD, stok supplier, alamat & margin'
-            : 'Selesaikan audit 5 poin verifikasi agar siap pesan ke supplier',
+            ? 'Audit stok, alamat, duplikat & margin, lalu konfirmasi COD'
+            : 'Audit stok, alamat, duplikat & margin sebelum verifikasi bayar',
         description:
-          'Jalankan validasi pembayaran/COD, cek duplikat, alamat, stok supplier, dan margin sebelum menerbitkan PO.',
+          'Proses berurutan: cek stok supplier, alamat & ongkir RajaOngkir, duplikat pelanggan, margin bersih, lalu kirim invoice & validasi bayar/COD.',
         actionLabel: 'Selesaikan di Cek Bayar & COD',
         targetPage: 'payment-validation',
         tone: 'warning',
@@ -493,10 +493,10 @@ export function getOrderNextGuidance(order: Order, hasLinkedPo: boolean): OrderN
       if (!hasLinkedPo) {
         return {
           stepNumber: 3,
-          stepLabel: 'Langkah Berikutnya: Pesan ke Supplier (PO)',
-          title: 'Pesanan sudah lolos verifikasi dan siap dibuatkan PO',
+          stepLabel: 'Tahap 2/8: Terbitkan Purchase Order (PO)',
+          title: 'Pesanan lolos 5/5 audit & siap diterbitkan PO white-label',
           description:
-            'Terbitkan Purchase Order dan kirim pesan rincian barang ke supplier terkait.',
+            'Kabari pembeli pesanan lolos verifikasi, terbitkan PO ke supplier, lalu kirim rincian PO via WhatsApp.',
           actionLabel: 'Buat PO di Menu Supplier',
           targetPage: 'fulfillment',
           tone: 'info',
@@ -504,10 +504,10 @@ export function getOrderNextGuidance(order: Order, hasLinkedPo: boolean): OrderN
       }
       return {
         stepNumber: 3,
-        stepLabel: 'PO Sudah Dibuat — Pantau Supplier',
-        title: 'Tunggu konfirmasi stok & jadwal kirim dari supplier',
+        stepLabel: 'Tahap 3/8: Kirim PO WA & Konfirmasi Supplier',
+        title: 'Kirim PO via WA & tunggu konfirmasi jadwal packing supplier',
         description:
-          'Gunakan menu Pesan ke Supplier (PO) untuk follow-up atau memperbarui status pengemasan.',
+          'Pastikan rincian PO white-label terkirim ke WA supplier dan supplier menyanggupi antrean pengemasan.',
         actionLabel: 'Pantau PO di Supplier',
         targetPage: 'fulfillment',
         tone: 'info',
@@ -516,10 +516,10 @@ export function getOrderNextGuidance(order: Order, hasLinkedPo: boolean): OrderN
     case 'READY TO SHIP':
       return {
         stepNumber: 4,
-        stepLabel: 'Langkah Berikutnya: Input Nomor Resi',
-        title: 'Masukkan nomor resi begitu paket diserahkan ke kurir',
+        stepLabel: 'Tahap 4–5/8: Kemas QC & Input Resi',
+        title: 'Pantau QC packing lalu input nomor resi & kabari pembeli',
         description:
-          'Setelah resi diisi, status otomatis bergerak ke Dikirim dan bisa dilacak pada peta rute.',
+          'Setelah resi dicatat dan dikirim ke WA pembeli, serahkan ke kurir untuk bergerak ke status Dikirim.',
         actionLabel: 'Input Resi Pengiriman',
         targetPage: 'fulfillment',
         tone: 'info',
@@ -527,10 +527,10 @@ export function getOrderNextGuidance(order: Order, hasLinkedPo: boolean): OrderN
     case 'SHIPPED':
       return {
         stepNumber: 5,
-        stepLabel: 'Paket Sedang Dalam Perjalanan',
-        title: 'Pantau pengiriman sampai diterima pembeli',
+        stepLabel: 'Tahap 6/8: Paket Dalam Perjalanan',
+        title: 'Pantau tracking ekspedisi sampai diterima pembeli',
         description:
-          'Periksa estimasi rute kurir di peta pengiriman dan tandai selesai jika barang sudah sampai.',
+          'Periksa rute kurir, ingatkan pembeli (khususnya COD) untuk penerimaan paket, dan konfirmasi saat tiba.',
         actionLabel: 'Lacak di Peta Pengiriman',
         targetPage: 'world',
         tone: 'info',
@@ -539,10 +539,16 @@ export function getOrderNextGuidance(order: Order, hasLinkedPo: boolean): OrderN
     case 'COMPLETED':
       return {
         stepNumber: 5,
-        stepLabel: 'Siklus Pesanan Selesai',
-        title: 'Pesanan tuntas dan laba bersih tercatat di laporan keuangan',
+        stepLabel:
+          order.fulfillmentStatus === 'DELIVERED'
+            ? 'Tahap 7/8: Settlement Dana & Pelunasan PO'
+            : 'Tahap 8/8: Closing & Laba Bersih Tercatat',
+        title:
+          order.fulfillmentStatus === 'DELIVERED'
+            ? 'Verifikasi dana COD/escrow masuk, lunasi PO supplier & kirim invoice lunas'
+            : 'Pesanan tuntas dan laba bersih tercatat di laporan keuangan',
         description:
-          'Periksa laporan pemasukan dan selisih margin aktual di menu Keuangan jika diperlukan.',
+          'Periksa settlement dana pembeli, status pembayaran PO supplier, serta selisih margin aktual di Keuangan.',
         actionLabel: 'Lihat Catatan Keuangan',
         targetPage: 'finance',
         tone: 'success',
@@ -576,24 +582,31 @@ export function getOrderNextGuidance(order: Order, hasLinkedPo: boolean): OrderN
 }
 
 export const ORDER_CORE_FILTER_GROUPS: {
-  id: 'ALL' | 'VALIDATION' | 'PO_READY' | 'PROCESSING' | 'SHIPPED' | 'DONE' | 'ISSUE';
+  id: 'ALL' | 'VERIFICATION_PHASE' | 'SUPPLIER_PO_PHASE' | 'SHIPPING_PHASE' | 'SETTLEMENT_PHASE' | 'ISSUE';
   label: string;
   statuses: OrderStatus[] | null;
 }[] = [
   { id: 'ALL', label: 'Semua', statuses: null },
-  { id: 'VALIDATION', label: '1. Verifikasi & Cek Bayar', statuses: ['VERIFICATION'] },
   {
-    id: 'PO_READY',
-    label: '2. Siap PO Supplier',
-    statuses: ['VERIFIED', 'WAITING FOR SUPPLIER'],
+    id: 'VERIFICATION_PHASE',
+    label: '1. Verifikasi & Validasi',
+    statuses: ['NEW', 'VERIFICATION'],
   },
   {
-    id: 'PROCESSING',
-    label: '3. Dikemas & Siap Kirim',
-    statuses: ['SUPPLIER PROCESSING', 'READY TO SHIP'],
+    id: 'SUPPLIER_PO_PHASE',
+    label: '2. PO & Proses Supplier',
+    statuses: ['VERIFIED', 'WAITING FOR SUPPLIER', 'SUPPLIER PROCESSING'],
   },
-  { id: 'SHIPPED', label: '4. Dikirim', statuses: ['SHIPPED'] },
-  { id: 'DONE', label: 'Selesai', statuses: ['DELIVERED', 'COMPLETED'] },
+  {
+    id: 'SHIPPING_PHASE',
+    label: '3. Pengiriman',
+    statuses: ['READY TO SHIP', 'SHIPPED'],
+  },
+  {
+    id: 'SETTLEMENT_PHASE',
+    label: '4. Settlement & Selesai',
+    statuses: ['DELIVERED', 'COMPLETED'],
+  },
   {
     id: 'ISSUE',
     label: 'Kendala / Batal',

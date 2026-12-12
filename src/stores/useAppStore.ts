@@ -338,6 +338,7 @@ interface AppStore extends DropshipStateData, AppUiState {
     intent?: WaIntentCategory;
     provider?: WhatsAppProviderId;
     gatewayMessageId?: string;
+    preserveSelectedConversation?: boolean;
   }) => Promise<AiAgentExecutionLog | null>;
   syncInboundWebhooks: () => Promise<number>;
   startOrOpenPartyConversation: (input: {
@@ -2343,9 +2344,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           o.fulfillmentStatus === 'WAITING FOR SUPPLIER'
         ) {
           const allSuppliersReady = hasAllSuppliersCoveredByPo(o, nextPurchaseOrders);
-          const nextStatus: OrderStatus = allSuppliersReady
-            ? 'SUPPLIER PROCESSING'
-            : 'WAITING FOR SUPPLIER';
+          const nextStatus: OrderStatus = 'WAITING FOR SUPPLIER';
           return {
             ...o,
             fulfillmentStatus: nextStatus,
@@ -2358,7 +2357,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
                 toStatus: nextStatus,
                 changedBy: s.activeOperatorName || s.player.ownerName,
                 note: allSuppliersReady
-                  ? `Diteruskan via ${poNumber} (${supplier.name})`
+                  ? `PO ${poNumber} (${supplier.name}) diterbitkan — siap kirim WA & konfirmasi antrean supplier`
                   : `PO parsial ${poNumber} (${supplier.name}) terbit — menunggu PO supplier lain`,
                 timestamp: now,
               },
@@ -2930,13 +2929,29 @@ export const useAppStore = create<AppStore>((set, get) => ({
           variant: 'info',
         });
       }
-    } else if (ok && order && input.markWaVerification === 'COD_CONFIRM') {
-      get().updateOrderPaymentValidation(order.id, {
-        codVerified: true,
-        markPaymentCheckDone: true,
-        paymentReference: gatewayMessageId,
-        note: `Konfirmasi COD dikirim ke ${input.partyName} via WhatsApp (${gatewayMessageId})`,
+    } else if (ok && order && (input.intent === 'KONFIRMASI_COD' || input.markWaVerification === 'COD_CONFIRM')) {
+      set((s) => {
+        const next = {
+          ...s,
+          orders: s.orders.map((o) =>
+            o.id === order.id
+              ? {
+                  ...o,
+                  codVerificationNote: `Permintaan konfirmasi COD dikirim ke ${input.partyName} via WhatsApp (${gatewayMessageId}) — wajib menunggu balasan pembeli.`,
+                }
+              : o
+          ),
+        };
+        persistSlice(next);
+        return next;
       });
+      if (!input.suppressToast) {
+        get().pushToast({
+          title: `Permintaan Konfirmasi COD Terkirim ke ${input.partyName}`,
+          description: `Menunggu balasan konfirmasi pembeli di chat WhatsApp (${mode}) sebelum langkah COD dapat diselesaikan.`,
+          variant: 'info',
+        });
+      }
     } else if (!input.suppressToast) {
       get().pushToast({
         title: ok
@@ -3244,11 +3259,44 @@ export const useAppStore = create<AppStore>((set, get) => ({
         timestamp: now,
       };
 
+      const matchedOrderId = linkedOrder?.id || targetConv?.relatedOrderId;
+      const nextOrders = matchedOrderId
+        ? s.orders.map((o) =>
+            o.id === matchedOrderId
+              ? {
+                  ...o,
+                  operationalLogs: [
+                    {
+                      id: `op-in-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                      stage: o.fulfillmentStatus,
+                      actionCode:
+                        input.partyType === 'SUPPLIER' ? 'WA_REPLY_SUPPLIER' : 'WA_REPLY_CUSTOMER',
+                      label:
+                        input.partyType === 'SUPPLIER'
+                          ? 'Balasan WA Supplier Diterima'
+                          : 'Balasan WA Pembeli Diterima',
+                      actor: input.senderName,
+                      timestamp: now,
+                      channel: 'whatsapp' as const,
+                      provider,
+                      targetParty: input.partyType,
+                      detail: `Dari ${input.senderName}: "${input.text.slice(0, 120)}"`,
+                    },
+                    ...(o.operationalLogs || []),
+                  ].slice(0, 30),
+                }
+              : o
+          )
+        : s.orders;
+
       const next = {
         ...s,
         conversations: nextConvs,
         communicationLogs: [inLog, ...(s.communicationLogs || [])].slice(0, 80),
-        selectedConversationId: resolvedConvId,
+        orders: nextOrders,
+        selectedConversationId: input.preserveSelectedConversation
+          ? s.selectedConversationId
+          : resolvedConvId,
       };
       persistSlice(next);
       return next;
@@ -5039,7 +5087,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         const noteText =
           options?.note ||
           (isRerun
-            ? `Progress dijalankan ulang dari tahap ${ORDER_STATUS_META[targetStage].label}`
+            ? `Progress diproses ulang dari tahap ${ORDER_STATUS_META[targetStage].label}`
             : `Progress dibatalkan / diatur ulang ke tahap ${ORDER_STATUS_META[targetStage].label}`);
 
         return {
@@ -5074,7 +5122,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
               stage: targetStage,
               actionCode: isRerun ? 'STAGE_REPLAY' : 'STAGE_ROLLBACK',
               label: isRerun
-                ? `Jalankan Ulang dari ${ORDER_STATUS_META[targetStage].label}`
+                ? `Proses Ulang dari ${ORDER_STATUS_META[targetStage].label}`
                 : `Atur Ulang Tahap ke ${ORDER_STATUS_META[targetStage].label}`,
               actor,
               timestamp: nowIso,
@@ -5097,7 +5145,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
     get().pushToast({
       title: isRerun
-        ? `${order.orderNumber} Dijalankan Ulang dari ${ORDER_STATUS_META[targetStage].label}`
+        ? `${order.orderNumber} Diproses Ulang dari ${ORDER_STATUS_META[targetStage].label}`
         : `${order.orderNumber} Diatur Ulang ke ${ORDER_STATUS_META[targetStage].label}`,
       description: isRerun
         ? 'Wizard tahap siap dieksekusi ulang dari Langkah 1.'
@@ -5298,7 +5346,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (!options?.silentToast) {
       get().pushToast({
         title: `Wizard Tahap ${ORDER_STATUS_META[stage].label} Diatur Ulang`,
-        description: 'Langkah kembali ke status awal dan dapat dijalankan ulang dari Langkah 1.',
+        description: 'Langkah kembali ke status awal dan dapat diproses ulang dari Langkah 1.',
         variant: 'info',
       });
     }
@@ -5313,19 +5361,19 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (order.fulfillmentStatus !== stage) {
       return get().rollbackOrderStage(orderId, stage, {
         rerun: true,
-        note: `Menjalankan ulang progres & wizard tahap ${ORDER_STATUS_META[stage].label}`,
+        note: `Memproses ulang progres & wizard tahap ${ORDER_STATUS_META[stage].label}`,
       });
     }
 
     const ok = get().resetOrderStageWizard(orderId, stage, {
-      note: `Wizard tahap ${ORDER_STATUS_META[stage].label} dijalankan ulang.`,
+      note: `Wizard tahap ${ORDER_STATUS_META[stage].label} diproses ulang.`,
       silentToast: true,
     });
     if (!ok) return false;
 
     get().pushToast({
-      title: `Wizard Tahap ${ORDER_STATUS_META[stage].label} Siap Dijalankan Ulang`,
-      description: 'Seluruh langkah dikembalikan ke awal — silakan jalankan ulang dari Langkah 1.',
+      title: `Wizard Tahap ${ORDER_STATUS_META[stage].label} Siap Diproses Ulang`,
+      description: 'Seluruh langkah dikembalikan ke awal — silakan proses ulang dari Langkah 1.',
       variant: 'info',
     });
     return true;
@@ -5432,7 +5480,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
               label: `Atur Ulang Langkah (${controlType})`,
               actor,
               timestamp: nowIso,
-              detail: `Langkah ${stepId} dibatalkan / diatur ulang untuk dijalankan kembali.`,
+              detail: `Langkah ${stepId} dibatalkan / diatur ulang untuk diproses kembali.`,
             },
             ...(o.operationalLogs || []),
           ].slice(0, 30),
@@ -5497,10 +5545,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
               id: `op-${Date.now()}-srerun`,
               stage,
               actionCode: `STEP_RERUN_${controlType}`,
-              label: `Jalankan Ulang Langkah (${controlType})`,
+              label: `Proses Ulang Langkah (${controlType})`,
               actor,
               timestamp: nowIso,
-              detail: `Langkah ${stepId} dievaluasi & dijalankan ulang.`,
+              detail: `Langkah ${stepId} dievaluasi & diproses ulang.`,
             },
             ...(o.operationalLogs || []),
           ].slice(0, 30),
@@ -5512,7 +5560,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     });
 
     get().pushToast({
-      title: 'Langkah Wizard Dijalankan Ulang',
+      title: 'Langkah Wizard Diproses Ulang',
       description: `Langkah pada tahap ${ORDER_STATUS_META[stage].label} telah diperbarui.`,
       variant: 'success',
     });

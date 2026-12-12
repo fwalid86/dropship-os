@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { ORDER_PROGRESS_PHASES } from './businessLogic';
 import {
   buildWizardStageSummary,
   canAdvanceWizardStep,
@@ -7,10 +8,11 @@ import {
   canResetWizardStep,
   getMaxUnlockedWizardStepIndex,
   getOrderStageLifecycleControls,
+  getPhaseOperationalControlSpec,
   getStageOperationalControlSpec,
   isWizardStepLocked,
 } from './orderOperationalControl';
-import type { Order, Product, Supplier } from '../types/domain';
+import type { Conversation, Order, Product, Supplier } from '../types/domain';
 
 const supplier: Supplier = {
   id: 'sup-1',
@@ -138,7 +140,8 @@ test('legacy NEW status normalizes seamlessly to VERIFICATION as the first pipel
   assert.equal(spec.primaryNextStatus, 'VERIFIED');
   assert.equal(spec.canAdvancePrimary, false);
   assert.equal(spec.workflowSteps.length, 6);
-  assert.equal(spec.workflowSteps[0].controlType, 'VERIFY_PAYMENT_OR_COD');
+  assert.equal(spec.workflowSteps[0].controlType, 'AUDIT_SUPPLIER_STOCK');
+  assert.equal(spec.workflowSteps[4].controlType, 'VERIFY_PAYMENT_OR_COD');
   assert.equal(spec.workflowSteps[5].controlType, 'ADVANCE_STAGE');
   assert.equal(spec.workflowSteps[5].status, 'blocked');
 });
@@ -158,11 +161,11 @@ test('VERIFICATION stage blocks advance until 5/5 checklist is complete and expo
   assert.deepEqual(
     spec.workflowSteps.map((s) => s.controlType),
     [
-      'VERIFY_PAYMENT_OR_COD',
-      'AUDIT_DUPLICATE_CUSTOMER',
-      'AUDIT_ADDRESS_COURIER',
       'AUDIT_SUPPLIER_STOCK',
+      'AUDIT_ADDRESS_COURIER',
+      'AUDIT_DUPLICATE_CUSTOMER',
       'AUDIT_MARGIN',
+      'VERIFY_PAYMENT_OR_COD',
       'ADVANCE_STAGE',
     ]
   );
@@ -184,7 +187,10 @@ test('VERIFICATION stage handles Prepaid pending, COD Medium, and COD High payme
     purchaseOrders: [],
   });
   assert.equal(prepaidSpec.paymentEvaluation.paymentPath, 'MANUAL_TRANSFER');
-  assert.equal(prepaidSpec.workflowSteps[0].status, 'pending');
+  const prepaidPayStep = prepaidSpec.workflowSteps.find(
+    (s) => s.controlType === 'VERIFY_PAYMENT_OR_COD'
+  )!;
+  assert.equal(prepaidPayStep.status, 'pending');
 
   const codHigh = makeOrder({
     fulfillmentStatus: 'VERIFICATION',
@@ -220,7 +226,11 @@ test('VERIFICATION stage handles Prepaid pending, COD Medium, and COD High payme
   });
   assert.equal(codHighSpec.paymentEvaluation.paymentPath, 'COD');
   assert.equal(codHighSpec.paymentEvaluation.riskLevel, 'HIGH');
-  assert.ok(codHighSpec.workflowSteps[0].description.includes('Skor Risiko'));
+  const codPayStep = codHighSpec.workflowSteps.find(
+    (s) => s.controlType === 'VERIFY_PAYMENT_OR_COD'
+  )!;
+  assert.ok(codPayStep.description.includes('Skor Risiko'));
+  assert.ok(codPayStep.processResult?.rows.some((r) => r.label === 'Status Chat WA Pembeli'));
 });
 
 test('VERIFIED, WAITING FOR SUPPLIER, and SUPPLIER PROCESSING expose inline PO and packing workflow steps', () => {
@@ -290,7 +300,7 @@ test('READY TO SHIP stage blocks SHIPPED until tracking number AND buyer WA noti
   assert.equal(spec2.workflowSteps[2].status, 'blocked');
   assert.equal(isWizardStepLocked(spec2.workflowSteps, 2), true);
 
-  const orderWithResiAndWa = makeOrder({
+  const orderWithResiAndOutboundOnly = makeOrder({
     fulfillmentStatus: 'READY TO SHIP',
     trackingNumber: 'JNE882910023',
     operationalLogs: [
@@ -306,9 +316,37 @@ test('READY TO SHIP stage blocks SHIPPED until tracking number AND buyer WA noti
       },
     ],
   });
+  const specWaitingReply = getStageOperationalControlSpec({
+    order: orderWithResiAndOutboundOnly,
+    allBusinessOrders: [orderWithResiAndOutboundOnly],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+  });
+  assert.equal(specWaitingReply.canAdvancePrimary, false);
+  assert.equal(specWaitingReply.workflowSteps[1].status, 'pending');
+  assert.equal(specWaitingReply.workflowSteps[1].waExchange?.state, 'WAITING_REPLY');
+  assert.equal(specWaitingReply.workflowSteps[2].status, 'blocked');
+
+  const orderWithResiAndWaReply = makeOrder({
+    ...orderWithResiAndOutboundOnly,
+    operationalLogs: [
+      {
+        id: 'op-rts-wa-reply',
+        stage: 'READY TO SHIP',
+        actionCode: 'WA_REPLY_CUSTOMER',
+        label: 'Balasan WA Pembeli Diterima',
+        actor: 'Budi Santoso',
+        timestamp: '2026-12-12T09:22:00.000Z',
+        detail: 'Siap kak, resi diterima',
+        targetParty: 'CUSTOMER',
+      },
+      ...(orderWithResiAndOutboundOnly.operationalLogs || []),
+    ],
+  });
   const spec3 = getStageOperationalControlSpec({
-    order: orderWithResiAndWa,
-    allBusinessOrders: [orderWithResiAndWa],
+    order: orderWithResiAndWaReply,
+    allBusinessOrders: [orderWithResiAndWaReply],
     suppliers: [supplier],
     products: [product],
     purchaseOrders: [],
@@ -317,6 +355,7 @@ test('READY TO SHIP stage blocks SHIPPED until tracking number AND buyer WA noti
   assert.equal(spec3.primaryNextStatus, 'SHIPPED');
   assert.equal(spec3.workflowSteps[0].status, 'done');
   assert.equal(spec3.workflowSteps[1].status, 'done');
+  assert.equal(spec3.workflowSteps[1].waExchange?.state, 'REPLIED');
   assert.equal(spec3.workflowSteps[2].status, 'pending');
 });
 
@@ -387,21 +426,21 @@ test('wizard step progression blocks advancing past pending or blocked steps unt
   const verAfterStep1 = makeOrder({
     fulfillmentStatus: 'VERIFICATION',
     verificationChecklist: {
-      payment: true,
+      payment: false,
       duplicate_customer: false,
       address_courier: false,
-      supplier_stock: false,
+      supplier_stock: true,
       margin: false,
     },
     verificationEvidence: {
-      payment: {
-        key: 'payment',
+      supplier_stock: {
+        key: 'supplier_stock',
         verified: true,
-        method: 'AUTO_GATEWAY',
+        method: 'WA_SUPPLIER_STOCK',
         executedBy: 'Admin',
         executedAt: '2026-12-12T09:10:00Z',
-        evidenceRef: 'PAY-001',
-        summary: 'Lunas',
+        evidenceRef: 'STK-001',
+        summary: 'Stok READY',
       },
     },
   });
@@ -453,6 +492,16 @@ test('wizardStepResets and stageResetTimestamps revert done steps to pending and
     },
     operationalLogs: [
       {
+        id: 'op-1-reply',
+        stage: 'VERIFIED',
+        actionCode: 'WA_REPLY_CUSTOMER',
+        label: 'Balasan WA Pembeli',
+        actor: 'Budi Santoso',
+        timestamp: '2026-12-12T09:32:00.000Z',
+        detail: 'Baik kak',
+        targetParty: 'CUSTOMER',
+      },
+      {
         id: 'op-1',
         stage: 'VERIFIED',
         actionCode: 'WA_KIRIM_STATUS_PESANAN',
@@ -478,7 +527,7 @@ test('wizardStepResets and stageResetTimestamps revert done steps to pending and
   assert.equal(isWizardStepLocked(specAfterReset.workflowSteps, 1), true);
   assert.equal(isWizardStepLocked(specAfterReset.workflowSteps, 2), true);
 
-  // Stage-level reset invalidates prior WA logs until a newer log arrives after reset timestamp
+  // Stage-level reset invalidates prior WA logs until a newer outbound + reply arrives after reset timestamp
   const stageResetOrder = makeOrder({
     fulfillmentStatus: 'VERIFIED',
     verificationChecklist: {
@@ -492,6 +541,16 @@ test('wizardStepResets and stageResetTimestamps revert done steps to pending and
       VERIFIED: '2026-12-12T10:00:00.000Z',
     },
     operationalLogs: [
+      {
+        id: 'op-old-reply',
+        stage: 'VERIFIED',
+        actionCode: 'WA_REPLY_CUSTOMER',
+        label: 'Balasan WA Lama',
+        actor: 'Budi Santoso',
+        timestamp: '2026-12-12T09:32:00.000Z',
+        detail: 'Lama',
+        targetParty: 'CUSTOMER',
+      },
       {
         id: 'op-old',
         stage: 'VERIFIED',
@@ -513,7 +572,7 @@ test('wizardStepResets and stageResetTimestamps revert done steps to pending and
   });
   assert.equal(stageResetSpec.workflowSteps[0].status, 'pending');
 
-  const reExecutedOrder = makeOrder({
+  const reSentOnlyOrder = makeOrder({
     ...stageResetOrder,
     operationalLogs: [
       {
@@ -529,6 +588,32 @@ test('wizardStepResets and stageResetTimestamps revert done steps to pending and
       ...(stageResetOrder.operationalLogs || []),
     ],
   });
+  const reSentSpec = getStageOperationalControlSpec({
+    order: reSentOnlyOrder,
+    allBusinessOrders: [reSentOnlyOrder],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+  });
+  assert.equal(reSentSpec.workflowSteps[0].status, 'pending');
+  assert.equal(reSentSpec.workflowSteps[0].waExchange?.state, 'WAITING_REPLY');
+
+  const reExecutedOrder = makeOrder({
+    ...reSentOnlyOrder,
+    operationalLogs: [
+      {
+        id: 'op-new-reply',
+        stage: 'VERIFIED',
+        actionCode: 'WA_REPLY_CUSTOMER',
+        label: 'Balasan WA Pembeli Baru',
+        actor: 'Budi Santoso',
+        timestamp: '2026-12-12T10:07:00.000Z',
+        detail: 'Siap kak',
+        targetParty: 'CUSTOMER',
+      },
+      ...(reSentOnlyOrder.operationalLogs || []),
+    ],
+  });
   const reExecutedSpec = getStageOperationalControlSpec({
     order: reExecutedOrder,
     allBusinessOrders: [reExecutedOrder],
@@ -537,6 +622,7 @@ test('wizardStepResets and stageResetTimestamps revert done steps to pending and
     purchaseOrders: [],
   });
   assert.equal(reExecutedSpec.workflowSteps[0].status, 'done');
+  assert.equal(reExecutedSpec.workflowSteps[0].waExchange?.state, 'REPLIED');
 });
 
 test('canResetWizardStep, canRerunWizardStep, and getOrderStageLifecycleControls enforce stage and step rules', () => {
@@ -641,7 +727,7 @@ test('freshly cancelled order begins exception wizard at Step 1 pending until co
   assert.equal(specBeforeWa.workflowSteps[0].controlType, 'EXCEPTION_COORDINATION');
   assert.equal(specBeforeWa.workflowSteps[0].status, 'pending');
 
-  const afterWaOrder = makeOrder({
+  const afterWaOutboundOnlyOrder = makeOrder({
     ...cancelledOrder,
     operationalLogs: [
       {
@@ -655,6 +741,32 @@ test('freshly cancelled order begins exception wizard at Step 1 pending until co
         targetParty: 'CUSTOMER',
       },
       ...(cancelledOrder.operationalLogs || []),
+    ],
+  });
+  const specWaitingWa = getStageOperationalControlSpec({
+    order: afterWaOutboundOnlyOrder,
+    allBusinessOrders: [afterWaOutboundOnlyOrder],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+  });
+  assert.equal(specWaitingWa.workflowSteps[0].status, 'pending');
+  assert.equal(specWaitingWa.workflowSteps[0].waExchange?.state, 'WAITING_REPLY');
+
+  const afterWaOrder = makeOrder({
+    ...afterWaOutboundOnlyOrder,
+    operationalLogs: [
+      {
+        id: 'op-wa-reply',
+        stage: 'CANCELLED',
+        actionCode: 'WA_REPLY_CUSTOMER',
+        label: 'Balasan Pembeli',
+        actor: 'Budi Santoso',
+        timestamp: '2026-12-12T10:07:00.000Z',
+        detail: 'Baik kak, refund diterima',
+        targetParty: 'CUSTOMER',
+      },
+      ...(afterWaOutboundOnlyOrder.operationalLogs || []),
     ],
   });
   const specAfterWa = getStageOperationalControlSpec({
@@ -776,6 +888,16 @@ test('buildWizardStageSummary summarizes completed steps, operational snapshot, 
     verificationEvidence: readyVerOrder.verificationEvidence,
     operationalLogs: [
       {
+        id: 'op-rts-sum-reply',
+        stage: 'READY TO SHIP',
+        actionCode: 'WA_REPLY_CUSTOMER',
+        label: 'Balasan Resi',
+        actor: 'Budi Santoso',
+        timestamp: '2026-12-12T10:02:00.000Z',
+        detail: 'Siap kak',
+        targetParty: 'CUSTOMER',
+      },
+      {
         id: 'op-rts-sum',
         stage: 'READY TO SHIP',
         actionCode: 'WA_KIRIM_STATUS_PESANAN',
@@ -822,4 +944,226 @@ test('buildWizardStageSummary summarizes completed steps, operational snapshot, 
   assert.equal(cmpSummary.previousStageResults.length, 7);
   assert.ok(cmpSpec.workflowSteps[0].processResult?.formulaSummary?.includes('Net'));
 });
+
+test('strictly requires inbound WA confirmation reply in logs or conversations and ignores handledByAi auto-replies', () => {
+  const po = {
+    id: 'po-1',
+    poNumber: 'PO-001',
+    businessId: 'biz-1',
+    supplierId: 'sup-1',
+    supplierName: supplier.name,
+    items: [
+      {
+        id: 'poi-1',
+        orderId: 'ord-1',
+        orderNumber: 'ORD-001',
+        productId: 'prod-1',
+        productName: product.name,
+        variantName: 'Putih',
+        sku: 'LM-01',
+        quantity: 1,
+        fulfilledQty: 0,
+        expectedCost: 80_000,
+        actualCost: 80_000,
+      },
+    ],
+    status: 'SENT_TO_SUPPLIER' as const,
+    totalExpectedCost: 80_000,
+    totalActualCost: 80_000,
+    createdAt: '2026-12-12T09:05:00.000Z',
+    supplierConfirmedAt: '',
+    instructions: 'Kemas white-label',
+    paymentDueDate: '2026-12-19',
+    isPaid: false,
+  };
+
+  // Scenario 1: WAITING FOR SUPPLIER PO sent via WA without reply -> stays WAITING_REPLY
+  const waitingPoSentOnly = makeOrder({
+    fulfillmentStatus: 'WAITING FOR SUPPLIER',
+    operationalLogs: [
+      {
+        id: 'op-po-sent',
+        stage: 'WAITING FOR SUPPLIER',
+        actionCode: 'WA_KIRIM_PO',
+        label: 'Kirim PO via WA',
+        actor: 'Admin',
+        timestamp: '2026-12-12T09:10:00.000Z',
+        detail: 'PO-001 dikirim ke supplier',
+        targetParty: 'SUPPLIER',
+      },
+    ],
+  });
+  const waitSpec1 = getStageOperationalControlSpec({
+    order: waitingPoSentOnly,
+    allBusinessOrders: [waitingPoSentOnly],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [po],
+  });
+  assert.equal(waitSpec1.workflowSteps[0].status, 'pending');
+  assert.equal(waitSpec1.workflowSteps[0].waExchange?.state, 'WAITING_REPLY');
+  assert.equal(isWizardStepLocked(waitSpec1.workflowSteps, 1), true);
+
+  // Scenario 2: Supplier replies in Conversation (even with AI auto-reply after it) -> becomes REPLIED and unlocks step 2
+  const supConv: Conversation = {
+    id: 'conv-sup-1',
+    businessId: 'biz-1',
+    partyType: 'SUPPLIER',
+    customerId: '',
+    supplierId: 'sup-1',
+    customerName: supplier.name,
+    phone: supplier.whatsapp,
+    channel: 'WhatsApp',
+    relatedOrderId: 'ord-1',
+    relatedOrderNumber: 'ORD-001',
+    label: 'Supplier PO',
+    priority: 'HIGH',
+    assignedTo: 'Admin',
+    followUpStatus: 'OPEN',
+    lastMessageAt: '2026-12-12T09:15:00.000Z',
+    messages: [
+      {
+        id: 'm-1',
+        sender: 'AGENT',
+        senderName: 'Admin',
+        intent: 'KIRIM_PO',
+        relatedOrderNumber: 'ORD-001',
+        text: 'Mohon proses PO-001 ya Pak',
+        timestamp: '2026-12-12T09:10:00.000Z',
+      },
+      {
+        id: 'm-2',
+        sender: 'SUPPLIER',
+        senderName: supplier.name,
+        relatedOrderNumber: 'ORD-001',
+        text: 'Siap Admin, PO-001 kami proses packing hari ini',
+        timestamp: '2026-12-12T09:14:00.000Z',
+      },
+      {
+        id: 'm-3-ai',
+        sender: 'AGENT',
+        senderName: 'Agen AI Chat',
+        handledByAi: true,
+        relatedOrderNumber: 'ORD-001',
+        text: 'Terima kasih konfirmasinya Pak, status PO sudah dicatat.',
+        timestamp: '2026-12-12T09:15:00.000Z',
+      },
+    ],
+  };
+
+  const waitSpec2 = getStageOperationalControlSpec({
+    order: waitingPoSentOnly,
+    allBusinessOrders: [waitingPoSentOnly],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [po],
+    conversations: [supConv],
+  });
+  assert.equal(waitSpec2.workflowSteps[0].waExchange?.state, 'REPLIED');
+  assert.equal(waitSpec2.workflowSteps[0].status, 'done');
+  assert.equal(isWizardStepLocked(waitSpec2.workflowSteps, 1), false);
+
+  // Scenario 3: Stale inbound reply before a NEW outbound follow-up WA puts step back in WAITING_REPLY
+  const convWithNewFollowUp: Conversation = {
+    ...supConv,
+    messages: [
+      ...supConv.messages,
+      {
+        id: 'm-4-followup',
+        sender: 'AGENT',
+        senderName: 'Admin',
+        intent: 'KIRIM_PO',
+        relatedOrderNumber: 'ORD-001',
+        text: 'Mohon konfirmasi ulang revisi alamat pada PO-001',
+        timestamp: '2026-12-12T09:20:00.000Z',
+      },
+    ],
+  };
+  const waitSpec3 = getStageOperationalControlSpec({
+    order: waitingPoSentOnly,
+    allBusinessOrders: [waitingPoSentOnly],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [po],
+    conversations: [convWithNewFollowUp],
+  });
+  assert.equal(waitSpec3.workflowSteps[0].waExchange?.state, 'WAITING_REPLY');
+  assert.equal(waitSpec3.workflowSteps[0].status, 'pending');
+});
+
+test('getPhaseOperationalControlSpec preserves every wizard step across merged sub-stages without locking active steps behind past sub-stages', () => {
+  const poPhase = ORDER_PROGRESS_PHASES[1]; // PO & Proses Supplier (VERIFIED, WAITING FOR SUPPLIER, SUPPLIER PROCESSING)
+  const shippingPhase = ORDER_PROGRESS_PHASES[2]; // Pengiriman (READY TO SHIP, SHIPPED)
+
+  // Order currently on SUPPLIER PROCESSING (3rd sub-stage of Phase 2) without historical WA reply logs for earlier sub-stages
+  const processingOrder = makeOrder({
+    fulfillmentStatus: 'SUPPLIER PROCESSING',
+    trackingNumber: '',
+  });
+  const poPhaseSpec = getPhaseOperationalControlSpec({
+    order: processingOrder,
+    phase: poPhase,
+    allBusinessOrders: [processingOrder],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+    conversations: [],
+  });
+
+  // 3 steps (VERIFIED) + 3 steps (WAITING FOR SUPPLIER) + 3 steps (SUPPLIER PROCESSING) = 9 total steps, none omitted
+  assert.equal(poPhaseSpec.workflowSteps.length, 9);
+  assert.equal(poPhaseSpec.workflowSteps[0].stepNumber, 1);
+  assert.equal(poPhaseSpec.workflowSteps[8].stepNumber, 9);
+  // Steps 1-6 belong to past sub-stages and normalize to done so step 7 (index 6) is unlocked and active
+  for (let i = 0; i < 6; i += 1) {
+    assert.equal(poPhaseSpec.workflowSteps[i].status, 'done');
+  }
+  assert.equal(poPhaseSpec.workflowSteps[6].id, 'step-proc-sup');
+  assert.equal(poPhaseSpec.workflowSteps[6].ownerStage, 'SUPPLIER PROCESSING');
+  assert.equal(isWizardStepLocked(poPhaseSpec.workflowSteps, 6), false);
+
+  // Order on READY TO SHIP (1st sub-stage of Pengiriman) keeps SHIPPED steps visible and locked until READY TO SHIP completes
+  const rtsOrder = makeOrder({
+    fulfillmentStatus: 'READY TO SHIP',
+    trackingNumber: '',
+  });
+  const shippingPhaseRts = getPhaseOperationalControlSpec({
+    order: rtsOrder,
+    phase: shippingPhase,
+    allBusinessOrders: [rtsOrder],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+    conversations: [],
+  });
+  // 3 steps (READY TO SHIP) + 3 steps (SHIPPED) = 6 total steps inside Pengiriman
+  assert.equal(shippingPhaseRts.workflowSteps.length, 6);
+  assert.equal(shippingPhaseRts.workflowSteps[0].ownerStage, 'READY TO SHIP');
+  assert.equal(shippingPhaseRts.workflowSteps[3].ownerStage, 'SHIPPED');
+  assert.equal(isWizardStepLocked(shippingPhaseRts.workflowSteps, 0), false);
+  assert.equal(isWizardStepLocked(shippingPhaseRts.workflowSteps, 3), true);
+
+  // Once order reaches SHIPPED (2nd sub-stage of Pengiriman), READY TO SHIP steps are done and step-shp-resi is unlocked
+  const shippedOrder = makeOrder({
+    fulfillmentStatus: 'SHIPPED',
+    trackingNumber: 'JNE998877',
+  });
+  const shippingPhaseShipped = getPhaseOperationalControlSpec({
+    order: shippedOrder,
+    phase: shippingPhase,
+    allBusinessOrders: [shippedOrder],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+    conversations: [],
+  });
+  assert.equal(shippingPhaseShipped.workflowSteps[0].status, 'done');
+  assert.equal(shippingPhaseShipped.workflowSteps[1].status, 'done');
+  assert.equal(shippingPhaseShipped.workflowSteps[2].status, 'done');
+  assert.equal(shippingPhaseShipped.workflowSteps[3].id, 'step-shp-resi');
+  assert.equal(shippingPhaseShipped.workflowSteps[3].status, 'done');
+  assert.equal(shippingPhaseShipped.workflowSteps[4].id, 'step-shp-wa');
+  assert.equal(isWizardStepLocked(shippingPhaseShipped.workflowSteps, 4), false);
+});
+
 

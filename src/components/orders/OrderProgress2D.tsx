@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   ExternalLink,
+  GitBranch,
   Package,
   Search,
   Truck,
@@ -13,9 +14,11 @@ import {
 import { useAppStore } from '../../stores/useAppStore';
 import { Order, OrderStatus, PurchaseOrder, Supplier } from '../../types/domain';
 import {
-  calculateOrderProgressSummary,
-  calculateOverallOrderPipeline,
-  getOrderStageOwnerRole,
+  calculateOrderPhaseProgress,
+  calculateOverallOrderPhasePipeline,
+  getPhaseForOrderStatus,
+  ORDER_PROGRESS_PHASES,
+  OrderProgressPhaseId,
 } from '../../utils/businessLogic';
 import { formatCompactIDR, formatDateID, formatIDR, ORDER_STATUS_META } from '../../utils/formatters';
 import {
@@ -59,14 +62,47 @@ export function SingleOrderProgress2D({
   const customers = useAppStore((s) => s.customers);
   const products = useAppStore((s) => s.products);
 
-  const [inspectedStage, setInspectedStage] = useState<OrderStatus>(order.fulfillmentStatus);
+  const phaseSummary = useMemo(() => calculateOrderPhaseProgress(order), [order]);
+  const [inspectedTarget, setInspectedTarget] = useState<
+    | { type: 'PHASE'; phaseId: OrderProgressPhaseId }
+    | { type: 'EXCEPTION'; status: OrderStatus }
+  >(() =>
+    phaseSummary.isException && phaseSummary.exceptionStatus
+      ? { type: 'EXCEPTION', status: phaseSummary.exceptionStatus }
+      : { type: 'PHASE', phaseId: phaseSummary.currentPhase.id }
+  );
   const [localWaContext, setLocalWaContext] = useState<WhatsAppQuickLaunchContext | null>(null);
 
   useEffect(() => {
-    setInspectedStage(order.fulfillmentStatus);
-  }, [order.id, order.fulfillmentStatus]);
+    const resolvedPhase = getPhaseForOrderStatus(order.fulfillmentStatus, order.statusHistory);
+    if (
+      order.fulfillmentStatus === 'CANCELLED' ||
+      order.fulfillmentStatus === 'FAILED DELIVERY' ||
+      order.fulfillmentStatus === 'RETURNED' ||
+      order.fulfillmentStatus === 'REFUNDED' ||
+      order.fulfillmentStatus === 'DISPUTED'
+    ) {
+      setInspectedTarget({ type: 'EXCEPTION', status: order.fulfillmentStatus });
+    } else {
+      setInspectedTarget({ type: 'PHASE', phaseId: resolvedPhase.id });
+    }
+  }, [order.id, order.fulfillmentStatus, order.statusHistory]);
 
-  const summary = useMemo(() => calculateOrderProgressSummary(order), [order]);
+  const inspectedPhase = useMemo(() => {
+    if (inspectedTarget.type !== 'PHASE') return null;
+    return (
+      ORDER_PROGRESS_PHASES.find((p) => p.id === inspectedTarget.phaseId) ||
+      phaseSummary.currentPhase
+    );
+  }, [inspectedTarget, phaseSummary.currentPhase]);
+
+  const inspectedStage: OrderStatus =
+    inspectedTarget.type === 'EXCEPTION'
+      ? inspectedTarget.status
+      : inspectedPhase && inspectedPhase.stages.includes(phaseSummary.activeSubStage)
+        ? phaseSummary.activeSubStage
+        : inspectedPhase?.stages[0] || phaseSummary.activeSubStage;
+
   const bizOrders = useMemo(
     () => allOrders.filter((o) => o.businessId === order.businessId),
     [allOrders, order.businessId]
@@ -114,7 +150,9 @@ export function SingleOrderProgress2D({
             </span>
             <span>
               · PIC:{' '}
-              <strong className="text-slate-800 dark:text-slate-200">{summary.ownerRole}</strong>
+              <strong className="text-slate-800 dark:text-slate-200">
+                {phaseSummary.ownerRole}
+              </strong>
             </span>
             {supplier && (
               <span>
@@ -143,10 +181,13 @@ export function SingleOrderProgress2D({
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <div className="text-left lg:text-right mr-1">
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              Tahap {summary.currentStepNumber} dari {summary.totalSteps}
+              Fase {phaseSummary.currentPhaseNumber} dari {phaseSummary.totalPhases} ·{' '}
+              <span className="font-medium text-slate-700 dark:text-slate-200">
+                {ORDER_STATUS_META[phaseSummary.activeSubStage].label}
+              </span>
             </div>
             <div className="font-mono text-sm font-bold tabular-nums text-blue-600 dark:text-blue-400">
-              {summary.progressPercent}%
+              {phaseSummary.progressPercent}%
             </div>
           </div>
           {headerActions}
@@ -163,63 +204,63 @@ export function SingleOrderProgress2D({
       <div className="w-full h-2 rounded-sm bg-slate-200 dark:bg-slate-800 overflow-hidden">
         <div
           className={`h-full transition-all duration-300 ${
-            summary.isException
+            phaseSummary.isException
               ? 'bg-red-500'
               : order.fulfillmentStatus === 'COMPLETED' || order.fulfillmentStatus === 'DELIVERED'
                 ? 'bg-emerald-500'
                 : 'bg-blue-600'
           }`}
-          style={{ width: `${summary.progressPercent}%` }}
+          style={{ width: `${phaseSummary.progressPercent}%` }}
         />
       </div>
 
-      {/* Interactive 2D Node-and-Track Journey Diagram */}
+      {/* Interactive 2D 4-Phase Node-and-Track Journey Diagram */}
       <div className="space-y-2">
         <div className="text-[11px] text-slate-500 dark:text-slate-400">
-          Klik tahap mana pun pada diagram di bawah untuk membuka kontrol operasional &amp; WhatsApp tahap tersebut.
+          Klik fase pada diagram di bawah untuk membuka seluruh langkah wizard &amp; kontrol WhatsApp fase tersebut.
         </div>
 
-        {/* 8 Sequential Interactive Nodes: 2x4 / 4x2 grid on small screens, 8-across connected track on md+ */}
         <div
           data-testid="order-step-progress-track"
-          className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 md:grid-cols-8 md:gap-0 pt-0.5"
+          className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 md:grid-cols-4 md:gap-0 pt-0.5"
         >
-          {summary.steps.map((step, idx) => {
-            const meta = ORDER_STATUS_META[step.status];
+          {phaseSummary.phases.map((step, idx) => {
             const isDone = step.state === 'completed';
             const isCurrent = step.state === 'current';
-            const isInspected = inspectedStage === step.status;
-            const leftCompleted = idx > 0 && idx - 1 < summary.currentStepNumber - 1;
-            const rightCompleted = idx < summary.currentStepNumber - 1;
-            const owner = getOrderStageOwnerRole(step.status);
+            const isInspected =
+              inspectedTarget.type === 'PHASE' && inspectedTarget.phaseId === step.phase.id;
+            const leftCompleted = idx > 0 && idx - 1 < phaseSummary.currentPhaseNumber - 1;
+            const rightCompleted =
+              idx < phaseSummary.currentPhaseNumber - 1 ||
+              (idx === phaseSummary.currentPhaseNumber - 1 &&
+                order.fulfillmentStatus === 'COMPLETED');
 
             return (
               <button
-                key={step.status}
+                key={step.phase.id}
                 type="button"
-                onClick={() => setInspectedStage(step.status)}
+                onClick={() => setInspectedTarget({ type: 'PHASE', phaseId: step.phase.id })}
                 aria-pressed={isInspected}
-                className={`relative min-w-0 w-full flex flex-col items-center text-center rounded-lg py-1.5 px-1.5 md:px-1 cursor-pointer transition-colors ${
+                className={`relative min-w-0 w-full flex flex-col items-center text-center rounded-lg py-2 px-2 cursor-pointer transition-colors ${
                   isInspected
                     ? 'bg-blue-50/70 dark:bg-blue-950/30 ring-1 ring-blue-500/60'
                     : 'bg-slate-50/60 dark:bg-slate-900/40 md:bg-transparent md:dark:bg-transparent hover:bg-slate-50 dark:hover:bg-slate-800/40'
                 }`}
               >
-                {/* Split horizontal connector tracks on md+ so lines never overflow button bounds */}
                 {idx > 0 && (
                   <div
                     aria-hidden="true"
-                    className={`hidden md:block absolute top-5 left-0 w-1/2 h-0.5 z-0 ${
+                    className={`hidden md:block absolute top-6 left-0 w-1/2 h-0.5 z-0 ${
                       leftCompleted
                         ? 'bg-emerald-500'
                         : 'bg-slate-200 dark:bg-slate-800'
                     }`}
                   />
                 )}
-                {idx < summary.steps.length - 1 && (
+                {idx < phaseSummary.phases.length - 1 && (
                   <div
                     aria-hidden="true"
-                    className={`hidden md:block absolute top-5 right-0 w-1/2 h-0.5 z-0 ${
+                    className={`hidden md:block absolute top-6 right-0 w-1/2 h-0.5 z-0 ${
                       rightCompleted
                         ? 'bg-emerald-500'
                         : 'bg-slate-200 dark:bg-slate-800'
@@ -227,25 +268,23 @@ export function SingleOrderProgress2D({
                   />
                 )}
 
-                {/* Node Circle */}
                 <div
-                  className={`relative z-10 w-7 h-7 md:w-8 md:h-8 rounded-lg flex items-center justify-center border text-xs font-mono font-bold transition-colors ${
+                  className={`relative z-10 w-8 h-8 rounded-lg flex items-center justify-center border text-xs font-mono font-bold transition-colors ${
                     isDone
                       ? 'bg-emerald-600 border-emerald-500 text-white'
                       : isCurrent
-                        ? summary.isException
+                        ? phaseSummary.isException
                           ? 'bg-red-600 border-red-400 text-white ring-2 ring-red-500/30'
                           : 'bg-blue-600 border-blue-400 text-white ring-2 ring-blue-500/30'
                         : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-400'
                   }`}
                 >
-                  {isDone ? <Check className="w-3.5 h-3.5 md:w-4 md:h-4" /> : step.stepNumber}
+                  {isDone ? <Check className="w-4 h-4" /> : step.phaseNumber}
                 </div>
 
-                {/* Stage Label & Metadata */}
                 <div className="mt-1.5 w-full min-w-0 px-0.5 space-y-0.5">
                   <div
-                    className={`text-[11px] font-semibold leading-tight break-words ${
+                    className={`text-xs font-semibold leading-tight break-words ${
                       isInspected || isCurrent
                         ? 'text-blue-600 dark:text-blue-400'
                         : isDone
@@ -253,10 +292,19 @@ export function SingleOrderProgress2D({
                           : 'text-slate-400 dark:text-slate-500'
                     }`}
                   >
-                    {meta.label}
+                    {step.phase.label}
                   </div>
                   {!compact && (
-                    <div className="text-[10px] text-slate-400 truncate">{owner}</div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                      {isCurrent && step.activeSubStage
+                        ? `${ORDER_STATUS_META[step.activeSubStage].label}`
+                        : step.phase.ownerRole}
+                    </div>
+                  )}
+                  {!compact && step.phase.stages.length > 1 && (
+                    <div className="text-[10px] font-mono text-slate-400 truncate">
+                      {step.subStagesCompletedCount}/{step.subStagesTotalCount} sub-tahap
+                    </div>
                   )}
                   {step.historyEntry && (
                     <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
@@ -269,41 +317,48 @@ export function SingleOrderProgress2D({
           })}
         </div>
 
-          {/* Exception Branch Visual Connector if Order is in Exception State */}
-          {summary.isException && summary.exceptionStatus && (
-            <button
-              type="button"
-              onClick={() => setInspectedStage(summary.exceptionStatus!)}
-              className={`w-full text-left mt-2 pt-2.5 border-t border-dashed border-red-500/40 flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-red-500/10 border cursor-pointer ${
-                inspectedStage === summary.exceptionStatus
-                  ? 'border-red-500 ring-1 ring-red-500/50'
-                  : 'border-red-500/30'
-              }`}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <AlertTriangle className="w-4 h-4 text-red-500 shrink-0" />
-                <div className="text-xs">
-                  <span className="font-semibold text-red-600 dark:text-red-400">
-                    Jalur Pengecualian Aktif: {ORDER_STATUS_META[summary.exceptionStatus].label}
-                  </span>
-                  <span className="text-slate-600 dark:text-slate-300 ml-2">
-                    · Beralih setelah tahap {summary.currentStepNumber} (
-                    {ORDER_STATUS_META[summary.steps[summary.currentStepNumber - 1].status].label})
-                  </span>
-                </div>
+        {/* Exception Branch Visual Connector if Order is in Exception State */}
+        {phaseSummary.isException && phaseSummary.exceptionStatus && (
+          <button
+            type="button"
+            onClick={() =>
+              setInspectedTarget({
+                type: 'EXCEPTION',
+                status: phaseSummary.exceptionStatus!,
+              })
+            }
+            className={`w-full text-left mt-2 pt-2.5 border-t border-dashed border-red-500/40 flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-red-500/10 border cursor-pointer ${
+              inspectedTarget.type === 'EXCEPTION'
+                ? 'border-red-500 ring-1 ring-red-500/50'
+                : 'border-red-500/30'
+            }`}
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-red-500 shrink-0" />
+              <div className="text-xs">
+                <span className="font-semibold text-red-600 dark:text-red-400">
+                  Jalur Pengecualian Aktif: {ORDER_STATUS_META[phaseSummary.exceptionStatus].label}
+                </span>
+                <span className="text-slate-600 dark:text-slate-300 ml-2">
+                  · Beralih dari Fase {phaseSummary.currentPhaseNumber} (
+                  {phaseSummary.currentPhase.label} ·{' '}
+                  {ORDER_STATUS_META[phaseSummary.activeSubStage].label})
+                </span>
               </div>
-              <span className="text-[11px] font-medium text-red-600 dark:text-red-400 shrink-0">
-                Kelola Tahap
-              </span>
-            </button>
-          )}
+            </div>
+            <span className="text-[11px] font-medium text-red-600 dark:text-red-400 shrink-0">
+              Kelola Tahap
+            </span>
+          </button>
+        )}
       </div>
 
-      {/* Per-Stage Operational Control & Workflow Panel */}
+      {/* Per-Phase Operational Control & Workflow Panel */}
       {!compact && (
         <OrderStageControlPanel
           order={order}
           inspectedStage={inspectedStage}
+          inspectedPhase={inspectedPhase}
           allBusinessOrders={bizOrders}
           customer={customer}
           suppliers={suppliers}
@@ -356,10 +411,15 @@ export function OrderProgress2D({
   onOpenInvoice,
   onLaunchWa,
 }: OrderProgress2DProps) {
-  const [focusedStage, setFocusedStage] = useState<'ALL_ACTIVE' | OrderStatus>('ALL_ACTIVE');
+  const setActivePage = useAppStore((s) => s.setActivePage);
+  const [focusedFilter, setFocusedFilter] = useState<
+    | { type: 'ALL_ACTIVE' }
+    | { type: 'PHASE'; phaseId: OrderProgressPhaseId }
+    | { type: 'EXCEPTION'; status: OrderStatus }
+  >({ type: 'ALL_ACTIVE' });
   const [orderSearch, setOrderSearch] = useState('');
 
-  const pipeline = useMemo(() => calculateOverallOrderPipeline(orders), [orders]);
+  const pipeline = useMemo(() => calculateOverallOrderPhasePipeline(orders), [orders]);
 
   // Default to selectedOrderId, or first active in-progress order, or first order
   const inspectedOrder = useMemo(() => {
@@ -379,15 +439,24 @@ export function OrderProgress2D({
 
   const stageOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
-    const base =
-      focusedStage === 'ALL_ACTIVE'
-        ? orders.filter(
-            (o) =>
-              o.fulfillmentStatus !== 'COMPLETED' &&
-              o.fulfillmentStatus !== 'CANCELLED' &&
-              o.fulfillmentStatus !== 'REFUNDED'
-          )
-        : orders.filter((o) => o.fulfillmentStatus === focusedStage);
+    let base: Order[];
+    if (focusedFilter.type === 'ALL_ACTIVE') {
+      base = orders.filter(
+        (o) =>
+          o.fulfillmentStatus !== 'COMPLETED' &&
+          o.fulfillmentStatus !== 'CANCELLED' &&
+          o.fulfillmentStatus !== 'REFUNDED'
+      );
+    } else if (focusedFilter.type === 'PHASE') {
+      const targetPhase = ORDER_PROGRESS_PHASES.find((p) => p.id === focusedFilter.phaseId);
+      base = orders.filter((o) => {
+        const normalized: OrderStatus =
+          o.fulfillmentStatus === 'NEW' ? 'VERIFICATION' : o.fulfillmentStatus;
+        return Boolean(targetPhase?.stages.includes(normalized));
+      });
+    } else {
+      base = orders.filter((o) => o.fulfillmentStatus === focusedFilter.status);
+    }
 
     if (!q) return base;
     return base.filter(
@@ -396,12 +465,21 @@ export function OrderProgress2D({
         o.customerName.toLowerCase().includes(q) ||
         o.trackingNumber.toLowerCase().includes(q)
     );
-  }, [orders, focusedStage, orderSearch]);
+  }, [orders, focusedFilter, orderSearch]);
 
   const completedPct = pipeline.completionRatePercent;
   const activePct =
     pipeline.totalCount > 0 ? Math.round((pipeline.activeCount / pipeline.totalCount) * 100) : 0;
   const exceptionPct = Math.max(0, 100 - completedPct - activePct);
+
+  const focusedFilterTitle =
+    focusedFilter.type === 'ALL_ACTIVE'
+      ? `Antrean Aktif (${stageOrders.length})`
+      : focusedFilter.type === 'PHASE'
+        ? `${
+            ORDER_PROGRESS_PHASES.find((p) => p.id === focusedFilter.phaseId)?.label || 'Fase'
+          } (${stageOrders.length})`
+        : `${ORDER_STATUS_META[focusedFilter.status].label} (${stageOrders.length})`;
 
   return (
     <div className="space-y-4" data-testid="order-progress-2d-board">
@@ -410,10 +488,10 @@ export function OrderProgress2D({
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-bold text-slate-900 dark:text-white">
-              Progress 2D Keseluruhan Pesanan
+              Progress 2D Keseluruhan Pesanan (4 Fase Utama)
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Pantau sebaran seluruh pesanan dari masuk hingga selesai, identifikasi titik antrean, dan klik tahap untuk memfilter.
+              Ringkasan 4 fase operasional (Verifikasi, PO &amp; Supplier, Pengiriman, Settlement) tanpa mengurangi langkah wizard.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-4 text-xs">
@@ -435,14 +513,23 @@ export function OrderProgress2D({
                 {pipeline.attentionCount}
               </span>
             </div>
-            {pipeline.bottleneckStage && (
+            {pipeline.bottleneckPhaseLabel && (
               <div>
                 <span className="text-slate-500 dark:text-slate-400">Antrean Terpadat: </span>
                 <span className="font-semibold text-amber-600 dark:text-amber-400">
-                  {ORDER_STATUS_META[pipeline.bottleneckStage].label}
+                  {pipeline.bottleneckPhaseLabel}
                 </span>
               </div>
             )}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setActivePage('process-flowchart')}
+            >
+              <GitBranch className="w-3.5 h-3.5 text-blue-500" />
+              <span>Diagram Alir Lengkap</span>
+            </Button>
           </div>
         </div>
 
@@ -481,66 +568,81 @@ export function OrderProgress2D({
           </div>
         </div>
 
-        {/* 2D Horizontal 8-Stage Pipeline Map */}
-        <div className="overflow-x-auto pb-2">
-          <div className="min-w-[900px] grid grid-cols-8 gap-2">
-            {pipeline.stages.map((bucket, idx) => {
-              const meta = ORDER_STATUS_META[bucket.status];
-              const isSelected = focusedStage === bucket.status;
-              const isBottleneck = pipeline.bottleneckStage === bucket.status;
-              const owner = getOrderStageOwnerRole(bucket.status);
+        {/* 2D Horizontal 4-Phase Pipeline Map */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          {pipeline.phases.map((bucket, idx) => {
+            const isSelected =
+              focusedFilter.type === 'PHASE' && focusedFilter.phaseId === bucket.phase.id;
+            const isBottleneck = pipeline.bottleneckPhaseId === bucket.phase.id;
 
-              return (
-                <button
-                  key={bucket.status}
-                  type="button"
-                  onClick={() => {
-                    const nextStage = isSelected ? 'ALL_ACTIVE' : bucket.status;
-                    setFocusedStage(nextStage);
-                    if (nextStage !== 'ALL_ACTIVE') {
-                      const firstInStage = orders.find((o) => o.fulfillmentStatus === nextStage);
-                      if (firstInStage) onSelectOrder(firstInStage.id);
+            return (
+              <button
+                key={bucket.phase.id}
+                type="button"
+                onClick={() => {
+                  if (isSelected) {
+                    setFocusedFilter({ type: 'ALL_ACTIVE' });
+                  } else {
+                    setFocusedFilter({ type: 'PHASE', phaseId: bucket.phase.id });
+                    if (bucket.orders[0]) {
+                      onSelectOrder(bucket.orders[0].id);
                     }
-                  }}
-                  className={`relative text-left p-2.5 rounded-lg border transition-colors cursor-pointer flex flex-col justify-between min-h-[112px] ${
-                    isSelected
-                      ? 'bg-blue-50/70 dark:bg-blue-950/40 border-blue-500'
-                      : isBottleneck
-                        ? 'bg-amber-50/40 dark:bg-amber-950/20 border-amber-500/60 hover:border-amber-400'
-                        : 'bg-slate-50/70 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600'
-                  }`}
-                >
-                  <div>
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="font-mono text-[10px] font-semibold text-slate-400">
-                        {idx + 1}/8 · {owner}
-                      </span>
-                      {idx < pipeline.stages.length - 1 && (
-                        <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
-                      )}
-                    </div>
-                    <div className={`text-xs font-semibold mt-1 leading-tight ${meta.textColor}`}>
-                      {meta.label}
-                    </div>
+                  }
+                }}
+                className={`relative text-left p-3 rounded-lg border transition-colors cursor-pointer flex flex-col justify-between min-h-[124px] ${
+                  isSelected
+                    ? 'bg-blue-50/70 dark:bg-blue-950/40 border-blue-500'
+                    : isBottleneck
+                      ? 'bg-amber-50/40 dark:bg-amber-950/20 border-amber-500/60 hover:border-amber-400'
+                      : 'bg-slate-50/70 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 hover:border-slate-400 dark:hover:border-slate-600'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-mono text-[10px] font-semibold text-slate-400">
+                      {idx + 1}/4 · {bucket.phase.ownerRole}
+                    </span>
+                    {idx < pipeline.phases.length - 1 && (
+                      <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
+                    )}
                   </div>
+                  <div className="text-xs font-bold mt-1 leading-tight text-slate-900 dark:text-white">
+                    {bucket.phase.label}
+                  </div>
+                  {bucket.phase.stages.length > 1 ? (
+                    <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                      {bucket.subStageCounts.map((sub) => (
+                        <span key={sub.status} className="font-mono tabular-nums">
+                          {ORDER_STATUS_META[sub.status].label}:{' '}
+                          <strong className="text-slate-700 dark:text-slate-200">
+                            {sub.count}
+                          </strong>
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="mt-1 text-[10px] text-slate-500 dark:text-slate-400 line-clamp-2">
+                      {bucket.phase.shortDescription}
+                    </div>
+                  )}
+                </div>
 
-                  <div className="mt-2 pt-2 border-t border-slate-200/70 dark:border-slate-800">
-                    <div className="flex items-baseline justify-between">
-                      <span className="font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-white">
-                        {bucket.count}
-                      </span>
-                      <span className="font-mono text-[10px] text-slate-400 tabular-nums">
-                        {bucket.sharePercent}%
-                      </span>
-                    </div>
-                    <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
-                      {bucket.totalValue > 0 ? formatCompactIDR(bucket.totalValue) : 'Rp 0'}
-                    </div>
+                <div className="mt-2.5 pt-2 border-t border-slate-200/70 dark:border-slate-800">
+                  <div className="flex items-baseline justify-between">
+                    <span className="font-mono text-lg font-bold tabular-nums text-slate-900 dark:text-white">
+                      {bucket.count}
+                    </span>
+                    <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+                      {bucket.sharePercent}%
+                    </span>
                   </div>
-                </button>
-              );
-            })}
-          </div>
+                  <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                    {bucket.totalValue > 0 ? formatCompactIDR(bucket.totalValue) : 'Rp 0'}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
         </div>
 
         {/* Exceptions Row */}
@@ -551,16 +653,18 @@ export function OrderProgress2D({
             </span>
             {pipeline.exceptions.map((ex) => {
               const meta = ORDER_STATUS_META[ex.status];
-              const isSelected = focusedStage === ex.status;
+              const isSelected =
+                focusedFilter.type === 'EXCEPTION' && focusedFilter.status === ex.status;
               return (
                 <button
                   key={ex.status}
                   type="button"
                   onClick={() => {
-                    const nextStage = isSelected ? 'ALL_ACTIVE' : ex.status;
-                    setFocusedStage(nextStage);
-                    if (nextStage !== 'ALL_ACTIVE') {
-                      const firstInEx = orders.find((o) => o.fulfillmentStatus === nextStage);
+                    if (isSelected) {
+                      setFocusedFilter({ type: 'ALL_ACTIVE' });
+                    } else {
+                      setFocusedFilter({ type: 'EXCEPTION', status: ex.status });
+                      const firstInEx = orders.find((o) => o.fulfillmentStatus === ex.status);
                       if (firstInEx) onSelectOrder(firstInEx.id);
                     }
                   }}
@@ -575,10 +679,10 @@ export function OrderProgress2D({
               );
             })}
           </div>
-          {focusedStage !== 'ALL_ACTIVE' && (
+          {focusedFilter.type !== 'ALL_ACTIVE' && (
             <button
               type="button"
-              onClick={() => setFocusedStage('ALL_ACTIVE')}
+              onClick={() => setFocusedFilter({ type: 'ALL_ACTIVE' })}
               className="text-xs text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
             >
               Tampilkan Semua Pesanan Aktif
@@ -593,9 +697,7 @@ export function OrderProgress2D({
         <Surface className="xl:col-span-4 p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-xs font-bold uppercase tracking-wide text-slate-700 dark:text-slate-200">
-              {focusedStage === 'ALL_ACTIVE'
-                ? `Antrean Aktif (${stageOrders.length})`
-                : `${ORDER_STATUS_META[focusedStage].label} (${stageOrders.length})`}
+              {focusedFilterTitle}
             </h3>
             <span className="text-[11px] text-slate-400">Klik untuk inspeksi 2D</span>
           </div>
@@ -614,11 +716,11 @@ export function OrderProgress2D({
           <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
             {stageOrders.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-                Tidak ada pesanan pada filter tahap ini.
+                Tidak ada pesanan pada filter fase ini.
               </div>
             ) : (
               stageOrders.map((ord) => {
-                const prog = calculateOrderProgressSummary(ord);
+                const prog = calculateOrderPhaseProgress(ord);
                 const isSelected = inspectedOrder?.id === ord.id;
                 return (
                   <button
@@ -647,7 +749,9 @@ export function OrderProgress2D({
                     </div>
                     <div className="flex items-center justify-between gap-2 mt-1.5">
                       <OrderStatusText status={ord.fulfillmentStatus} />
-                      <span className="text-[10px] text-slate-400">{prog.ownerRole}</span>
+                      <span className="text-[10px] text-slate-400">
+                        Fase {prog.currentPhaseNumber} · {prog.ownerRole}
+                      </span>
                     </div>
                   </button>
                 );

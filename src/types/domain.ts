@@ -1,5 +1,6 @@
 export type NavPage =
   | 'overview'
+  | 'process-flowchart'
   | 'world'
   | 'orders'
   | 'payment-validation'

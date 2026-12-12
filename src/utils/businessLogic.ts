@@ -617,3 +617,241 @@ export function calculateOverallOrderPipeline(orders: Order[]): OverallOrderPipe
   };
 }
 
+export type OrderProgressPhaseId =
+  | 'VERIFICATION_PHASE'
+  | 'SUPPLIER_PO_PHASE'
+  | 'SHIPPING_PHASE'
+  | 'SETTLEMENT_PHASE';
+
+export interface OrderProgressPhaseDefinition {
+  id: OrderProgressPhaseId;
+  phaseNumber: number;
+  label: string;
+  shortDescription: string;
+  ownerRole: string;
+  stages: OrderStatus[];
+}
+
+export const ORDER_PROGRESS_PHASES: OrderProgressPhaseDefinition[] = [
+  {
+    id: 'VERIFICATION_PHASE',
+    phaseNumber: 1,
+    label: 'Verifikasi & Validasi',
+    shortDescription: 'Audit stok, alamat, duplikat, margin & validasi bayar/COD',
+    ownerRole: 'Admin',
+    stages: ['VERIFICATION'],
+  },
+  {
+    id: 'SUPPLIER_PO_PHASE',
+    phaseNumber: 2,
+    label: 'PO & Proses Supplier',
+    shortDescription: 'Terbitkan PO, kirim ke supplier, konfirmasi & QC packing',
+    ownerRole: 'Admin / Fulfillment',
+    stages: ['VERIFIED', 'WAITING FOR SUPPLIER', 'SUPPLIER PROCESSING'],
+  },
+  {
+    id: 'SHIPPING_PHASE',
+    phaseNumber: 3,
+    label: 'Pengiriman',
+    shortDescription: 'Input resi, serah kurir & pantau pengiriman hingga tiba',
+    ownerRole: 'Fulfillment / Logistik',
+    stages: ['READY TO SHIP', 'SHIPPED'],
+  },
+  {
+    id: 'SETTLEMENT_PHASE',
+    phaseNumber: 4,
+    label: 'Settlement & Selesai',
+    shortDescription: 'Pelunasan COD/escrow, invoice lunas, tutup order & retensi',
+    ownerRole: 'Finance & CS',
+    stages: ['DELIVERED', 'COMPLETED'],
+  },
+];
+
+export function getPhaseForOrderStatus(
+  status: OrderStatus,
+  statusHistory?: Order['statusHistory']
+): OrderProgressPhaseDefinition {
+  const sequentialStage = resolveLastSequentialStage(status, statusHistory);
+  return (
+    ORDER_PROGRESS_PHASES.find((phase) => phase.stages.includes(sequentialStage)) ||
+    ORDER_PROGRESS_PHASES[0]
+  );
+}
+
+export interface OrderPhaseStepInfo {
+  phase: OrderProgressPhaseDefinition;
+  phaseNumber: number;
+  state: 'completed' | 'current' | 'upcoming';
+  activeSubStage: OrderStatus | null;
+  subStagesCompletedCount: number;
+  subStagesTotalCount: number;
+  historyEntry: Order['statusHistory'][number] | null;
+}
+
+export interface OrderPhaseProgressSummary {
+  currentPhase: OrderProgressPhaseDefinition;
+  currentPhaseNumber: number;
+  totalPhases: number;
+  activeSubStage: OrderStatus;
+  activeSubStageNumber: number;
+  totalSubStages: number;
+  progressPercent: number;
+  isException: boolean;
+  exceptionStatus: OrderStatus | null;
+  ownerRole: ReturnType<typeof getOrderStageOwnerRole>;
+  phases: OrderPhaseStepInfo[];
+}
+
+export function calculateOrderPhaseProgress(order: Order): OrderPhaseProgressSummary {
+  const base = calculateOrderProgressSummary(order);
+  const activeSubStage =
+    base.steps[Math.max(0, base.currentStepNumber - 1)]?.status || 'VERIFICATION';
+  const currentPhase = getPhaseForOrderStatus(activeSubStage, order.statusHistory);
+  const currentPhaseNumber = currentPhase.phaseNumber;
+
+  const historyMap = new Map<OrderStatus, Order['statusHistory'][number]>();
+  for (const h of order.statusHistory) {
+    const normalizedTo: OrderStatus = h.toStatus === 'NEW' ? 'VERIFICATION' : h.toStatus;
+    historyMap.set(normalizedTo, h);
+  }
+
+  const phases: OrderPhaseStepInfo[] = ORDER_PROGRESS_PHASES.map((phase) => {
+    let state: 'completed' | 'current' | 'upcoming' = 'upcoming';
+    if (base.isException) {
+      state =
+        phase.phaseNumber < currentPhaseNumber
+          ? 'completed'
+          : phase.phaseNumber === currentPhaseNumber
+            ? 'current'
+            : 'upcoming';
+    } else if (phase.phaseNumber < currentPhaseNumber) {
+      state = 'completed';
+    } else if (phase.phaseNumber === currentPhaseNumber) {
+      state = order.fulfillmentStatus === 'COMPLETED' ? 'completed' : 'current';
+    }
+
+    let subStagesCompletedCount = 0;
+    for (const sub of phase.stages) {
+      const seqIdx = ORDER_WORKFLOW_SEQUENCE.indexOf(sub);
+      if (seqIdx < base.currentStepNumber - 1) {
+        subStagesCompletedCount += 1;
+      } else if (
+        seqIdx === base.currentStepNumber - 1 &&
+        (order.fulfillmentStatus === 'COMPLETED' || base.isException)
+      ) {
+        subStagesCompletedCount += 1;
+      }
+    }
+
+    let latestHistory: Order['statusHistory'][number] | null = null;
+    for (const sub of phase.stages) {
+      const entry = historyMap.get(sub);
+      if (entry && (!latestHistory || entry.timestamp >= latestHistory.timestamp)) {
+        latestHistory = entry;
+      }
+    }
+
+    return {
+      phase,
+      phaseNumber: phase.phaseNumber,
+      state,
+      activeSubStage: phase.stages.includes(activeSubStage) ? activeSubStage : null,
+      subStagesCompletedCount,
+      subStagesTotalCount: phase.stages.length,
+      historyEntry: latestHistory,
+    };
+  });
+
+  return {
+    currentPhase,
+    currentPhaseNumber,
+    totalPhases: ORDER_PROGRESS_PHASES.length,
+    activeSubStage,
+    activeSubStageNumber: base.currentStepNumber,
+    totalSubStages: base.totalSteps,
+    progressPercent: base.progressPercent,
+    isException: base.isException,
+    exceptionStatus: base.exceptionStatus,
+    ownerRole: base.ownerRole,
+    phases,
+  };
+}
+
+export interface PipelinePhaseBucket {
+  phase: OrderProgressPhaseDefinition;
+  count: number;
+  activeNonCompletedCount: number;
+  totalValue: number;
+  sharePercent: number;
+  orders: Order[];
+  subStageCounts: { status: OrderStatus; count: number }[];
+}
+
+export interface OverallOrderPhasePipelineSummary {
+  totalCount: number;
+  completedCount: number;
+  activeCount: number;
+  exceptionCount: number;
+  completionRatePercent: number;
+  attentionCount: number;
+  bottleneckPhaseId: OrderProgressPhaseId | null;
+  bottleneckPhaseLabel: string | null;
+  phases: PipelinePhaseBucket[];
+  exceptions: PipelineStageBucket[];
+}
+
+export function calculateOverallOrderPhasePipeline(
+  orders: Order[]
+): OverallOrderPhasePipelineSummary {
+  const base = calculateOverallOrderPipeline(orders);
+  const stageBucketByStatus = new Map<OrderStatus, PipelineStageBucket>(
+    base.stages.map((s) => [s.status, s])
+  );
+
+  const phases: PipelinePhaseBucket[] = ORDER_PROGRESS_PHASES.map((phase) => {
+    const phaseOrders: Order[] = [];
+    const subStageCounts = phase.stages.map((st) => {
+      const bucket = stageBucketByStatus.get(st);
+      const count = bucket?.count || 0;
+      if (bucket?.orders.length) {
+        phaseOrders.push(...bucket.orders);
+      }
+      return { status: st, count };
+    });
+
+    const activeNonCompletedCount = phaseOrders.filter(
+      (o) => o.fulfillmentStatus !== 'COMPLETED'
+    ).length;
+
+    return {
+      phase,
+      count: phaseOrders.length,
+      activeNonCompletedCount,
+      totalValue: phaseOrders.reduce((s, o) => s + o.totalOrderValue, 0),
+      sharePercent:
+        base.totalCount > 0 ? Math.round((phaseOrders.length / base.totalCount) * 100) : 0,
+      orders: phaseOrders,
+      subStageCounts,
+    };
+  });
+
+  const activePhases = phases
+    .filter((p) => p.activeNonCompletedCount > 0)
+    .sort((a, b) => b.activeNonCompletedCount - a.activeNonCompletedCount);
+  const bottleneck = activePhases[0] || null;
+
+  return {
+    totalCount: base.totalCount,
+    completedCount: base.completedCount,
+    activeCount: base.activeCount,
+    exceptionCount: base.exceptionCount,
+    completionRatePercent: base.completionRatePercent,
+    attentionCount: base.attentionCount,
+    bottleneckPhaseId: bottleneck ? bottleneck.phase.id : null,
+    bottleneckPhaseLabel: bottleneck ? bottleneck.phase.label : null,
+    phases,
+    exceptions: base.exceptions,
+  };
+}
+
+

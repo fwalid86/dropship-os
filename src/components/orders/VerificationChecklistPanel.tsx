@@ -97,7 +97,7 @@ export function VerificationChecklistPanel({
               <span className="font-mono tabular-nums font-medium text-slate-700 dark:text-slate-200">
                 {completedCount}/{totalCount}
               </span>{' '}
-              proses teraudit sah · Centang terkunci otomatis hingga proses pemeriksaan benar-benar dijalankan.
+              proses teraudit sah · Centang terkunci otomatis hingga proses pemeriksaan selesai diverifikasi.
             </p>
           </div>
         </div>
@@ -110,7 +110,7 @@ export function VerificationChecklistPanel({
             onClick={() => onExecuteProcess(order.id, 'ALL_ELIGIBLE')}
           >
             <Play className="w-3.5 h-3.5" />
-            <span>Jalankan Audit Otomatis ({unverifiedPassingKeys.length})</span>
+            <span>Verifikasi Otomatis ({unverifiedPassingKeys.length})</span>
           </Button>
         )}
       </div>
@@ -209,8 +209,8 @@ export function VerificationChecklistPanel({
                           variant="secondary"
                           onClick={() => onExecuteProcess(order.id, 'payment')}
                         >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>Sahkan Bukti Bayar</span>
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          <span>Sahkan Bukti (Selesai)</span>
                         </Button>
                       ) : (
                         <>
@@ -264,8 +264,8 @@ export function VerificationChecklistPanel({
                           variant="secondary"
                           onClick={() => onExecuteProcess(order.id, 'supplier_stock')}
                         >
-                          <ShieldCheck className="w-3.5 h-3.5" />
-                          <span>Audit Stok Katalog</span>
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                          <span>Tandai Stok Katalog Selesai</span>
                         </Button>
                       )}
                       {onLaunchWa && primarySupplier && (
@@ -300,8 +300,8 @@ export function VerificationChecklistPanel({
                         variant="secondary"
                         onClick={() => onExecuteProcess(order.id, item.key)}
                       >
-                        <Play className="w-3 h-3" />
-                        <span>Jalankan Audit</span>
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        <span>Tandai Audit Selesai</span>
                       </Button>
                       {item.key === 'duplicate_customer' && !item.autoPassed && onLaunchWa && (
                         <Button

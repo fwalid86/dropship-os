@@ -11,6 +11,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Cloud,
+  GitBranch,
   LayoutDashboard,
   Lock,
   Map as MapIcon,
@@ -58,7 +59,10 @@ interface NavGroup {
 export const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Mulai Hari Ini',
-    items: [{ id: 'overview', label: 'Ringkasan & Alur Kerja', icon: LayoutDashboard }],
+    items: [
+      { id: 'overview', label: 'Ringkasan & Alur Kerja', icon: LayoutDashboard },
+      { id: 'process-flowchart', label: 'Diagram Alir Lengkap', icon: GitBranch },
+    ],
   },
   {
     label: 'Alur Pesanan Harian',
@@ -107,6 +111,7 @@ export const NAV_GROUPS: NavGroup[] = [
 
 const PAGE_TITLES: Record<NavPage, { group: string; title: string }> = {
   overview: { group: 'Mulai Hari Ini', title: 'Ringkasan & Alur Kerja' },
+  'process-flowchart': { group: 'Mulai Hari Ini', title: 'Diagram Alir Dropshipping' },
   orders: { group: 'Alur Pesanan Harian', title: '1. Pesanan Masuk' },
   'payment-validation': { group: 'Alur Pesanan Harian', title: '2. Cek Bayar & COD' },
   fulfillment: { group: 'Alur Pesanan Harian', title: '3. Pesan ke Supplier (PO)' },

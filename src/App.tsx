@@ -24,6 +24,7 @@ import { MarketingPage } from './pages/MarketingPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { PaymentCodRiskPage } from './pages/PaymentCodRiskPage';
+import { ProcessFlowchartPage } from './pages/ProcessFlowchartPage';
 import { ProductsPage } from './pages/ProductsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SuppliersPage } from './pages/SuppliersPage';
@@ -337,6 +338,8 @@ export default function App() {
     switch (activePage) {
       case 'overview':
         return <OverviewPage />;
+      case 'process-flowchart':
+        return <ProcessFlowchartPage />;
       case 'world':
         return <WorldPage />;
       case 'orders':
