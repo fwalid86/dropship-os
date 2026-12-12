@@ -43,6 +43,7 @@ import {
   formatPriorityLabel,
   formatWaIntentLabel,
 } from '../utils/processFlow';
+import { getRolePermissions } from '../utils/rbac';
 import { Button, Modal, Surface } from '../components/ui/Primitives';
 
 interface ProviderHealthItem {
@@ -107,7 +108,9 @@ export function InboxPage() {
   const setSelectedProgressOrderId = useAppStore((s) => s.setSelectedProgressOrderId);
   const setActivePage = useAppStore((s) => s.setActivePage);
   const pushToast = useAppStore((s) => s.pushToast);
+  const activeRole = useAppStore((s) => s.activeRole);
 
+  const perms = getRolePermissions(activeRole);
   const activeBiz = businesses.find((b) => b.id === activeBusinessId) || businesses[0];
   const businessName = activeBiz?.name || 'Nusantara Living Co.';
 
@@ -642,6 +645,13 @@ export function InboxPage() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <span
+                data-testid="inbox-sse-status"
+                className="inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400"
+              >
+                <Wifi className="w-3.5 h-3.5" />
+                <span>Live Webhook Stream (SSE)</span>
+              </span>
               <Button
                 size="sm"
                 variant="ghost"
@@ -1112,6 +1122,7 @@ export function InboxPage() {
                             <>
                               <Button
                                 size="sm"
+                                disabled={!perms.canConfirmPaymentClaim}
                                 data-testid={`ai-log-confirm-${linkedOrder.orderNumber}`}
                                 onClick={() =>
                                   confirmCustomerPaymentClaim(
@@ -1122,21 +1133,27 @@ export function InboxPage() {
                                 }
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Sahkan Lunas (Admin)</span>
+                                <span>
+                                  {perms.canConfirmPaymentClaim
+                                    ? 'Sahkan Lunas (Admin)'
+                                    : 'Terkunci (Finance/Owner)'}
+                                </span>
                               </Button>
-                              <Button
-                                size="sm"
-                                variant="danger"
-                                onClick={() =>
-                                  confirmCustomerPaymentClaim(
-                                    linkedOrder.id,
-                                    false,
-                                    'Klaim pembayaran ditolak Admin.'
-                                  )
-                                }
-                              >
-                                <span>Tolak Klaim</span>
-                              </Button>
+                              {perms.canConfirmPaymentClaim && (
+                                <Button
+                                  size="sm"
+                                  variant="danger"
+                                  onClick={() =>
+                                    confirmCustomerPaymentClaim(
+                                      linkedOrder.id,
+                                      false,
+                                      'Klaim pembayaran ditolak Admin.'
+                                    )
+                                  }
+                                >
+                                  <span>Tolak Klaim</span>
+                                </Button>
+                              )}
                             </>
                           )}
                           <Button

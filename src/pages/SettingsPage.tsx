@@ -1,8 +1,23 @@
-import { useEffect, useState } from 'react';
-import { Check, Download, MessageCircle, Plus, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Cloud,
+  Download,
+  Lock,
+  LogIn,
+  LogOut,
+  MessageCircle,
+  Plus,
+  RefreshCw,
+  Upload,
+} from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { DropshipStateData } from '../types/domain';
 import { DEFAULT_COMMUNICATION_CONFIG } from '../utils/communicationTemplates';
+import { validateAndParseBackupJson } from '../utils/backupSchema';
+import { getRolePermissions } from '../utils/rbac';
 import { POSTGRES_SCHEMA_BLUEPRINT, repository } from '../services/repository';
+import { signInWithGooglePopup, signOutFirebase } from '../lib/firebase';
 import { Button, ConfirmDialog, SectionHeader, Surface } from '../components/ui/Primitives';
 
 export function SettingsPage() {
@@ -11,6 +26,11 @@ export function SettingsPage() {
   const orders = useAppStore((s) => s.orders);
   const products = useAppStore((s) => s.products);
   const theme = useAppStore((s) => s.theme);
+  const activeRole = useAppStore((s) => s.activeRole);
+  const firebaseUserInfo = useAppStore((s) => s.firebaseUserInfo);
+  const firebaseWorkspaceId = useAppStore((s) => s.firebaseWorkspaceId);
+  const firebaseSyncStatus = useAppStore((s) => s.firebaseSyncStatus);
+  const firebaseLastSyncedAt = useAppStore((s) => s.firebaseLastSyncedAt);
   const setTheme = useAppStore((s) => s.setTheme);
   const setActiveBusinessId = useAppStore((s) => s.setActiveBusinessId);
   const setCreateBusinessOpen = useAppStore((s) => s.setCreateBusinessOpen);
@@ -18,8 +38,11 @@ export function SettingsPage() {
   const communicationConfig =
     useAppStore((s) => s.communicationConfig) || DEFAULT_COMMUNICATION_CONFIG;
   const updateBusinessSettings = useAppStore((s) => s.updateBusinessSettings);
+  const restoreBackupData = useAppStore((s) => s.restoreBackupData);
   const resetDemoData = useAppStore((s) => s.resetDemoData);
+  const pushToast = useAppStore((s) => s.pushToast);
 
+  const perms = getRolePermissions(activeRole);
   const activeBiz = businesses.find((b) => b.id === activeBusinessId) || businesses[0];
 
   const [bizName, setBizName] = useState(activeBiz.name);
@@ -27,6 +50,12 @@ export function SettingsPage() {
   const [taxRate, setTaxRate] = useState(activeBiz.taxRatePercent);
   const [adAlloc, setAdAlloc] = useState(activeBiz.defaultAdAllocationPercent);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [pendingBackup, setPendingBackup] = useState<{
+    data: DropshipStateData;
+    summary: string;
+  } | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setBizName(activeBiz.name);
@@ -51,21 +80,132 @@ export function SettingsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'dropship-os-backup.json';
+    a.download = `dropship-os-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  const handleSelectBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = validateAndParseBackupJson(text);
+      if (!parsed.ok) {
+        pushToast({
+          title: 'File Cadangan Tidak Valid',
+          description: parsed.error,
+          variant: 'error',
+        });
+        return;
+      }
+      setPendingBackup({
+        data: parsed.data,
+        summary: `${parsed.summary.businesses} bisnis · ${parsed.summary.products} produk · ${parsed.summary.orders} pesanan · ${parsed.summary.customers} pelanggan`,
+      });
+    } catch {
+      pushToast({
+        title: 'Gagal Membaca File JSON',
+        description: 'Pastikan file berformat JSON UTF-8 yang valid.',
+        variant: 'error',
+      });
+    }
+  };
+
+  const handleGoogleSignIn = async () => {
+    setAuthLoading(true);
+    try {
+      await signInWithGooglePopup();
+      pushToast({
+        title: 'Login Google Berhasil',
+        description: 'Menyinkronkan workspace toko Anda dengan Cloud Firestore...',
+        variant: 'success',
+      });
+    } catch (err) {
+      pushToast({
+        title: 'Login Google Dibatalkan / Gagal',
+        description: err instanceof Error ? err.message : 'Periksa popup browser Anda.',
+        variant: 'warning',
+      });
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleGoogleSignOut = async () => {
+    await signOutFirebase();
+    pushToast({
+      title: 'Keluar dari Akun Cloud',
+      description: 'Aplikasi kembali berjalan menggunakan penyimpanan lokal browser.',
+      variant: 'info',
+    });
   };
 
   return (
     <div className="space-y-5 max-w-4xl">
       <div>
         <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-          Pengaturan Sistem & Penyimpanan
+          Pengaturan Sistem &amp; Penyimpanan
         </h1>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Kelola daftar unit bisnis, konfigurasi profil usaha aktif, tema tampilan, serta manajemen data demo lokal.
+          Kelola sinkronisasi Cloud Firestore multi-perangkat, cadangan &amp; pemulihan JSON, unit bisnis, dan tema aplikasi.
         </p>
       </div>
+
+      {/* Cloud Database & Multi-Device Sync (Firebase Firestore + Google Auth) */}
+      <Surface className="p-4 space-y-3 text-xs">
+        <SectionHeader
+          title="Database Cloud &amp; Sinkronisasi Multi-Perangkat"
+          subtitle="Masuk dengan akun Google untuk menyimpan data operasional secara persisten ke Cloud Firestore dan berbagi akses antar perangkat/tim."
+          action={
+            firebaseUserInfo ? (
+              <Button size="sm" variant="secondary" onClick={() => void handleGoogleSignOut()}>
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Keluar Cloud</span>
+              </Button>
+            ) : (
+              <Button size="sm" disabled={authLoading} onClick={() => void handleGoogleSignIn()}>
+                <LogIn className="w-3.5 h-3.5" />
+                <span>{authLoading ? 'Menghubungkan...' : 'Masuk dengan Google'}</span>
+              </Button>
+            )
+          }
+        />
+
+        <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <Cloud
+              className={`w-4 h-4 shrink-0 ${
+                firebaseSyncStatus === 'SYNCED'
+                  ? 'text-emerald-500'
+                  : firebaseSyncStatus === 'SYNCING'
+                    ? 'text-blue-500'
+                    : firebaseSyncStatus === 'ERROR'
+                      ? 'text-rose-500'
+                      : 'text-slate-400'
+              }`}
+            />
+            <div>
+              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                {firebaseUserInfo
+                  ? `${firebaseUserInfo.displayName} (${firebaseUserInfo.email})`
+                  : 'Mode Lokal Browser (Belum Login Cloud)'}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                {firebaseUserInfo
+                  ? `Workspace: ${firebaseWorkspaceId || '-'} · Status: ${firebaseSyncStatus}${
+                      firebaseLastSyncedAt ? ` · Terakhir sinkron ${firebaseLastSyncedAt.slice(11, 19)}` : ''
+                    }`
+                  : 'Data tersimpan aman di perangkat ini; masuk dengan Google untuk sinkronisasi real-time antar perangkat.'}
+              </div>
+            </div>
+          </div>
+          <span className="font-mono text-[11px] px-2 py-1 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+            {firebaseSyncStatus}
+          </span>
+        </div>
+      </Surface>
 
       {/* Registered Business Units */}
       <Surface className="p-4 space-y-3">
@@ -124,7 +264,7 @@ export function SettingsPage() {
         {/* Business Profile */}
         <Surface className="p-4 space-y-3">
           <SectionHeader
-            title="Profil Bisnis & Lokalisasi"
+            title="Profil Bisnis &amp; Lokalisasi"
             subtitle={`Mengedit: ${activeBiz.name}`}
           />
           <form onSubmit={handleSave} className="space-y-3 text-xs">
@@ -228,7 +368,7 @@ export function SettingsPage() {
         <div>
           <div className="font-semibold text-sm text-slate-900 dark:text-white flex items-center gap-2">
             <MessageCircle className="w-4 h-4 text-emerald-500" />
-            <span>Gateway Komunikasi WhatsApp & Multi-Channel</span>
+            <span>Gateway Komunikasi WhatsApp &amp; Multi-Channel</span>
           </div>
           <p className="text-slate-500 dark:text-slate-400 mt-0.5">
             Provider aktif:{' '}
@@ -237,19 +377,19 @@ export function SettingsPage() {
                 ? 'Fonnte WA Gateway'
                 : 'WhatsApp Business Cloud API'}
             </strong>{' '}
-            · Mendukung komunikasi 2 arah Pembeli & Supplier serta kesiapan ekspansi channel lain.
+            · Mendukung stream webhook real-time &amp; auto-parsing Agen AI.
           </p>
         </div>
         <Button size="sm" variant="secondary" onClick={() => setActivePage('inbox')}>
-          Kelola Gateway & Channel
+          Kelola Gateway &amp; Channel
         </Button>
       </Surface>
 
-      {/* Persistence & Reset Demo */}
+      {/* Persistence, JSON Backup/Restore & Reset Demo */}
       <Surface className="p-4 space-y-3 text-xs">
         <SectionHeader
-          title="Penyimpanan Data &amp; Reset Data Contoh"
-          subtitle="Simpan cadangan data operasional toko dalam format JSON atau kembalikan data contoh awal."
+          title="Cadangan JSON, Pemulihan &amp; Reset Data"
+          subtitle="Unduh cadangan JSON, pulihkan dari file cadangan dengan validasi skema otomatis, atau reset ke data awal."
         />
         <details className="rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
           <summary className="cursor-pointer font-medium text-slate-700 dark:text-slate-300 select-none">
@@ -259,17 +399,63 @@ export function SettingsPage() {
             {POSTGRES_SCHEMA_BLUEPRINT.trim()}
           </pre>
         </details>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".json,application/json"
+          className="hidden"
+          onChange={handleSelectBackupFile}
+          data-testid="restore-backup-file-input"
+        />
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-          <Button size="sm" variant="secondary" onClick={handleExportBackup}>
-            <Download className="w-3.5 h-3.5" />
-            <span>Unduh Cadangan JSON</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button size="sm" variant="secondary" onClick={handleExportBackup}>
+              <Download className="w-3.5 h-3.5" />
+              <span>Unduh Cadangan JSON</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!perms.canRestoreBackup}
+              onClick={() => fileInputRef.current?.click()}
+              data-testid="btn-restore-backup"
+            >
+              {perms.canRestoreBackup ? (
+                <Upload className="w-3.5 h-3.5" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-amber-500" />
+              )}
+              <span>Pulihkan / Impor Cadangan JSON</span>
+            </Button>
+          </div>
           <Button size="sm" variant="danger" onClick={() => setResetConfirmOpen(true)}>
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Reset Data Demo Awal</span>
           </Button>
         </div>
+        {!perms.canRestoreBackup && (
+          <p className="text-[11px] text-amber-600 dark:text-amber-400">
+            Pemulihan cadangan JSON dibatasi khusus peran Owner (peran aktif: {activeRole}).
+          </p>
+        )}
       </Surface>
+
+      <ConfirmDialog
+        open={Boolean(pendingBackup)}
+        onClose={() => setPendingBackup(null)}
+        onConfirm={() => {
+          if (pendingBackup) {
+            restoreBackupData(pendingBackup.data);
+          }
+        }}
+        title="Pulihkan Data dari Cadangan JSON?"
+        message={
+          pendingBackup
+            ? `File cadangan tervalidasi (${pendingBackup.summary}). Data lokal saat ini akan diganti dengan isi cadangan ini.`
+            : ''
+        }
+        confirmLabel="Ya, Pulihkan Data"
+      />
 
       <ConfirmDialog
         open={resetConfirmOpen}

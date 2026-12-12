@@ -6,6 +6,7 @@ import {
   ClipboardCopy,
   GitBranch,
   ListChecks,
+  Lock,
   MessageCircle,
   Play,
   Plus,
@@ -24,6 +25,7 @@ import {
 } from '../types/domain';
 import { formatDateID, formatIDR, formatPercent, ORDER_STATUS_META } from '../utils/formatters';
 import { formatCustomerSegmentLabel, formatPaymentStatusLabel } from '../utils/processFlow';
+import { getRolePermissions } from '../utils/rbac';
 import {
   calculateCodPortfolioMetrics,
   COD_RISK_LEVEL_META,
@@ -84,7 +86,9 @@ export function PaymentCodRiskPage() {
   const setActivePage = useAppStore((s) => s.setActivePage);
   const setQuickCreateOrderOpen = useAppStore((s) => s.setQuickCreateOrderOpen);
   const pushToast = useAppStore((s) => s.pushToast);
+  const activeRole = useAppStore((s) => s.activeRole);
 
+  const perms = getRolePermissions(activeRole);
   const [tab, setTab] = useState<PageTab>('queue');
   const [showAutomationRules, setShowAutomationRules] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<FlowNodeId>('cod_scoring');
@@ -386,6 +390,11 @@ export function PaymentCodRiskPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {perms.canReconcileMutations && (
+            <Button variant="secondary" size="sm" onClick={() => setActivePage('finance')}>
+              <span>Rekonsiliasi Mutasi</span>
+            </Button>
+          )}
           <Button variant="secondary" size="sm" onClick={() => setActivePage('fulfillment')}>
             <span>Lanjut ke 3. Pesan ke Supplier (PO)</span>
           </Button>
@@ -1009,6 +1018,7 @@ export function PaymentCodRiskPage() {
                                 o.paymentStatus !== 'PAID' && (
                                   <Button
                                     size="sm"
+                                    disabled={!perms.canConfirmPaymentClaim}
                                     data-testid={`payment-confirm-claim-${o.orderNumber}`}
                                     onClick={() =>
                                       confirmCustomerPaymentClaim(
@@ -1018,12 +1028,20 @@ export function PaymentCodRiskPage() {
                                       )
                                     }
                                   >
-                                    <CheckCircle2 className="w-3.5 h-3.5" />
-                                    <span>Sahkan Lunas</span>
+                                    {perms.canConfirmPaymentClaim ? (
+                                      <CheckCircle2 className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Lock className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>
+                                      {perms.canConfirmPaymentClaim
+                                        ? 'Sahkan Lunas'
+                                        : 'Terkunci (Finance/Owner)'}
+                                    </span>
                                   </Button>
                                 )}
                               <Button size="sm" variant="secondary" onClick={() => openAuditModal(o)}>
-                                Audit & Aksi
+                                Audit &amp; Aksi
                               </Button>
                             </div>
                           </td>
@@ -1656,6 +1674,7 @@ export function PaymentCodRiskPage() {
                   {auditOrder.paymentStatus !== 'PAID' && (
                     <Button
                       size="sm"
+                      disabled={!perms.canConfirmPaymentClaim}
                       onClick={() => {
                         updateOrderPaymentValidation(auditOrder.id, {
                           paymentStatus: 'PAID',
@@ -1675,9 +1694,11 @@ export function PaymentCodRiskPage() {
                     >
                       <Wallet className="w-3.5 h-3.5" />
                       <span>
-                        {auditEval.paymentMethod === 'COD'
-                          ? 'Alihkan ke Sudah Lunas'
-                          : 'Konfirmasi Sudah Lunas'}
+                        {!perms.canConfirmPaymentClaim
+                          ? 'Pengesahan Lunas Terkunci (Finance/Owner)'
+                          : auditEval.paymentMethod === 'COD'
+                            ? 'Alihkan ke Sudah Lunas'
+                            : 'Konfirmasi Sudah Lunas'}
                       </span>
                     </Button>
                   )}

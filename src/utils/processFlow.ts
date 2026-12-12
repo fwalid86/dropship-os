@@ -20,6 +20,7 @@ import {
   TeamTask,
   WaIntentCategory,
 } from '../types/domain';
+import { hasAllSuppliersCoveredByPo } from './multiSkuOrder';
 
 function needsPaymentOrCodVerification(order: Order): boolean {
   if (order.paymentMethod === 'COD') {
@@ -325,13 +326,6 @@ export function buildDailyWorkflowStages(
   orders: Order[],
   purchaseOrders: PurchaseOrder[]
 ): DailyWorkflowStageSummary[] {
-  const poOrderIds = new Set<string>();
-  for (const po of purchaseOrders) {
-    for (const item of po.items) {
-      poOrderIds.add(item.orderId);
-    }
-  }
-
   const incomingOrders = orders.filter((o) => o.fulfillmentStatus === 'NEW');
   const validationOrders = orders.filter(
     (o) =>
@@ -341,14 +335,14 @@ export function buildDailyWorkflowStages(
   const readyForPoOrders = orders.filter(
     (o) =>
       (o.fulfillmentStatus === 'VERIFIED' || o.fulfillmentStatus === 'WAITING FOR SUPPLIER') &&
-      !poOrderIds.has(o.id)
+      !hasAllSuppliersCoveredByPo(o, purchaseOrders)
   );
   const processingOrders = orders.filter(
     (o) =>
       o.fulfillmentStatus === 'SUPPLIER PROCESSING' ||
       o.fulfillmentStatus === 'READY TO SHIP' ||
       ((o.fulfillmentStatus === 'VERIFIED' || o.fulfillmentStatus === 'WAITING FOR SUPPLIER') &&
-        poOrderIds.has(o.id))
+        hasAllSuppliersCoveredByPo(o, purchaseOrders))
   );
   const shippingOrders = orders.filter(
     (o) =>
@@ -439,18 +433,11 @@ export function partitionFulfillmentQueue(
   orders: Order[],
   purchaseOrders: PurchaseOrder[] = []
 ): FulfillmentQueuePartition {
-  const poOrderIds = new Set<string>();
-  for (const po of purchaseOrders) {
-    for (const item of po.items) {
-      poOrderIds.add(item.orderId);
-    }
-  }
-
   const readyForPo: Order[] = [];
   const blockedByValidation: BlockedFulfillmentItem[] = [];
 
   for (const order of orders) {
-    if (poOrderIds.has(order.id)) continue;
+    if (hasAllSuppliersCoveredByPo(order, purchaseOrders)) continue;
 
     if (order.fulfillmentStatus === 'VERIFIED' || order.fulfillmentStatus === 'WAITING FOR SUPPLIER') {
       readyForPo.push(order);

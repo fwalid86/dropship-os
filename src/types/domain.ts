@@ -373,6 +373,8 @@ export interface Order {
   verificationChecklist?: OrderVerificationChecklist;
   verificationEvidence?: OrderVerificationEvidence;
   operationalLogs?: OrderOperationalActionRecord[];
+  stageResetTimestamps?: Partial<Record<OrderStatus, string>>;
+  wizardStepResets?: Record<string, string>;
   isDemoData: boolean;
 }
 
@@ -522,6 +524,15 @@ export interface AiAgentExecutionLog {
   adminConfirmResolved?: boolean;
 }
 
+export interface ForwardedMessageOrigin {
+  sourceConversationId: string;
+  sourceMessageId: string;
+  sourcePartyType: CommunicationPartyType;
+  sourcePartyName: string;
+  sourceTimestamp: string;
+  originalText: string;
+}
+
 export interface ConversationMessage {
   id: string;
   sender: 'CUSTOMER' | 'SUPPLIER' | 'AGENT';
@@ -537,6 +548,7 @@ export interface ConversationMessage {
   handledByAi?: boolean;
   aiIntent?: AiAgentDetectedIntent;
   aiConfidence?: number;
+  forwardedFrom?: ForwardedMessageOrigin;
 }
 
 export interface Conversation {
@@ -818,3 +830,76 @@ export interface DropshipStateData {
   aiAgentConfig?: AiChatAgentConfig;
   aiAgentLogs?: AiAgentExecutionLog[];
 }
+
+export type TeamRole = TeamMember['role'];
+
+export interface CreateOrderLineInput {
+  productId: string;
+  variantId: string;
+  supplierId: string;
+  quantity: number;
+  customSellingPrice?: number;
+}
+
+export interface RtsResolutionInput {
+  outcome: 'FAILED DELIVERY' | 'RETURNED' | 'REFUNDED';
+  returnShippingFee: number;
+  damagedCogsLoss: number;
+  refundAmount: number;
+  note?: string;
+}
+
+export interface WaybillCheckpoint {
+  date: string;
+  description: string;
+  city: string;
+}
+
+export interface WaybillTrackingResult {
+  ok: boolean;
+  mode: 'LIVE' | 'SANDBOX';
+  waybill: string;
+  courier: string;
+  courierName: string;
+  status: 'IN_TRANSIT' | 'DELIVERED' | 'COD_HOLD' | 'FAILED';
+  summary: string;
+  deliveredAt?: string | null;
+  codRiskAlert?: boolean;
+  checkpoints: WaybillCheckpoint[];
+  note?: string;
+}
+
+export type BankMutationSource =
+  | 'BCA'
+  | 'MANDIRI'
+  | 'BRI'
+  | 'SHOPEE_ESCROW'
+  | 'TOKOPEDIA_ESCROW'
+  | 'TIKTOK_ESCROW'
+  | 'GENERIC_CSV';
+
+export interface ParsedBankMutationLine {
+  id: string;
+  date: string;
+  description: string;
+  amount: number;
+  grossAmount?: number;
+  marketplaceFeeDeducted?: number;
+  source: BankMutationSource;
+  orderNumberHint?: string;
+}
+
+export interface MutationReconciliationMatch {
+  mutationId: string;
+  mutationDate: string;
+  mutationDescription: string;
+  mutationSource: BankMutationSource;
+  receivedAmount: number;
+  marketplaceFeeVariance: number;
+  orderId: string;
+  orderNumber: string;
+  customerName: string;
+  expectedAmount: number;
+  confidence: 'EXACT_REF' | 'EXACT_AMOUNT' | 'NEAR_AMOUNT';
+}
+

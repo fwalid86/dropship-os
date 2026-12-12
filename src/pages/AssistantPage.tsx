@@ -2,26 +2,32 @@ import { useMemo, useState } from 'react';
 import { Bot, CheckCircle2, Send, ShieldAlert } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { AiChatMessage } from '../types/domain';
+import {
+  buildAssistantDemoGroundedReply,
+  buildEnrichedAssistantContext,
+} from '../utils/assistantContext';
 import { calculateDashboardMetrics, calculateUnitEconomics } from '../utils/businessLogic';
-import { formatDateID, formatIDR, formatPercent } from '../utils/formatters';
+import { formatDateID, formatIDR } from '../utils/formatters';
 import { Button, ConfirmDialog, SectionHeader, Surface } from '../components/ui/Primitives';
 
 const SUGGESTED_QUESTIONS = [
+  'Analisis ROAS kampanye iklan per kanal & iklan yang perlu dijeda.',
+  'Kota & ekspedisi mana yang paling tinggi retur COD (RTS)?',
+  'Varian produk mana yang stoknya menipis di supplier?',
+  'Sarankan produk bermargin tipis yang perlu penyesuaian harga jual.',
   'Pesanan apa saja yang belum diproses oleh supplier?',
-  'Produk mana yang memiliki estimasi laba bersih tertinggi?',
   'Supplier mana yang memiliki performa fulfillment paling lambat?',
-  'Analisis performa bisnis saya bulan ini.',
-  'Sarankan produk yang perlu penyesuaian harga jual.',
-  'Buatkan copy promosi untuk produk terlaris.',
 ];
 
 export function AssistantPage() {
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
+  const businesses = useAppStore((s) => s.businesses);
   const orders = useAppStore((s) => s.orders);
   const products = useAppStore((s) => s.products);
   const suppliers = useAppStore((s) => s.suppliers);
   const purchaseOrders = useAppStore((s) => s.purchaseOrders);
   const transactions = useAppStore((s) => s.transactions);
+  const campaigns = useAppStore((s) => s.campaigns);
   const aiMessages = useAppStore((s) => s.aiMessages);
   const appendAiMessage = useAppStore((s) => s.appendAiMessage);
   const markAiActionExecuted = useAppStore((s) => s.markAiActionExecuted);
@@ -34,6 +40,7 @@ export function AssistantPage() {
   const [loading, setLoading] = useState(false);
   const [pendingConfirmMsg, setPendingConfirmMsg] = useState<AiChatMessage | null>(null);
 
+  const activeBiz = businesses.find((b) => b.id === activeBusinessId) || businesses[0];
   const bizOrders = useMemo(
     () => orders.filter((o) => o.businessId === activeBusinessId),
     [orders, activeBusinessId]
@@ -54,10 +61,24 @@ export function AssistantPage() {
     () => transactions.filter((t) => t.businessId === activeBusinessId),
     [transactions, activeBusinessId]
   );
+  const bizCampaigns = useMemo(
+    () => campaigns.filter((c) => c.businessId === activeBusinessId),
+    [campaigns, activeBusinessId]
+  );
 
   const metrics = useMemo(
     () => calculateDashboardMetrics(bizOrders, bizTx, bizPos),
     [bizOrders, bizTx, bizPos]
+  );
+
+  const enriched = useMemo(
+    () =>
+      buildEnrichedAssistantContext({
+        orders: bizOrders,
+        products: bizProducts,
+        campaigns: bizCampaigns,
+      }),
+    [bizOrders, bizProducts, bizCampaigns]
   );
 
   const unprocessedOrders = useMemo(
@@ -98,7 +119,7 @@ export function AssistantPage() {
   const buildDemoGroundedReply = (question: string): Omit<AiChatMessage, 'id' | 'timestamp'> => {
     const q = question.toLowerCase();
 
-    if (q.includes('belum diproses') || q.includes('supplier') && q.includes('pesanan')) {
+    if (q.includes('belum diproses') || (q.includes('supplier') && q.includes('pesanan'))) {
       const sample = unprocessedOrders.slice(0, 4);
       return {
         role: 'assistant',
@@ -107,20 +128,6 @@ export function AssistantPage() {
         highlights: [
           `Total antrean belum diproses: ${unprocessedOrders.length} pesanan`,
           `Nilai pesanan tertunda: ${formatIDR(unprocessedOrders.reduce((s, o) => s + o.totalOrderValue, 0))}`,
-        ],
-      };
-    }
-
-    if (q.includes('laba bersih') || q.includes('profit') || q.includes('margin')) {
-      const top = productMargins[0];
-      const low = productMargins[productMargins.length - 1];
-      return {
-        role: 'assistant',
-        source: 'demo',
-        content: `[Mode Demo Analisis Lokal] Produk dengan estimasi laba bersih tertinggi adalah ${top?.product.name} (${formatIDR(top?.econ.estimatedNetProfitPerUnit || 0)}/unit atau ${formatPercent(top?.econ.estimatedNetMarginPercent || 0)}). Sementara margin paling tipis ada pada ${low?.product.name} (${formatIDR(low?.econ.estimatedNetProfitPerUnit || 0)}/unit).`,
-        highlights: [
-          `Top 1 Net Profit: ${top?.product.name} (${formatIDR(top?.econ.estimatedNetProfitPerUnit || 0)})`,
-          `Perlu perhatian: ${low?.product.name} (${formatIDR(low?.econ.estimatedNetProfitPerUnit || 0)})`,
         ],
       };
     }
@@ -146,38 +153,23 @@ export function AssistantPage() {
       };
     }
 
-    if (q.includes('harga') || q.includes('penyesuaian')) {
-      const low = productMargins[productMargins.length - 1];
-      const suggestedNewPrice = Math.round(((low?.product.sellingPrice || 100000) + 15000) / 1000) * 1000;
-      return {
-        role: 'assistant',
-        source: 'demo',
-        content: `[Mode Demo Analisis Lokal] Produk ${low?.product.name} saat ini hanya menyisakan estimasi laba bersih ${formatIDR(low?.econ.estimatedNetProfitPerUnit || 0)}/unit setelah komisi kanal dan biaya iklan. Disarankan menaikkan harga jual dari ${formatIDR(low?.product.sellingPrice || 0)} menjadi ${formatIDR(suggestedNewPrice)}.`,
-        highlights: [
-          `Harga saat ini: ${formatIDR(low?.product.sellingPrice || 0)}`,
-          `Saran harga baru: ${formatIDR(suggestedNewPrice)} (+Rp 15.000)`,
-        ],
-        suggestedAction: low
-          ? {
-              type: 'ADJUST_PRICE',
-              title: `Naikkan Harga ${low.product.name}`,
-              description: `Ubah harga jual ${low.product.name} menjadi ${formatIDR(suggestedNewPrice)}.`,
-              requiresConfirmation: true,
-              targetId: low.product.id,
-              payloadValue: suggestedNewPrice,
-            }
-          : undefined,
-      };
-    }
+    const lowMargin = productMargins[productMargins.length - 1]?.product;
+    const grounded = buildAssistantDemoGroundedReply({
+      question,
+      enriched,
+      metrics,
+      businessName: activeBiz?.name || 'Toko Utama',
+      topProduct: lowMargin
+        ? { id: lowMargin.id, name: lowMargin.name, sellingPrice: lowMargin.sellingPrice }
+        : undefined,
+    });
 
     return {
       role: 'assistant',
       source: 'demo',
-      content: `[Mode Demo Analisis Lokal] Performa bisnis saat ini mencatat ${metrics.totalOrders} total pesanan dengan pendapatan diakui ${formatIDR(metrics.recognizedRevenue)}, laba kotor ${formatIDR(metrics.grossProfit)}, dan laba bersih aktual ${formatIDR(metrics.netProfit)} (${formatPercent(metrics.profitMarginPercent)}).`,
-      highlights: [
-        `Pesanan selesai: ${metrics.completedOrders} · Tertunda: ${metrics.pendingOrders}`,
-        `Hutang supplier: ${formatIDR(metrics.accountsPayable)} · Piutang: ${formatIDR(metrics.accountsReceivable)}`,
-      ],
+      content: `[Mode Demo Analisis Lokal] ${grounded.reply}`,
+      highlights: grounded.highlights,
+      suggestedAction: grounded.suggestedAction,
     };
   };
 
@@ -197,6 +189,7 @@ export function AssistantPage() {
     try {
       const businessContext = {
         metrics,
+        ...enriched,
         unprocessedOrderNumbers: unprocessedOrders.slice(0, 8).map((o) => ({
           orderNumber: o.orderNumber,
           status: o.fulfillmentStatus,
@@ -269,7 +262,12 @@ export function AssistantPage() {
     if (!act) return;
 
     if (act.type === 'ADJUST_PRICE' && act.targetId && act.payloadValue) {
-      updateProduct(act.targetId, { sellingPrice: act.payloadValue });
+      const targetProd = bizProducts.find((p) => p.id === act.targetId);
+      const nextSellingPrice =
+        targetProd && act.payloadValue < targetProd.sellingPrice * 0.5
+          ? targetProd.sellingPrice + act.payloadValue
+          : act.payloadValue;
+      updateProduct(act.targetId, { sellingPrice: nextSellingPrice });
     } else if (act.type === 'CANCEL_ORDER' && act.targetId) {
       advanceOrderStatus(act.targetId, 'CANCELLED', 'Dibatalkan melalui konfirmasi Asisten AI');
     } else if (act.type === 'RECORD_EXPENSE' && act.payloadValue) {
@@ -293,12 +291,15 @@ export function AssistantPage() {
     markAiActionExecuted(msg.id);
   };
 
+  const topChannelRoas = enriched.campaignRoasByChannel[0];
+  const topRtsCity = enriched.codRtsByCity[0];
+
   return (
     <div className="space-y-4">
       <div>
         <h1 className="text-xl font-bold text-slate-900 dark:text-white">Asisten Bisnis AI</h1>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Berbasis konteks data bisnis aktual Anda. Aksi sensitif (harga, refund, batal pesanan, pesan supplier) selalu meminta konfirmasi eksplisit.
+          Terhubung dengan metrik ROAS kampanye, tingkat retur COD per kota/kurir, stok supplier menipis, dan margin produk aktual.
         </p>
       </div>
 
@@ -310,7 +311,9 @@ export function AssistantPage() {
               <Bot className="w-4 h-4 text-blue-500" />
               <span>Asisten Analitik Dropship OS</span>
             </span>
-            <span className="text-slate-400">Konteks: {bizOrders.length} Order · {bizProducts.length} Produk</span>
+            <span className="text-slate-400">
+              Konteks: {bizOrders.length} Order · {bizProducts.length} Produk · {bizCampaigns.length} Kampanye
+            </span>
           </div>
 
           <div className="flex-1 p-4 space-y-4 overflow-y-auto max-h-[520px]">
@@ -352,7 +355,7 @@ export function AssistantPage() {
                           size="sm"
                           onClick={() => setPendingConfirmMsg(msg)}
                         >
-                          Konfirmasi & Jalankan
+                          Konfirmasi &amp; Jalankan
                         </Button>
                       )}
                     </div>
@@ -381,7 +384,7 @@ export function AssistantPage() {
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Tanyakan kondisi pesanan, margin produk, atau strategi bisnis..."
+              placeholder="Tanyakan ROAS iklan, RTS COD kota, stok menipis, atau strategi margin..."
               className="flex-1 px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
             />
             <Button type="submit" size="sm" disabled={loading}>
@@ -391,7 +394,7 @@ export function AssistantPage() {
           </form>
         </Surface>
 
-        {/* Right Sidebar: Suggested Prompts & Insight Cards */}
+        {/* Right Sidebar: Suggested Prompts & Enriched Insight Cards */}
         <div className="lg:col-span-4 space-y-4">
           <Surface className="p-4 space-y-3">
             <SectionHeader title="Pertanyaan Cepat" />
@@ -409,8 +412,8 @@ export function AssistantPage() {
             </div>
           </Surface>
 
-          <Surface className="p-4 space-y-2.5 text-xs">
-            <SectionHeader title="Ringkasan Konteks Live" />
+          <Surface data-testid="assistant-enriched-context" className="p-4 space-y-2.5 text-xs">
+            <SectionHeader title="Sinyal Konteks Bisnis Live" />
             <div className="flex justify-between">
               <span className="text-slate-400">Pesanan Belum Diproses</span>
               <span className="font-mono font-semibold">{unprocessedOrders.length}</span>
@@ -422,8 +425,28 @@ export function AssistantPage() {
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-slate-400">Supplier Terlambat Terbanyak</span>
-              <span className="font-medium">{slowestSupplier?.name || '-'}</span>
+              <span className="text-slate-400">ROAS Kanal Terbaik</span>
+              <span className="font-mono font-semibold">
+                {topChannelRoas ? `${topChannelRoas.channel} (${topChannelRoas.roas}x)` : '-'}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Kota RTS COD Tertinggi</span>
+              <span className="font-mono font-semibold text-amber-500">
+                {topRtsCity ? `${topRtsCity.city} (${topRtsCity.rtsRatePercent}%)` : '-'}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Varian Stok Menipis</span>
+              <span className="font-mono font-semibold text-red-500">
+                {enriched.lowStockVariants.length} varian
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Produk Margin Tipis (&lt;15%)</span>
+              <span className="font-mono font-semibold">
+                {enriched.thinOrNegativeMarginProducts.length} SKU
+              </span>
             </div>
           </Surface>
         </div>

@@ -418,9 +418,12 @@ export function SuppliersPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filtered.map((sup) => {
-            const skuCount = products.filter((p) =>
+            const suppliedProds = products.filter((p) =>
               p.supplierLinks.some((l) => l.supplierId === sup.id)
-            ).length;
+            );
+            const skuCount = suppliedProds.length;
+            const supProdIds = new Set(suppliedProds.map((p) => p.id));
+            const supPriceChanges = priceHistory.filter((ph) => supProdIds.has(ph.productId));
             return (
               <Surface key={sup.id} className="p-4 flex flex-col justify-between gap-4">
                 <div className="space-y-2.5">
@@ -459,6 +462,11 @@ export function SuppliersPage() {
                   <div className="text-[11px] text-slate-500">
                     {sup.categories.join(' · ')}
                   </div>
+                  {supPriceChanges.length > 0 && (
+                    <div className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                      {supPriceChanges.length} riwayat perubahan harga modal tercatat
+                    </div>
+                  )}
                 </div>
 
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between text-xs">

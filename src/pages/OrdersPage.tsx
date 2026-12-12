@@ -2,8 +2,11 @@ import { useMemo, useState } from 'react';
 import {
   CheckSquare,
   Download,
+  FileUp,
   GitBranch,
   Plus,
+  Printer,
+  RotateCcw,
   Search,
   ShieldAlert,
   Table2,
@@ -12,6 +15,7 @@ import {
 import { useAppStore } from '../stores/useAppStore';
 import { Order, OrderStatus } from '../types/domain';
 import { getNextAllowedStatuses } from '../utils/businessLogic';
+import { CsvFormatPreset, parseMarketplaceOrderCsv } from '../utils/csvOrderImport';
 import { filterOrdersByHub, filterPurchaseOrdersByHub } from '../utils/hubFilter';
 import { formatDateID, formatIDR, ORDER_STATUS_META } from '../utils/formatters';
 import {
@@ -42,9 +46,12 @@ export function OrdersPage() {
   const orders = useAppStore((s) => s.orders);
   const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
   const setSelectedProgressOrderId = useAppStore((s) => s.setSelectedProgressOrderId);
+  const setSelectedLabelOrderId = useAppStore((s) => s.setSelectedLabelOrderId);
   const advanceOrderStatus = useAppStore((s) => s.advanceOrderStatus);
   const setQuickCreateOrderOpen = useAppStore((s) => s.setQuickCreateOrderOpen);
   const createOrder = useAppStore((s) => s.createOrder);
+  const addCustomer = useAppStore((s) => s.addCustomer);
+  const recordOrderRtsReturn = useAppStore((s) => s.recordOrderRtsReturn);
   const customers = useAppStore((s) => s.customers);
   const channels = useAppStore((s) => s.channels);
   const products = useAppStore((s) => s.products);
@@ -65,9 +72,16 @@ export function OrdersPage() {
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
   const [waModalCtx, setWaModalCtx] = useState<WhatsAppQuickLaunchContext | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  const [csvPreset, setCsvPreset] = useState<CsvFormatPreset>('AUTO');
   const [csvImportText, setCsvImportText] = useState(
-    'Shopee,Rizky Ramadhan,NL-LMP-01,1\nTokopedia,Putri Ayu Lestari,NL-TMB-02,2'
+    'No. Pesanan,Nama Penerima,No. Telepon,Alamat Pengiriman,Kota/Kabupaten,Nomor Referensi SKU,Jumlah,Perkiraan Ongkos Kirim,Metode Pembayaran,Opsi Pengiriman\n261212SHP991,Bima Sakti,081299008811,"Jl. Kaliurang KM 6, Sleman",Yogyakarta,NL-LMP-01,2,18000,COD (Bayar di Tempat),SiCepat REG\n261212SHP992,Clara Wijaya,081355667788,"Jl. Dago Atas No. 14",Bandung,NL-TMB-02,1,15000,ShopeePay / Saldo Marketplace,J&T Express'
   );
+  const [rtsOrder, setRtsOrder] = useState<Order | null>(null);
+  const [rtsOutcome, setRtsOutcome] = useState<'FAILED DELIVERY' | 'RETURNED' | 'REFUNDED'>('RETURNED');
+  const [rtsShippingLoss, setRtsShippingLoss] = useState(18000);
+  const [rtsDamagedLoss, setRtsDamagedLoss] = useState(0);
+  const [rtsRefundLoss, setRtsRefundLoss] = useState(0);
+  const [rtsNote, setRtsNote] = useState('');
 
   const bizOrders = useMemo(
     () => orders.filter((o) => o.businessId === activeBusinessId),
@@ -132,39 +146,153 @@ export function OrdersPage() {
     }
   };
 
+  const parsedCsvPreview = useMemo(
+    () => parseMarketplaceOrderCsv(csvImportText, csvPreset),
+    [csvImportText, csvPreset]
+  );
+
+  const bizCustomers = useMemo(
+    () => customers.filter((c) => c.businessId === activeBusinessId),
+    [customers, activeBusinessId]
+  );
+  const bizChannels = useMemo(
+    () => channels.filter((c) => c.businessId === activeBusinessId),
+    [channels, activeBusinessId]
+  );
+  const bizProducts = useMemo(
+    () => products.filter((p) => p.businessId === activeBusinessId),
+    [products, activeBusinessId]
+  );
+
+  const newCsvCustomersCount = useMemo(() => {
+    const names = new Set<string>();
+    for (const row of parsedCsvPreview.rows) {
+      const exists = bizCustomers.some(
+        (c) => c.name.trim().toLowerCase() === row.customerName.trim().toLowerCase()
+      );
+      if (!exists) names.add(row.customerName.trim().toLowerCase());
+    }
+    return names.size;
+  }, [parsedCsvPreview.rows, bizCustomers]);
+
+  const handleCsvFileUpload = (file: File | undefined) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setCsvImportText(reader.result);
+      }
+    };
+    reader.readAsText(file);
+  };
+
   const handleCsvImport = () => {
-    const lines = csvImportText
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean);
+    if (parsedCsvPreview.rows.length === 0) {
+      pushToast({
+        title: 'Tidak ada baris CSV valid',
+        description: 'Periksa header atau format kolom CSV Seller Center Anda.',
+        variant: 'warning',
+      });
+      return;
+    }
+
+    const workingCustomers = [...bizCustomers];
+    let createdCustomers = 0;
     let imported = 0;
-    for (const line of lines) {
-      const [chName, custName, sku, qtyStr] = line.split(',').map((s) => s.trim());
-      const ch = channels.find((c) => c.type.toLowerCase() === (chName || '').toLowerCase()) || channels[0];
-      const cust =
-        customers.find((c) => c.name.toLowerCase().includes((custName || '').toLowerCase())) ||
-        customers[0];
+
+    for (const row of parsedCsvPreview.rows) {
+      const ch =
+        bizChannels.find((c) => c.type.toLowerCase() === row.channelType.toLowerCase()) ||
+        bizChannels[0] ||
+        channels[0];
+
+      let cust = workingCustomers.find(
+        (c) =>
+          c.name.trim().toLowerCase() === row.customerName.trim().toLowerCase() ||
+          (row.customerPhone && (c.whatsapp === row.customerPhone || c.phone === row.customerPhone))
+      );
+
+      if (!cust) {
+        const phone = row.customerPhone || '6281200000000';
+        cust = addCustomer({
+          name: row.customerName,
+          phone,
+          whatsapp: phone,
+          email: `${row.customerName.toLowerCase().replace(/[^a-z0-9]+/g, '.')}@pelanggan.id`,
+          city: row.city || 'Jakarta Selatan',
+          segment: 'NEW',
+          tags: ['CSV Import', row.sourceFormat],
+          addresses: [
+            {
+              id: `addr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              label: 'Alamat Utama',
+              recipient: row.customerName,
+              phone,
+              street: row.shippingAddress,
+              city: row.city || 'Jakarta Selatan',
+              province: 'Indonesia',
+              postalCode: '12000',
+              isDefault: true,
+            },
+          ],
+          notes: [],
+          followUpDate: null,
+        });
+        workingCustomers.push(cust);
+        createdCustomers++;
+      }
+
+      const skuLower = row.skuHint.toLowerCase();
+      const nameLower = row.productNameHint.toLowerCase();
       const prod =
-        products.find((p) => p.sku.toLowerCase() === (sku || '').toLowerCase()) || products[0];
+        bizProducts.find(
+          (p) =>
+            (skuLower && p.sku.toLowerCase() === skuLower) ||
+            (skuLower && p.variants.some((v) => v.sku.toLowerCase() === skuLower))
+        ) ||
+        bizProducts.find(
+          (p) =>
+            (nameLower && p.name.toLowerCase().includes(nameLower)) ||
+            (skuLower && p.name.toLowerCase().includes(skuLower))
+        ) ||
+        bizProducts[0] ||
+        products[0];
+
       if (ch && cust && prod) {
-        createOrder({
+        const matchedVariant =
+          prod.variants.find((v) => skuLower && v.sku.toLowerCase() === skuLower) ||
+          prod.variants[0];
+        const created = createOrder({
           customerId: cust.id,
           channelId: ch.id,
-          productId: prod.id,
-          variantId: prod.variants[0].id,
-          supplierId: prod.supplierLinks[0]?.supplierId || 'sup-1',
-          quantity: Math.max(1, Number(qtyStr) || 1),
-          shippingFeeCharged: 15000,
-          shippingProvider: 'JNE Reguler',
-          paymentStatus: 'PAID',
-          notes: 'Impor CSV',
+          items: [
+            {
+              productId: prod.id,
+              variantId: matchedVariant?.id || prod.variants[0]?.id || '',
+              supplierId: prod.supplierLinks[0]?.supplierId || 'sup-1',
+              quantity: row.quantity,
+              customSellingPrice: row.customUnitPrice,
+            },
+          ],
+          discount: row.discount,
+          shippingFeeCharged: row.shippingFeeCharged,
+          shippingProvider: row.shippingProvider,
+          shippingAddressOverride: row.shippingAddress,
+          paymentMethod: row.paymentMethod,
+          paymentStatus: row.paymentStatus,
+          notes: row.externalOrderRef ? `[${row.externalOrderRef}] ${row.notes}` : row.notes,
         });
-        imported++;
+        if (created) imported++;
       }
     }
+
     setImportOpen(false);
     pushToast({
-      title: `${imported} Pesanan Diimpor`,
+      title: `${imported} Pesanan ${parsedCsvPreview.detectedFormat} Diimpor`,
+      description:
+        createdCustomers > 0
+          ? `${createdCustomers} pelanggan baru otomatis ditambahkan ke database.`
+          : 'Semua pembeli dicocokkan dengan pelanggan terdaftar.',
       variant: 'success',
     });
   };
@@ -424,10 +552,15 @@ export function OrdersPage() {
                             </div>
                           )}
                       </td>
-                      <td className="py-2.5 px-2 max-w-[150px]">
+                      <td className="py-2.5 px-2 max-w-[165px]">
                         <div className="truncate font-medium">{firstItem?.productName}</div>
                         <div className="text-[11px] text-slate-400 truncate">
                           {firstItem?.variantName} · {firstItem?.quantity}x
+                          {o.items.length > 1 && (
+                            <span className="ml-1 font-semibold text-blue-600 dark:text-blue-400">
+                              +{o.items.length - 1} SKU
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td className="py-2.5 px-2 text-slate-600 dark:text-slate-300 whitespace-nowrap hidden 2xl:table-cell">
@@ -471,6 +604,37 @@ export function OrdersPage() {
                           <Button
                             size="sm"
                             variant="secondary"
+                            data-testid={`btn-label-${o.orderNumber}`}
+                            onClick={() => setSelectedLabelOrderId(o.id)}
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>Label A6</span>
+                          </Button>
+                          {['SHIPPED', 'DELIVERED', 'FAILED DELIVERY', 'RETURNED', 'DISPUTED'].includes(
+                            o.fulfillmentStatus
+                          ) && (
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              data-testid={`btn-rts-${o.orderNumber}`}
+                              onClick={() => {
+                                setRtsOrder(o);
+                                setRtsOutcome('RETURNED');
+                                setRtsShippingLoss(o.shippingFeeCharged || 15000);
+                                setRtsDamagedLoss(0);
+                                setRtsRefundLoss(
+                                  o.paymentMethod !== 'COD' ? o.totalOrderValue : 0
+                                );
+                                setRtsNote('');
+                              }}
+                            >
+                              <RotateCcw className="w-3 h-3 text-rose-500" />
+                              <span>RTS</span>
+                            </Button>
+                          )}
+                          <Button
+                            size="sm"
+                            variant="secondary"
                             data-testid={`btn-progress-${o.orderNumber}`}
                             onClick={() => setSelectedProgressOrderId(o.id)}
                           >
@@ -503,28 +667,193 @@ export function OrdersPage() {
         onClose={() => setInvoiceOrder(null)}
       />
 
-      {/* CSV Import Modal */}
+      {/* CSV Import Modal (Marketplace Seller Center & Standard) */}
       <Modal
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        title="Impor Pesanan dari CSV"
-        subtitle="Format baris: Kanal,NamaPelanggan,SKU,Qty"
-        maxWidth="max-w-lg"
+        title="Impor Pesanan CSV (Shopee / Tokopedia / TikTok Shop)"
+        subtitle="Deteksi otomatis kolom Seller Center: metode bayar (COD/Escrow), ongkir aktual, & buat pelanggan baru otomatis."
+        maxWidth="max-w-2xl"
       >
-        <div className="space-y-3">
+        <div className="space-y-3.5 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Preset Format Kolom CSV
+              </label>
+              <select
+                value={csvPreset}
+                onChange={(e) => setCsvPreset(e.target.value as CsvFormatPreset)}
+                data-testid="csv-preset-select"
+                className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+              >
+                <option value="AUTO">Deteksi Otomatis (Rekomendasi)</option>
+                <option value="SHOPEE">Shopee Seller Center Export</option>
+                <option value="TOKOPEDIA">Tokopedia Seller Export</option>
+                <option value="TIKTOK_SHOP">TikTok Shop Export</option>
+                <option value="STANDARD">Format Standar (Nama, SKU, Qty, Alamat)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                Unggah File CSV Ekspor
+              </label>
+              <label className="flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 cursor-pointer hover:border-blue-500">
+                <FileUp className="w-4 h-4 text-blue-500" />
+                <span>Pilih File .CSV / .TXT</span>
+                <input
+                  type="file"
+                  accept=".csv,.txt"
+                  className="hidden"
+                  onChange={(e) => handleCsvFileUpload(e.target.files?.[0])}
+                />
+              </label>
+            </div>
+          </div>
+
           <textarea
             rows={5}
             value={csvImportText}
             onChange={(e) => setCsvImportText(e.target.value)}
+            data-testid="csv-import-textarea"
             className="w-full p-3 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
           />
+
+          <div
+            data-testid="csv-import-preview"
+            className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+              <span>
+                Format Terdeteksi: <span className="text-blue-600 dark:text-blue-400">{parsedCsvPreview.detectedFormat}</span> ·{' '}
+                {parsedCsvPreview.rows.length} pesanan siap diimpor
+              </span>
+              {newCsvCustomersCount > 0 && (
+                <span className="text-emerald-600 dark:text-emerald-400">
+                  +{newCsvCustomersCount} pelanggan baru akan dibuat otomatis
+                </span>
+              )}
+            </div>
+            {parsedCsvPreview.rows.slice(0, 3).map((r) => (
+              <div
+                key={r.rowIndex}
+                className="flex flex-wrap items-center justify-between gap-2 text-[11px] py-1 border-t border-slate-200 dark:border-slate-800"
+              >
+                <span className="font-medium">
+                  {r.customerName} ({r.city}) · {r.skuHint || r.productNameHint} x{r.quantity}
+                </span>
+                <span className="font-mono text-slate-500">
+                  {r.channelType} · {r.paymentMethod} · Ongkir {formatIDR(r.shippingFeeCharged)}
+                </span>
+              </div>
+            ))}
+          </div>
+
           <div className="flex justify-end gap-2">
             <Button variant="secondary" onClick={() => setImportOpen(false)}>
               Batal
             </Button>
-            <Button onClick={handleCsvImport}>Impor Pesanan</Button>
+            <Button onClick={handleCsvImport} data-testid="csv-import-submit-btn">
+              Impor {parsedCsvPreview.rows.length} Pesanan
+            </Button>
           </div>
         </div>
+      </Modal>
+
+      {/* Quick RTS / Return Modal */}
+      <Modal
+        open={Boolean(rtsOrder)}
+        onClose={() => setRtsOrder(null)}
+        title={rtsOrder ? `Catat Retur / Paket RTS · ${rtsOrder.orderNumber}` : ''}
+        subtitle="Beban ongkir retur COD, barang rusak, dan refund otomatis tercatat sebagai outflow di Laporan Keuangan."
+        maxWidth="max-w-lg"
+      >
+        {rtsOrder && (
+          <div className="space-y-3.5 text-xs">
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <div className="font-semibold">{rtsOrder.customerName}</div>
+              <div className="text-slate-500">
+                {rtsOrder.shippingProvider} · Nilai Order {formatIDR(rtsOrder.totalOrderValue)} ({formatPaymentMethodLabel(rtsOrder.paymentMethod)})
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-medium mb-1">Status Penyelesaian RTS</label>
+                <select
+                  value={rtsOutcome}
+                  onChange={(e) =>
+                    setRtsOutcome(e.target.value as 'FAILED DELIVERY' | 'RETURNED' | 'REFUNDED')
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                >
+                  <option value="FAILED DELIVERY">Gagal Kirim (RTS)</option>
+                  <option value="RETURNED">Barang Retur Diterima</option>
+                  <option value="REFUNDED">Refund Penuh Pembeli</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-medium mb-1">Beban Ongkir Retur (IDR)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={rtsShippingLoss}
+                  onChange={(e) => setRtsShippingLoss(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 rounded-lg font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block font-medium mb-1">Kerugian HPP Rusak (IDR)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={rtsDamagedLoss}
+                  onChange={(e) => setRtsDamagedLoss(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 rounded-lg font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+              <div>
+                <label className="block font-medium mb-1">Refund ke Pembeli (IDR)</label>
+                <input
+                  type="number"
+                  min={0}
+                  value={rtsRefundLoss}
+                  onChange={(e) => setRtsRefundLoss(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full px-3 py-2 rounded-lg font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Catatan Retur / Alasan Kurir</label>
+              <input
+                type="text"
+                value={rtsNote}
+                onChange={(e) => setRtsNote(e.target.value)}
+                placeholder="Contoh: Pembeli menolak bayar COD saat kurir tiba"
+                className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <Button variant="secondary" onClick={() => setRtsOrder(null)}>
+                Batal
+              </Button>
+              <Button
+                variant="danger"
+                onClick={() => {
+                  const ok = recordOrderRtsReturn(rtsOrder.id, {
+                    outcome: rtsOutcome,
+                    returnShippingFee: rtsShippingLoss,
+                    damagedCogsLoss: rtsDamagedLoss,
+                    refundAmount: rtsRefundLoss,
+                    note: rtsNote,
+                  });
+                  if (ok) setRtsOrder(null);
+                }}
+              >
+                Simpan Beban RTS ke Keuangan
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       <WhatsAppQuickModal

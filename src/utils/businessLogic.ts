@@ -126,6 +126,82 @@ export function isValidOrderTransition(from: OrderStatus, to: OrderStatus): bool
   return getNextAllowedStatuses(from).includes(to);
 }
 
+const TERMINAL_LOCKED_ORDER_STATUSES: ReadonlySet<OrderStatus> = new Set([
+  'COMPLETED',
+  'CANCELLED',
+  'REFUNDED',
+]);
+
+export function isTerminalLockedOrderStatus(status: OrderStatus): boolean {
+  return TERMINAL_LOCKED_ORDER_STATUSES.has(status);
+}
+
+export function resolveLastSequentialStage(
+  current: OrderStatus,
+  statusHistory?: Order['statusHistory']
+): OrderStatus {
+  if (ORDER_WORKFLOW_SEQUENCE.includes(current)) {
+    return current;
+  }
+  if (statusHistory && statusHistory.length > 0) {
+    for (let i = statusHistory.length - 1; i >= 0; i -= 1) {
+      const h = statusHistory[i];
+      if (ORDER_WORKFLOW_SEQUENCE.includes(h.toStatus)) return h.toStatus;
+      if (h.fromStatus && ORDER_WORKFLOW_SEQUENCE.includes(h.fromStatus)) return h.fromStatus;
+    }
+  }
+  if (current === 'FAILED DELIVERY') return 'SHIPPED';
+  if (current === 'RETURNED' || current === 'DISPUTED') return 'DELIVERED';
+  return 'NEW';
+}
+
+export function getAllowedRollbackStages(
+  current: OrderStatus,
+  statusHistory?: Order['statusHistory']
+): OrderStatus[] {
+  if (isTerminalLockedOrderStatus(current)) {
+    return [];
+  }
+  const seqIdx = ORDER_WORKFLOW_SEQUENCE.indexOf(current);
+  if (seqIdx > 0) {
+    return ORDER_WORKFLOW_SEQUENCE.slice(0, seqIdx);
+  }
+  if (seqIdx === 0) {
+    return [];
+  }
+  // Non-terminal exception states (FAILED DELIVERY, RETURNED, DISPUTED)
+  const anchor = resolveLastSequentialStage(current, statusHistory);
+  const anchorIdx = Math.max(0, ORDER_WORKFLOW_SEQUENCE.indexOf(anchor));
+  return ORDER_WORKFLOW_SEQUENCE.slice(0, anchorIdx + 1);
+}
+
+export function getPreviousSequentialStage(
+  current: OrderStatus,
+  statusHistory?: Order['statusHistory']
+): OrderStatus | null {
+  const allowed = getAllowedRollbackStages(current, statusHistory);
+  return allowed.length > 0 ? allowed[allowed.length - 1] : null;
+}
+
+export function canRollbackOrderToStage(
+  current: OrderStatus,
+  target: OrderStatus,
+  statusHistory?: Order['statusHistory']
+): boolean {
+  return getAllowedRollbackStages(current, statusHistory).includes(target);
+}
+
+export function canCancelOrderAtStage(current: OrderStatus): boolean {
+  return (
+    current === 'NEW' ||
+    current === 'VERIFICATION' ||
+    current === 'VERIFIED' ||
+    current === 'WAITING FOR SUPPLIER' ||
+    current === 'SUPPLIER PROCESSING' ||
+    current === 'READY TO SHIP'
+  );
+}
+
 export function detectDuplicateOrder(
   orders: Order[],
   customerId: string,

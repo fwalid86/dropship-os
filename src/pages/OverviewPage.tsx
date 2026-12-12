@@ -40,6 +40,15 @@ import {
   getOrderNextGuidance,
 } from '../utils/processFlow';
 import {
+  addDaysToDateKey,
+  getDateRangeBounds,
+  getJakartaDateParts,
+  getJakartaTodayKey,
+  isIsoDateWithinRange,
+  toJakartaDateKey,
+} from '../utils/dateUtils';
+import { getRolePermissions } from '../utils/rbac';
+import {
   Button,
   DataOriginNote,
   OrderStatusText,
@@ -63,9 +72,12 @@ export function OverviewPage() {
   const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
   const setQuickCreateOrderOpen = useAppStore((s) => s.setQuickCreateOrderOpen);
 
+  const activeRole = useAppStore((s) => s.activeRole);
+  const perms = getRolePermissions(activeRole);
+
   const [range, setRange] = useState<DateRangeKey>('30d');
-  const [customStart, setCustomStart] = useState('2026-11-12');
-  const [customEnd, setCustomEnd] = useState('2026-12-12');
+  const [customStart, setCustomStart] = useState(() => addDaysToDateKey(getJakartaTodayKey(), -30));
+  const [customEnd, setCustomEnd] = useState(() => getJakartaTodayKey());
 
   const bizOrders = useMemo(
     () => orders.filter((o) => o.businessId === activeBusinessId),
@@ -106,32 +118,20 @@ export function OverviewPage() {
   );
 
   const filteredData = useMemo(() => {
-    const now = new Date('2026-12-12T23:59:59+07:00');
-    let startMs = 0;
-    let endMs = now.getTime();
+    const todayParts = getJakartaDateParts();
+    const bounds =
+      range === 'today'
+        ? getDateRangeBounds('TODAY')
+        : range === '7d'
+          ? getDateRangeBounds('7D')
+          : range === 'month'
+            ? getDateRangeBounds('MONTH')
+            : range === 'custom'
+              ? getDateRangeBounds('CUSTOM', customStart, customEnd)
+              : { startKey: addDaysToDateKey(todayParts.dateKey, -29), endKey: todayParts.dateKey };
 
-    if (range === 'today') {
-      const s = new Date('2026-12-12T00:00:00+07:00');
-      startMs = s.getTime();
-    } else if (range === '7d') {
-      startMs = now.getTime() - 7 * 86400_000;
-    } else if (range === '30d') {
-      startMs = now.getTime() - 30 * 86400_000;
-    } else if (range === 'month') {
-      startMs = new Date('2026-12-01T00:00:00+07:00').getTime();
-    } else if (range === 'custom') {
-      startMs = new Date(`${customStart}T00:00:00+07:00`).getTime();
-      endMs = new Date(`${customEnd}T23:59:59+07:00`).getTime();
-    }
-
-    const fOrders = hubOrders.filter((o) => {
-      const t = new Date(o.orderDate).getTime();
-      return t >= startMs && t <= endMs;
-    });
-    const fTx = hubTx.filter((tx) => {
-      const t = new Date(tx.date).getTime();
-      return t >= startMs && t <= endMs;
-    });
+    const fOrders = hubOrders.filter((o) => isIsoDateWithinRange(o.orderDate, bounds));
+    const fTx = hubTx.filter((tx) => isIsoDateWithinRange(tx.date, bounds));
 
     return { orders: fOrders, transactions: fTx };
   }, [hubOrders, hubTx, range, customStart, customEnd]);
@@ -150,7 +150,7 @@ export function OverviewPage() {
 
     for (const o of filteredData.orders) {
       if (o.fulfillmentStatus === 'CANCELLED' || o.fulfillmentStatus === 'REFUNDED') continue;
-      const key = o.orderDate.slice(0, 10);
+      const key = toJakartaDateKey(o.orderDate);
       const existing = dayMap.get(key) || {
         day: key.slice(5),
         revenue: 0,
@@ -290,10 +290,15 @@ export function OverviewPage() {
       sub: `${metrics.totalOrders} pesanan · Rata-rata ${formatCompactIDR(metrics.averageOrderValue)}`,
     },
     {
-      label: 'Laba Bersih (Aktual)',
-      value: formatIDR(metrics.netProfit),
-      sub: `Margin bersih ${formatPercent(metrics.profitMarginPercent)} setelah biaya`,
-      highlight: metrics.netProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500',
+      label: perms.canViewNetProfit ? 'Laba Bersih (Aktual)' : 'Laba Kotor (Gross)',
+      value: perms.canViewNetProfit ? formatIDR(metrics.netProfit) : formatIDR(metrics.grossProfit),
+      sub: perms.canViewNetProfit
+        ? `Margin bersih ${formatPercent(metrics.profitMarginPercent)} setelah biaya`
+        : `Terkunci untuk peran ${activeRole} (khusus Finance/Owner)`,
+      highlight:
+        (perms.canViewNetProfit ? metrics.netProfit : metrics.grossProfit) >= 0
+          ? 'text-emerald-600 dark:text-emerald-400'
+          : 'text-red-500',
     },
     {
       label: 'Perlu Tindakan Hari Ini',

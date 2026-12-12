@@ -160,3 +160,53 @@ test('getOrderNextGuidance directs users to the right page based on order stage 
   const g3 = getOrderNextGuidance(makeOrder({ fulfillmentStatus: 'SHIPPED', paymentStatus: 'PAID' }), true);
   assert.equal(g3.targetPage, 'world');
 });
+
+test('partitionFulfillmentQueue keeps multi-supplier order in readyForPo until all suppliers have POs', () => {
+  const multiSupplierOrder = makeOrder({
+    id: 'o-multi',
+    fulfillmentStatus: 'WAITING FOR SUPPLIER',
+    paymentStatus: 'PAID',
+    items: [
+      {
+        id: 'item-1',
+        productId: 'prod-1',
+        productName: 'Lampu LED',
+        variantId: 'var-1',
+        variantName: 'Putih',
+        sku: 'LED-1',
+        quantity: 1,
+        sellingPrice: 150000,
+        purchaseCost: 90000,
+        supplierId: 'sup-1',
+      },
+      {
+        id: 'item-2',
+        productId: 'prod-2',
+        productName: 'Charger GaN',
+        variantId: 'var-2',
+        variantName: '65W',
+        sku: 'GAN-65',
+        quantity: 1,
+        sellingPrice: 200000,
+        purchaseCost: 110000,
+        supplierId: 'sup-2',
+      },
+    ],
+  });
+
+  const partialResult = partitionFulfillmentQueue([multiSupplierOrder], [makePo(['o-multi'])]);
+  assert.deepEqual(
+    partialResult.readyForPo.map((o) => o.id),
+    ['o-multi']
+  );
+
+  const poSup2: PurchaseOrder = {
+    ...makePo(['o-multi']),
+    id: 'po-2',
+    poNumber: 'PO-002',
+    supplierId: 'sup-2',
+  };
+  const completeResult = partitionFulfillmentQueue([multiSupplierOrder], [makePo(['o-multi']), poSup2]);
+  assert.deepEqual(completeResult.readyForPo, []);
+});
+

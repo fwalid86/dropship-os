@@ -7,11 +7,13 @@ import {
   FileCheck,
   Map as MapIcon,
   MessageCircle,
+  Printer,
+  Radar,
   ShieldAlert,
   Truck,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
-import { PurchaseOrder } from '../types/domain';
+import { PurchaseOrder, WaybillTrackingResult } from '../types/domain';
 import {
   filterOrdersByHub,
   filterPurchaseOrdersByHub,
@@ -19,6 +21,8 @@ import {
   isAllHubsFilter,
 } from '../utils/hubFilter';
 import { formatDateID, formatIDR, ORDER_STATUS_META } from '../utils/formatters';
+import { getOrderPendingSupplierIdsForPo } from '../utils/multiSkuOrder';
+import { inferCourierCodeFromProvider } from '../utils/rajaongkir';
 import {
   formatPaymentMethodLabel,
   formatPoStatusLabel,
@@ -44,9 +48,11 @@ export function FulfillmentPage() {
   const setSelectedHubSupplierId = useAppStore((s) => s.setSelectedHubSupplierId);
   const setActivePage = useAppStore((s) => s.setActivePage);
   const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
+  const setSelectedLabelOrderId = useAppStore((s) => s.setSelectedLabelOrderId);
   const generatePurchaseOrder = useAppStore((s) => s.generatePurchaseOrder);
   const updatePurchaseOrderStatus = useAppStore((s) => s.updatePurchaseOrderStatus);
   const markPurchaseOrderPaid = useAppStore((s) => s.markPurchaseOrderPaid);
+  const syncWaybillTracking = useAppStore((s) => s.syncWaybillTracking);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [tab, setTab] = useState<'queue' | 'pos' | 'shipments'>('queue');
@@ -54,6 +60,10 @@ export function FulfillmentPage() {
   const [courierDraft, setCourierDraft] = useState('SiCepat BEST');
   const [actualCostDraft, setActualCostDraft] = useState<number>(0);
   const [waModalCtx, setWaModalCtx] = useState<WhatsAppQuickLaunchContext | null>(null);
+  const [trackingLoadingId, setTrackingLoadingId] = useState<string | null>(null);
+  const [waybillResultsByShipment, setWaybillResultsByShipment] = useState<
+    Record<string, WaybillTrackingResult>
+  >({});
 
   const bizSuppliers = useMemo(
     () => suppliers.filter((s) => s.businessId === activeBusinessId),
@@ -79,19 +89,23 @@ export function FulfillmentPage() {
   const unfulfilledGroupedBySupplier = useMemo(() => {
     const groups = new Map<string, typeof readyForPo>();
     for (const o of readyForPo) {
-      const supId = isAllHubsFilter(selectedHubSupplierId)
-        ? o.items[0]?.supplierId || 'unknown'
-        : selectedHubSupplierId;
-      const arr = groups.get(supId) || [];
-      arr.push(o);
-      groups.set(supId, arr);
+      const pendingSupplierIds = getOrderPendingSupplierIdsForPo(o, allBizPos);
+      const scopedSupplierIds = isAllHubsFilter(selectedHubSupplierId)
+        ? pendingSupplierIds
+        : pendingSupplierIds.filter((id) => id === selectedHubSupplierId);
+
+      for (const supId of scopedSupplierIds) {
+        const arr = groups.get(supId) || [];
+        arr.push(o);
+        groups.set(supId, arr);
+      }
     }
     return Array.from(groups.entries()).map(([supplierId, list]) => ({
       supplier: bizSuppliers.find((s) => s.id === supplierId),
       supplierId,
       orders: list,
     }));
-  }, [readyForPo, bizSuppliers, selectedHubSupplierId]);
+  }, [readyForPo, allBizPos, bizSuppliers, selectedHubSupplierId]);
 
   const bizPos = useMemo(
     () =>
@@ -240,7 +254,11 @@ export function FulfillmentPage() {
           ) : (
             unfulfilledGroupedBySupplier.map((group) => {
               const totalModal = group.orders.reduce(
-                (s, o) => s + o.items.reduce((is, it) => is + it.purchaseCost * it.quantity, 0),
+                (s, o) =>
+                  s +
+                  o.items
+                    .filter((it) => it.supplierId === group.supplierId)
+                    .reduce((is, it) => is + it.purchaseCost * it.quantity, 0),
                 0
               );
               return (
@@ -259,6 +277,7 @@ export function FulfillmentPage() {
                     </div>
                     <Button
                       size="sm"
+                      data-testid={`generate-po-${group.supplierId}`}
                       onClick={() => {
                         const po = generatePurchaseOrder(
                           group.supplierId,
@@ -276,23 +295,35 @@ export function FulfillmentPage() {
                   </div>
 
                   <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800 text-xs">
-                    {group.orders.map((o) => (
-                      <div key={o.id} className="p-2.5 flex items-center justify-between gap-3">
-                        <div>
-                          <span className="font-mono font-semibold">{o.orderNumber}</span> ·{' '}
-                          <span>{o.customerName}</span>
-                          <div className="text-[11px] text-slate-400">
-                            {o.items.map((i) => `${i.productName} (${i.quantity}x)`).join(', ')}
+                    {group.orders.map((o) => {
+                      const supplierScopedItems = o.items.filter(
+                        (it) => it.supplierId === group.supplierId
+                      );
+                      return (
+                        <div key={o.id} className="p-2.5 flex items-center justify-between gap-3">
+                          <div>
+                            <span className="font-mono font-semibold">{o.orderNumber}</span> ·{' '}
+                            <span>{o.customerName}</span>
+                            {o.items.length > supplierScopedItems.length && (
+                              <span className="ml-1.5 text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                                (Auto-Split Multi-Supplier)
+                              </span>
+                            )}
+                            <div className="text-[11px] text-slate-400">
+                              {supplierScopedItems
+                                .map((i) => `${i.productName} (${i.quantity}x)`)
+                                .join(', ')}
+                            </div>
+                          </div>
+                          <div className="font-mono text-right">
+                            <div className="text-emerald-600 dark:text-emerald-400 font-medium">
+                              {ORDER_STATUS_META[o.fulfillmentStatus].label}
+                            </div>
+                            <div className="text-[11px] text-slate-400">{o.shippingProvider}</div>
                           </div>
                         </div>
-                        <div className="font-mono text-right">
-                          <div className="text-emerald-600 dark:text-emerald-400 font-medium">
-                            {ORDER_STATUS_META[o.fulfillmentStatus].label}
-                          </div>
-                          <div className="text-[11px] text-slate-400">{o.shippingProvider}</div>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </Surface>
               );
@@ -428,24 +459,84 @@ export function FulfillmentPage() {
                   <th className="py-2.5 px-3">Ekspedisi</th>
                   <th className="py-2.5 px-3">No. Resi</th>
                   <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-4">Tanggal Kirim</th>
+                  <th className="py-2.5 px-3">Tanggal Kirim</th>
+                  <th className="py-2.5 px-4 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {bizShipments.map((sh) => (
-                  <tr key={sh.id}>
-                    <td className="py-2.5 px-4 font-mono">{sh.shipmentNumber}</td>
-                    <td className="py-2.5 px-3 font-mono font-semibold">{sh.orderNumber}</td>
-                    <td className="py-2.5 px-3">{sh.courier}</td>
-                    <td className="py-2.5 px-3 font-mono text-blue-600 dark:text-blue-400">
-                      {sh.trackingNumber}
-                    </td>
-                    <td className="py-2.5 px-3">{formatShipmentStatusLabel(sh.status)}</td>
-                    <td className="py-2.5 px-4 font-mono text-slate-400">
-                      {formatDateID(sh.shippedAt)}
-                    </td>
-                  </tr>
-                ))}
+                {bizShipments.map((sh) => {
+                  const relatedOrder = bizOrders.find((o) => o.id === sh.orderId);
+                  const tracked = waybillResultsByShipment[sh.id];
+                  return (
+                    <tr key={sh.id} className="align-top">
+                      <td className="py-2.5 px-4 font-mono">{sh.shipmentNumber}</td>
+                      <td className="py-2.5 px-3 font-mono font-semibold">{sh.orderNumber}</td>
+                      <td className="py-2.5 px-3">{sh.courier}</td>
+                      <td className="py-2.5 px-3 font-mono text-blue-600 dark:text-blue-400">
+                        <div>{sh.trackingNumber}</div>
+                        {tracked && (
+                          <div
+                            className={`mt-1 text-[11px] font-sans ${
+                              tracked.codRiskAlert
+                                ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            [{tracked.mode}] {tracked.summary}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">{formatShipmentStatusLabel(sh.status)}</td>
+                      <td className="py-2.5 px-3 font-mono text-slate-400">
+                        {formatDateID(sh.shippedAt)}
+                      </td>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            data-testid={`track-shipment-${sh.orderNumber}`}
+                            disabled={trackingLoadingId === sh.id}
+                            onClick={async () => {
+                              setTrackingLoadingId(sh.id);
+                              try {
+                                const resp = await fetch('/api/logistics/rajaongkir/waybill', {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({
+                                    waybill: sh.trackingNumber,
+                                    courier: inferCourierCodeFromProvider(sh.courier),
+                                    isCod: relatedOrder?.paymentMethod === 'COD',
+                                  }),
+                                });
+                                if (resp.ok) {
+                                  const res = (await resp.json()) as WaybillTrackingResult;
+                                  setWaybillResultsByShipment((prev) => ({ ...prev, [sh.id]: res }));
+                                  syncWaybillTracking(sh.orderId, res);
+                                }
+                              } catch {
+                                pushToast({ title: 'Gagal melacak resi', variant: 'error' });
+                              } finally {
+                                setTrackingLoadingId(null);
+                              }
+                            }}
+                          >
+                            <Radar className="w-3 h-3" />
+                            <span>{trackingLoadingId === sh.id ? 'Melacak...' : 'Lacak Resi'}</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => setSelectedLabelOrderId(sh.orderId)}
+                          >
+                            <Printer className="w-3 h-3" />
+                            <span>Label A6</span>
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -519,6 +610,18 @@ export function FulfillmentPage() {
                   }}
                 >
                   <span>Tanya Proses / Resi</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    if (activePo.items[0]?.orderId) {
+                      setSelectedLabelOrderId(activePo.items[0].orderId);
+                    }
+                  }}
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Label A6</span>
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => copyInstructions(activePo)}>
                   <ClipboardCopy className="w-3.5 h-3.5" />

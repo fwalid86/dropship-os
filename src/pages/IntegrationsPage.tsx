@@ -414,16 +414,16 @@ export function IntegrationsPage() {
           originCityId: originId,
           destinationCityId: destId,
           weightGrams,
-          courierCode,
+          courier: courierCode,
         }),
       });
       if (res.ok) {
         const json = (await res.json()) as {
           mode?: 'LIVE' | 'SANDBOX';
-          results?: RajaOngkirServiceRate[];
+          rates?: RajaOngkirServiceRate[];
         };
-        if (json.results && json.results.length > 0) {
-          setCalcRates(json.results);
+        if (json.rates && json.rates.length > 0) {
+          setCalcRates(json.rates);
           setCalcMode(json.mode || 'SANDBOX');
           return;
         }

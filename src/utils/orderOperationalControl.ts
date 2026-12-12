@@ -2,10 +2,12 @@ import {
   CommunicationPartyType,
   Customer,
   Order,
+  OrderOperationalActionRecord,
   OrderStatus,
   Product,
   PurchaseOrder,
   Supplier,
+  VerificationCheckKey,
   WaIntentCategory,
 } from '../types/domain';
 import { getNextAllowedStatuses, getOrderStageOwnerRole } from './businessLogic';
@@ -92,6 +94,85 @@ export interface StageOperationalControlSpec {
   blockReason: string | null;
 }
 
+export function canAdvanceWizardStep(step: StageWorkflowStep | undefined): boolean {
+  if (!step) return false;
+  return step.status === 'done' || step.status === 'optional';
+}
+
+export function getMaxUnlockedWizardStepIndex(workflowSteps: StageWorkflowStep[]): number {
+  if (workflowSteps.length === 0) return 0;
+  for (let i = 0; i < workflowSteps.length; i += 1) {
+    if (!canAdvanceWizardStep(workflowSteps[i])) {
+      return i;
+    }
+  }
+  return workflowSteps.length - 1;
+}
+
+export function isWizardStepLocked(
+  workflowSteps: StageWorkflowStep[],
+  index: number
+): boolean {
+  if (index <= 0) return false;
+  return index > getMaxUnlockedWizardStepIndex(workflowSteps);
+}
+
+export function getVerificationKeyForStepControl(
+  controlType: StageStepControlType
+): VerificationCheckKey | null {
+  switch (controlType) {
+    case 'VERIFY_PAYMENT_OR_COD':
+      return 'payment';
+    case 'AUDIT_DUPLICATE_CUSTOMER':
+      return 'duplicate_customer';
+    case 'AUDIT_ADDRESS_COURIER':
+      return 'address_courier';
+    case 'AUDIT_SUPPLIER_STOCK':
+      return 'supplier_stock';
+    case 'AUDIT_MARGIN':
+      return 'margin';
+    default:
+      return null;
+  }
+}
+
+export function canResetWizardStep(order: Order, step: StageWorkflowStep): boolean {
+  if (step.controlType === 'ADVANCE_STAGE') return false;
+  if (step.status === 'done') return true;
+  if (order.wizardStepResets?.[step.id]) return false;
+  if (
+    step.controlType === 'AUDIT_SUPPLIER_STOCK' &&
+    order.stockCheckStatus &&
+    order.stockCheckStatus !== 'IDLE'
+  ) {
+    return true;
+  }
+  if (
+    step.controlType === 'VERIFY_PAYMENT_OR_COD' &&
+    (Boolean(order.codVerifiedAt) ||
+      (order.paymentClaimStatus && order.paymentClaimStatus !== 'NONE'))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function getEffectiveResetCutoff(order: Order, stage: OrderStatus, stepId?: string): string {
+  const stageCutoff = order.stageResetTimestamps?.[stage] || '';
+  const stepCutoff = stepId ? order.wizardStepResets?.[stepId] || '' : '';
+  if (!stageCutoff) return stepCutoff;
+  if (!stepCutoff) return stageCutoff;
+  return stageCutoff > stepCutoff ? stageCutoff : stepCutoff;
+}
+
+function hasLogAfterCutoff(
+  logs: OrderOperationalActionRecord[],
+  cutoffIso: string,
+  predicate: (log: OrderOperationalActionRecord) => boolean
+): boolean {
+  return logs.some((l) => (!cutoffIso || l.timestamp > cutoffIso) && predicate(l));
+}
+
 export function getStageOperationalControlSpec(params: {
   order: Order;
   stage?: OrderStatus;
@@ -141,12 +222,16 @@ export function getStageOperationalControlSpec(params: {
   const allowedNextStatuses = getNextAllowedStatuses(stage);
 
   const logs = order.operationalLogs || [];
-  const hasWaBuyerNotified = (intent?: WaIntentCategory) =>
-    logs.some(
+  const hasWaBuyerNotified = (intent?: WaIntentCategory, cutoffIso = '') =>
+    hasLogAfterCutoff(
+      logs,
+      cutoffIso,
       (l) => l.targetParty === 'CUSTOMER' && (!intent || l.actionCode === `WA_${intent}`)
     );
-  const hasWaSupplierContacted = (intent?: WaIntentCategory) =>
-    logs.some(
+  const hasWaSupplierContacted = (intent?: WaIntentCategory, cutoffIso = '') =>
+    hasLogAfterCutoff(
+      logs,
+      cutoffIso,
       (l) => l.targetParty === 'SUPPLIER' && (!intent || l.actionCode === `WA_${intent}`)
     );
 
@@ -155,9 +240,14 @@ export function getStageOperationalControlSpec(params: {
 
   switch (stage) {
     case 'NEW': {
-      const dataOk = hasItemsAndSupplier && addressOk;
-      const buyerWaDone = hasWaBuyerNotified('KIRIM_INVOICE') || hasWaBuyerNotified();
-      const supWaDone = hasWaSupplierContacted('TANYA_STOK');
+      const isDataReset = Boolean(order.wizardStepResets?.['step-new-data']);
+      const dataOk = hasItemsAndSupplier && addressOk && !isDataReset;
+      const buyerWaCutoff = getEffectiveResetCutoff(order, 'NEW', 'step-new-wa-buyer');
+      const supWaCutoff = getEffectiveResetCutoff(order, 'NEW', 'step-new-wa-supplier');
+      const buyerWaDone =
+        hasWaBuyerNotified('KIRIM_INVOICE', buyerWaCutoff) ||
+        hasWaBuyerNotified(undefined, buyerWaCutoff);
+      const supWaDone = hasWaSupplierContacted('TANYA_STOK', supWaCutoff);
 
       const workflowSteps: StageWorkflowStep[] = [
         {
@@ -166,11 +256,13 @@ export function getStageOperationalControlSpec(params: {
           title: 'Cek Kelengkapan Item, Alamat & Kurir',
           description: dataOk
             ? `${order.items.length} item · Supplier ${supplier!.name} · ${order.shippingProvider} · ${order.shippingAddress}`
-            : !hasItemsAndSupplier
-              ? 'Item atau supplier belum tertaut dengan benar.'
-              : 'Alamat pengiriman (<12 karakter) atau nama kurir belum lengkap. Lengkapi langsung di sini.',
+            : isDataReset
+              ? 'Langkah ini diatur ulang — periksa dan klik Simpan Alamat & Kurir untuk mengonfirmasi ulang.'
+              : !hasItemsAndSupplier
+                ? 'Item atau supplier belum tertaut dengan benar.'
+                : 'Alamat pengiriman (<12 karakter) atau nama kurir belum lengkap. Lengkapi langsung di sini.',
           status: dataOk ? 'done' : 'pending',
-          statusLabel: dataOk ? 'Terpenuhi' : 'Perlu Dilengkapi',
+          statusLabel: dataOk ? 'Terpenuhi' : isDataReset ? 'Perlu Konfirmasi Ulang' : 'Perlu Dilengkapi',
           controlType: 'CONFIRM_ORDER_DATA',
           requiredForNextStage: true,
         },
@@ -483,7 +575,10 @@ export function getStageOperationalControlSpec(params: {
     }
 
     case 'VERIFIED': {
-      const buyerNotified = hasWaBuyerNotified('KIRIM_STATUS_PESANAN');
+      const buyerCutoff = getEffectiveResetCutoff(order, 'VERIFIED', 'step-vfd-buyer');
+      const buyerNotified = hasWaBuyerNotified('KIRIM_STATUS_PESANAN', buyerCutoff);
+      const poReset = Boolean(order.wizardStepResets?.['step-vfd-po']);
+      const poReady = Boolean(linkedPo) && !poReset;
       const auditOk = checklistComplete || order.fulfillmentStatus !== 'VERIFIED';
 
       const workflowSteps: StageWorkflowStep[] = [
@@ -507,11 +602,13 @@ export function getStageOperationalControlSpec(params: {
           id: 'step-vfd-po',
           stepNumber: 2,
           title: 'Terbitkan Purchase Order (PO) ke Supplier',
-          description: linkedPo
+          description: poReady && linkedPo
             ? `PO ${linkedPo.poNumber} sudah dibuat ke ${linkedPo.supplierName} (${formatPoStatusLabel(linkedPo.status)}).`
-            : `Terbitkan PO resmi ke ${supplier?.name || 'supplier'} agar pesanan langsung masuk antrean pengemasan.`,
-          status: linkedPo ? 'done' : 'pending',
-          statusLabel: linkedPo ? 'PO Terbit' : 'Belum Ada PO',
+            : linkedPo && poReset
+              ? `PO ${linkedPo.poNumber} diatur ulang untuk verifikasi ulang sebelum lanjut.`
+              : `Terbitkan PO resmi ke ${supplier?.name || 'supplier'} agar pesanan langsung masuk antrean pengemasan.`,
+          status: poReady ? 'done' : 'pending',
+          statusLabel: poReady ? 'PO Terbit' : poReset ? 'Perlu Terbit/Cek Ulang' : 'Belum Ada PO',
           controlType: 'CREATE_PO',
           requiredForNextStage: false,
         },
@@ -580,9 +677,17 @@ export function getStageOperationalControlSpec(params: {
     }
 
     case 'WAITING FOR SUPPLIER': {
-      const poSent = Boolean(linkedPo) && hasWaSupplierContacted('KIRIM_PO');
+      const waitPoCutoff = getEffectiveResetCutoff(order, 'WAITING FOR SUPPLIER', 'step-wait-po');
+      const waitConfirmCutoff = getEffectiveResetCutoff(
+        order,
+        'WAITING FOR SUPPLIER',
+        'step-wait-confirm'
+      );
+      const poSent = Boolean(linkedPo) && hasWaSupplierContacted('KIRIM_PO', waitPoCutoff);
       const supConfirmed =
-        Boolean(linkedPo?.supplierConfirmedAt) || hasWaSupplierContacted('TANYA_STATUS_PROSES');
+        !order.wizardStepResets?.['step-wait-confirm'] &&
+        (Boolean(linkedPo?.supplierConfirmedAt) ||
+          hasWaSupplierContacted('TANYA_STATUS_PROSES', waitConfirmCutoff));
 
       const workflowSteps: StageWorkflowStep[] = [
         {
@@ -636,7 +741,7 @@ export function getStageOperationalControlSpec(params: {
           {
             id: 'gate-wait-po',
             label: 'PO dikirim ke Supplier',
-            satisfied: Boolean(linkedPo) || hasWaSupplierContacted('KIRIM_PO'),
+            satisfied: Boolean(linkedPo) || hasWaSupplierContacted('KIRIM_PO', waitPoCutoff),
             detail: linkedPo
               ? `PO ${linkedPo.poNumber} berstatus ${linkedPo.status}`
               : 'Terbitkan PO atau kirim detail pesanan via WhatsApp ke supplier',
@@ -678,11 +783,18 @@ export function getStageOperationalControlSpec(params: {
     }
 
     case 'SUPPLIER PROCESSING': {
+      const procSupCutoff = getEffectiveResetCutoff(order, 'SUPPLIER PROCESSING', 'step-proc-sup');
+      const procBuyerCutoff = getEffectiveResetCutoff(
+        order,
+        'SUPPLIER PROCESSING',
+        'step-proc-buyer'
+      );
       const packingFollowed =
-        hasWaSupplierContacted('TANYA_STATUS_PROSES') ||
-        linkedPo?.status === 'PROCESSING' ||
-        Boolean(linkedPo?.supplierConfirmedAt);
-      const buyerUpdated = hasWaBuyerNotified('KIRIM_STATUS_PESANAN');
+        !order.wizardStepResets?.['step-proc-sup'] &&
+        (hasWaSupplierContacted('TANYA_STATUS_PROSES', procSupCutoff) ||
+          linkedPo?.status === 'PROCESSING' ||
+          Boolean(linkedPo?.supplierConfirmedAt));
+      const buyerUpdated = hasWaBuyerNotified('KIRIM_STATUS_PESANAN', procBuyerCutoff);
 
       const workflowSteps: StageWorkflowStep[] = [
         {
@@ -782,18 +894,20 @@ export function getStageOperationalControlSpec(params: {
     }
 
     case 'READY TO SHIP': {
-      const buyerNotified = hasWaBuyerNotified('KIRIM_STATUS_PESANAN');
+      const rtsWaCutoff = getEffectiveResetCutoff(order, 'READY TO SHIP', 'step-rts-wa');
+      const buyerNotified = hasWaBuyerNotified('KIRIM_STATUS_PESANAN', rtsWaCutoff);
+      const trackingOk = hasTracking && !order.wizardStepResets?.['step-rts-resi'];
 
       const workflowSteps: StageWorkflowStep[] = [
         {
           id: 'step-rts-resi',
           stepNumber: 1,
           title: 'Minta & Input Nomor Resi Ekspedisi',
-          description: hasTracking
+          description: trackingOk
             ? `Resi tercatat: ${order.trackingNumber} (${order.shippingProvider}). Siap diserahkan ke kurir.`
             : 'Isi nama kurir dan nomor resi (min. 5 karakter) atau minta resi dari supplier via WhatsApp.',
-          status: hasTracking ? 'done' : 'pending',
-          statusLabel: hasTracking ? 'Resi Tercatat' : 'Wajib Diisi',
+          status: trackingOk ? 'done' : 'pending',
+          statusLabel: trackingOk ? 'Resi Tercatat' : 'Wajib Diisi',
           controlType: 'INPUT_TRACKING',
           requiredForNextStage: true,
         },
@@ -813,14 +927,14 @@ export function getStageOperationalControlSpec(params: {
           id: 'step-rts-advance',
           stepNumber: 3,
           title: 'Serahkan ke Kurir & Tandai Dikirim',
-          description: hasTracking
+          description: trackingOk
             ? `Resi ${order.trackingNumber} siap. Klik untuk memindahkan status pesanan menjadi Dikirim.`
             : 'Masukkan nomor resi minimal 5 karakter pada langkah 1 agar status dapat diubah ke Dikirim.',
-          status: hasTracking ? 'pending' : 'blocked',
-          statusLabel: hasTracking ? 'Siap Dikirim' : 'Menunggu Resi',
+          status: trackingOk ? 'pending' : 'blocked',
+          statusLabel: trackingOk ? 'Siap Dikirim' : 'Menunggu Resi',
           controlType: 'ADVANCE_STAGE',
           requiredForNextStage: true,
-          blockReason: hasTracking
+          blockReason: trackingOk
             ? null
             : 'Masukkan nomor resi terlebih dahulu pada langkah 1.',
         },
@@ -837,8 +951,8 @@ export function getStageOperationalControlSpec(params: {
           {
             id: 'gate-rts-resi',
             label: 'Nomor resi ekspedisi terisi',
-            satisfied: hasTracking,
-            detail: order.trackingNumber
+            satisfied: trackingOk,
+            detail: trackingOk
               ? `Resi ${order.trackingNumber} (${order.shippingProvider})`
               : 'Input nomor resi terlebih dahulu atau minta resi dari supplier via WA',
           },
@@ -863,28 +977,31 @@ export function getStageOperationalControlSpec(params: {
         audits,
         autoPassingKeys,
         paymentEvaluation,
-        canAdvancePrimary: hasTracking,
+        canAdvancePrimary: trackingOk,
         primaryNextStatus: 'SHIPPED',
         allowedNextStatuses,
-        blockReason: hasTracking
+        blockReason: trackingOk
           ? null
           : 'Masukkan nomor resi terlebih dahulu sebelum mengubah status ke Dikirim.',
       };
     }
 
     case 'SHIPPED': {
-      const buyerNotified = hasWaBuyerNotified('KIRIM_STATUS_PESANAN');
+      const shpWaCutoff = getEffectiveResetCutoff(order, 'SHIPPED', 'step-shp-wa');
+      const buyerNotified = hasWaBuyerNotified('KIRIM_STATUS_PESANAN', shpWaCutoff);
+      const shpTrackingOk =
+        Boolean(order.trackingNumber) && !order.wizardStepResets?.['step-shp-resi'];
 
       const workflowSteps: StageWorkflowStep[] = [
         {
           id: 'step-shp-resi',
           stepNumber: 1,
           title: 'Verifikasi Resi & Ekspedisi Pengiriman',
-          description: order.trackingNumber
+          description: shpTrackingOk
             ? `Paket dalam perjalanan via ${order.shippingProvider} · Resi ${order.trackingNumber}.`
-            : 'Nomor resi belum tercatat — lengkapi agar pelacakan akurat.',
-          status: Boolean(order.trackingNumber) ? 'done' : 'pending',
-          statusLabel: Boolean(order.trackingNumber) ? 'Aktif' : 'Perlu Resi',
+            : 'Nomor resi belum tercatat / diatur ulang — lengkapi agar pelacakan akurat.',
+          status: shpTrackingOk ? 'done' : 'pending',
+          statusLabel: shpTrackingOk ? 'Aktif' : 'Perlu Resi',
           controlType: 'INPUT_TRACKING',
           requiredForNextStage: false,
         },
@@ -926,8 +1043,8 @@ export function getStageOperationalControlSpec(params: {
           {
             id: 'gate-shp-resi',
             label: 'Resi tercatat aktif',
-            satisfied: Boolean(order.trackingNumber),
-            detail: order.trackingNumber
+            satisfied: shpTrackingOk,
+            detail: shpTrackingOk
               ? `${order.shippingProvider} · ${order.trackingNumber}`
               : 'Resi belum tercatat',
           },
@@ -968,9 +1085,12 @@ export function getStageOperationalControlSpec(params: {
     }
 
     case 'DELIVERED': {
-      const settled = order.paymentStatus === 'PAID';
+      const delWaCutoff = getEffectiveResetCutoff(order, 'DELIVERED', 'step-del-wa');
+      const settled =
+        order.paymentStatus === 'PAID' && !order.wizardStepResets?.['step-del-pay'];
       const buyerWa =
-        hasWaBuyerNotified('KIRIM_STATUS_PESANAN') || hasWaBuyerNotified('KIRIM_INVOICE');
+        hasWaBuyerNotified('KIRIM_STATUS_PESANAN', delWaCutoff) ||
+        hasWaBuyerNotified('KIRIM_INVOICE', delWaCutoff);
 
       const workflowSteps: StageWorkflowStep[] = [
         {
@@ -1059,8 +1179,10 @@ export function getStageOperationalControlSpec(params: {
     }
 
     case 'COMPLETED': {
-      const paid = order.paymentStatus === 'PAID';
-      const retentionSent = hasWaBuyerNotified('KIRIM_STATUS_STOK');
+      const cmpRetCutoff = getEffectiveResetCutoff(order, 'COMPLETED', 'step-cmp-retention');
+      const paid =
+        order.paymentStatus === 'PAID' && !order.wizardStepResets?.['step-cmp-finance'];
+      const retentionSent = hasWaBuyerNotified('KIRIM_STATUS_STOK', cmpRetCutoff);
 
       const workflowSteps: StageWorkflowStep[] = [
         {
@@ -1133,7 +1255,8 @@ export function getStageOperationalControlSpec(params: {
 
     default: {
       // CANCELLED | FAILED DELIVERY | RETURNED | REFUNDED | DISPUTED
-      const hasCoord = logs.some((l) => l.stage === stage);
+      const excCutoff = getEffectiveResetCutoff(order, stage, 'step-exc-coord');
+      const hasCoord = hasLogAfterCutoff(logs, excCutoff, (l) => l.stage === stage);
 
       const workflowSteps: StageWorkflowStep[] = [
         {

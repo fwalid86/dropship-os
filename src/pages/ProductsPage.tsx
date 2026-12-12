@@ -1,18 +1,20 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Calculator,
   Download,
   Edit3,
   Plus,
   Search,
   Trash2,
+  TrendingUp,
   Upload,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { Product } from '../types/domain';
 import { calculateUnitEconomics } from '../utils/businessLogic';
 import { productBelongsToHub } from '../utils/hubFilter';
-import { formatIDR, formatPercent } from '../utils/formatters';
+import { formatDateID, formatIDR, formatPercent } from '../utils/formatters';
 import { HubSupplierFilter } from '../components/logistics/HubSupplierFilter';
 import {
   Button,
@@ -27,6 +29,7 @@ export function ProductsPage() {
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
   const products = useAppStore((s) => s.products);
   const suppliers = useAppStore((s) => s.suppliers);
+  const priceHistory = useAppStore((s) => s.priceHistory);
   const selectedHubSupplierId = useAppStore((s) => s.selectedHubSupplierId);
   const setSelectedHubSupplierId = useAppStore((s) => s.setSelectedHubSupplierId);
   const addProduct = useAppStore((s) => s.addProduct);
@@ -103,6 +106,36 @@ export function ProductsPage() {
       }),
     [sellingPrice, purchasePrice, mpFeePct, shipSubsidy, adCost]
   );
+
+  const marginAlerts = useMemo(() => {
+    return bizProducts
+      .map((p) => {
+        const cost = p.supplierLinks[0]?.purchasePrice ?? 0;
+        const econ = calculateUnitEconomics({
+          sellingPrice: p.sellingPrice,
+          purchaseCost: cost,
+          marketplaceFeePercent: p.estimatedMarketplaceFeePercent,
+          shippingSubsidy: p.estimatedShippingSubsidy,
+          adCostPerUnit: p.estimatedAdCostPerUnit,
+        });
+        const latestHike = priceHistory.find(
+          (ph) =>
+            ph.productId === p.id &&
+            (ph.note.includes('+') ||
+              ph.note.includes('NEGATIVE_MARGIN') ||
+              ph.note.includes('THIN_MARGIN') ||
+              ph.note.includes('PRICE_HIKE'))
+        );
+        return {
+          product: p,
+          econ,
+          latestHike,
+          isNegative: econ.estimatedNetProfitPerUnit <= 0,
+          isThin: econ.estimatedNetMarginPercent < 12,
+        };
+      })
+      .filter((x) => x.isNegative || x.isThin || Boolean(x.latestHike));
+  }, [bizProducts, priceHistory]);
 
   const openCreateModal = () => {
     setEditingProduct(null);
@@ -368,6 +401,56 @@ export function ProductsPage() {
         </select>
       </Surface>
 
+      {/* Margin Erosion & Supplier Price Hike Alert Banner */}
+      {marginAlerts.length > 0 && (
+        <Surface
+          data-testid="product-margin-alerts"
+          className="p-3.5 border-amber-500/40 bg-amber-500/5 space-y-2 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                Pantauan Harga Modal Supplier &amp; Margin Tipis ({marginAlerts.length} SKU)
+              </span>
+            </div>
+            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+              Naikkan harga jual atau alihkan ke supplier cadangan agar tidak boncos.
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+            {marginAlerts.slice(0, 4).map(({ product, econ, latestHike, isNegative }) => (
+              <div
+                key={product.id}
+                className="p-2.5 rounded-lg bg-white/80 dark:bg-slate-900/90 border border-amber-500/30 flex items-center justify-between gap-2"
+              >
+                <div className="min-w-0">
+                  <div className="font-semibold text-slate-900 dark:text-white truncate">
+                    {product.name}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {isNegative ? (
+                      <span className="text-red-500 font-semibold">
+                        Margin Minus ({formatIDR(econ.estimatedNetProfitPerUnit)}/unit)
+                      </span>
+                    ) : (
+                      <span>
+                        Est. Laba Bersih {formatIDR(econ.estimatedNetProfitPerUnit)} (
+                        {formatPercent(econ.estimatedNetMarginPercent)})
+                      </span>
+                    )}
+                    {latestHike ? ` · ${latestHike.note}` : ''}
+                  </div>
+                </div>
+                <Button size="sm" variant="secondary" onClick={() => openEditModal(product)}>
+                  Sesuaikan
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Surface>
+      )}
+
       {/* Product Table */}
       <Surface className="overflow-hidden">
         {filtered.length === 0 ? (
@@ -449,11 +532,22 @@ export function ProductsPage() {
                         {formatIDR(econ.grossProfitPerUnit)}
                       </td>
                       <td className="py-3 px-3 text-right font-mono tabular-nums">
-                        <div className="font-semibold text-blue-600 dark:text-blue-400">
+                        <div
+                          className={`font-semibold ${
+                            econ.estimatedNetProfitPerUnit <= 0
+                              ? 'text-red-500'
+                              : econ.estimatedNetMarginPercent < 12
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-blue-600 dark:text-blue-400'
+                          }`}
+                        >
                           {formatIDR(econ.estimatedNetProfitPerUnit)}
                         </div>
-                        <div className="text-[10px] text-slate-400">
-                          {formatPercent(econ.estimatedNetMarginPercent)}
+                        <div className="text-[10px] text-slate-400 flex items-center justify-end gap-1">
+                          {econ.estimatedNetMarginPercent < 12 && (
+                            <TrendingUp className="w-3 h-3 text-amber-500" />
+                          )}
+                          <span>{formatPercent(econ.estimatedNetMarginPercent)}</span>
                         </div>
                       </td>
                       <td className="py-3 px-3 text-right font-mono tabular-nums">
@@ -837,6 +931,25 @@ export function ProductsPage() {
                 ))}
               </div>
             </div>
+
+            {priceHistory.some((ph) => ph.productId === detailProduct.id) && (
+              <div>
+                <h4 className="font-semibold mb-2">Riwayat Harga Modal Supplier</h4>
+                <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800">
+                  {priceHistory
+                    .filter((ph) => ph.productId === detailProduct.id)
+                    .slice(0, 8)
+                    .map((ph) => (
+                      <div key={ph.id} className="p-2.5 flex items-center justify-between gap-2">
+                        <span className="text-slate-600 dark:text-slate-300">{ph.note}</span>
+                        <span className="font-mono shrink-0">
+                          {formatIDR(ph.price)} · {formatDateID(ph.recordedAt)}
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </Modal>

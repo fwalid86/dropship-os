@@ -2,11 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { AlertTriangle, RefreshCw, ShieldAlert, Truck } from 'lucide-react';
+import { AlertTriangle, GitFork, Plus, RefreshCw, ShieldAlert, Trash2, Truck } from 'lucide-react';
 import { useAppStore } from '../../stores/useAppStore';
-import { OrderRajaOngkirCheck, RajaOngkirServiceRate } from '../../types/domain';
+import {
+  CreateOrderLineInput,
+  OrderRajaOngkirCheck,
+  RajaOngkirServiceRate,
+} from '../../types/domain';
 import { detectDuplicateOrder, calculateUnitEconomics } from '../../utils/businessLogic';
 import { formatIDR } from '../../utils/formatters';
+import { buildMultiSkuCartPreview } from '../../utils/multiSkuOrder';
 import {
   COD_RISK_LEVEL_META,
   evaluatePaymentAndCodRisk,
@@ -14,7 +19,6 @@ import {
   PAYMENT_METHOD_META,
 } from '../../utils/paymentCodRisk';
 import {
-  calculateOrderWeightGrams,
   computeSandboxRajaOngkirRates,
   findRajaOngkirCity,
   findRajaOngkirCityById,
@@ -26,10 +30,6 @@ import { Button, Modal } from '../ui/Primitives';
 const orderSchema = z.object({
   customerId: z.string().min(1, 'Pilih pelanggan'),
   channelId: z.string().min(1, 'Pilih kanal penjualan'),
-  productId: z.string().min(1, 'Pilih produk'),
-  variantId: z.string().min(1, 'Pilih varian'),
-  supplierId: z.string().min(1, 'Pilih supplier'),
-  quantity: z.number().int().min(1, 'Minimal 1 unit').max(500),
   discount: z.number().min(0),
   shippingFeeCharged: z.number().min(0),
   shippingProvider: z.string().min(1, 'Pilih ekspedisi'),
@@ -57,16 +57,47 @@ export function CreateOrderModal() {
   const orders = useAppStore((s) => s.orders);
   const createOrder = useAppStore((s) => s.createOrder);
   const setActivePage = useAppStore((s) => s.setActivePage);
+  const pushToast = useAppStore((s) => s.pushToast);
 
-  const bizCustomers = customers.filter((c) => c.businessId === activeBusinessId);
-  const bizChannels = channels.filter((c) => c.businessId === activeBusinessId);
-  const bizProducts = products.filter(
-    (p) => p.businessId === activeBusinessId && p.status === 'ACTIVE'
+  const bizCustomers = useMemo(
+    () => customers.filter((c) => c.businessId === activeBusinessId),
+    [customers, activeBusinessId]
+  );
+  const bizChannels = useMemo(
+    () => channels.filter((c) => c.businessId === activeBusinessId),
+    [channels, activeBusinessId]
+  );
+  const bizProducts = useMemo(
+    () => products.filter((p) => p.businessId === activeBusinessId && p.status === 'ACTIVE'),
+    [products, activeBusinessId]
+  );
+  const bizSuppliers = useMemo(
+    () => suppliers.filter((s) => s.businessId === activeBusinessId),
+    [suppliers, activeBusinessId]
   );
 
   const defaultProduct = bizProducts[0] || products[0];
   const defaultVariant = defaultProduct?.variants[0];
-  const defaultSupplierId = defaultProduct?.supplierLinks[0]?.supplierId || suppliers[0]?.id || '';
+  const defaultSupplierId =
+    defaultProduct?.supplierLinks[0]?.supplierId || bizSuppliers[0]?.id || suppliers[0]?.id || '';
+
+  const buildDefaultLine = (productIndex = 0): CreateOrderLineInput => {
+    const prod = bizProducts[productIndex] || defaultProduct;
+    return {
+      productId: prod?.id || '',
+      variantId: prod?.variants[0]?.id || '',
+      supplierId: prod?.supplierLinks[0]?.supplierId || defaultSupplierId,
+      quantity: 1,
+    };
+  };
+
+  const [cartItems, setCartItems] = useState<CreateOrderLineInput[]>(() => [buildDefaultLine(0)]);
+
+  useEffect(() => {
+    if (open && cartItems.length === 0 && defaultProduct) {
+      setCartItems([buildDefaultLine(0)]);
+    }
+  }, [open, defaultProduct?.id]);
 
   const {
     register,
@@ -80,10 +111,6 @@ export function CreateOrderModal() {
     defaultValues: {
       customerId: bizCustomers[0]?.id || '',
       channelId: bizChannels[0]?.id || '',
-      productId: defaultProduct?.id || '',
-      variantId: defaultVariant?.id || '',
-      supplierId: defaultSupplierId,
-      quantity: 1,
       discount: 0,
       shippingFeeCharged: 15000,
       shippingProvider: 'JNE Reguler',
@@ -94,57 +121,72 @@ export function CreateOrderModal() {
   });
 
   const watchedCustomerId = watch('customerId');
-  const watchedProductId = watch('productId');
-  const watchedVariantId = watch('variantId');
-  const watchedSupplierId = watch('supplierId');
   const watchedChannelId = watch('channelId');
-  const watchedQty = Number(watch('quantity') || 1);
   const watchedDiscount = Number(watch('discount') || 0);
   const watchedShipping = Number(watch('shippingFeeCharged') || 0);
   const watchedPaymentMethod = watch('paymentMethod');
   const watchedPaymentStatus = watch('paymentStatus');
   const watchedProvider = watch('shippingProvider');
 
-  const selectedProduct = bizProducts.find((p) => p.id === watchedProductId) || defaultProduct;
-  const selectedVariant =
-    selectedProduct?.variants.find((v) => v.id === watchedVariantId) ||
-    selectedProduct?.variants[0];
   const selectedChannel = bizChannels.find((c) => c.id === watchedChannelId) || bizChannels[0];
-  const supplierLink =
-    selectedProduct?.supplierLinks.find((l) => l.supplierId === watchedSupplierId) ||
-    selectedProduct?.supplierLinks[0];
+
+  const cartPreview = useMemo(
+    () =>
+      buildMultiSkuCartPreview({
+        lines: cartItems,
+        products: bizProducts.length > 0 ? bizProducts : products,
+        suppliers,
+      }),
+    [cartItems, bizProducts, products, suppliers]
+  );
 
   const duplicateOrder = useMemo(() => {
-    if (!watchedCustomerId || !watchedProductId) return null;
+    if (!watchedCustomerId || cartItems.length === 0) return null;
     return detectDuplicateOrder(
       orders.filter((o) => o.businessId === activeBusinessId),
       watchedCustomerId,
-      [watchedProductId],
+      cartItems.map((l) => l.productId).filter(Boolean),
       new Date().toISOString()
     );
-  }, [orders, activeBusinessId, watchedCustomerId, watchedProductId]);
+  }, [orders, activeBusinessId, watchedCustomerId, cartItems]);
 
   const preview = useMemo(() => {
-    if (!selectedProduct || !selectedVariant || !selectedChannel) return null;
-    const cost = supplierLink?.purchasePrice ?? selectedVariant.supplierCost;
-    const unit = calculateUnitEconomics({
-      sellingPrice: selectedVariant.sellingPrice,
-      purchaseCost: cost,
-      marketplaceFeePercent: selectedChannel.commissionPercent,
-      adCostPerUnit: selectedProduct.estimatedAdCostPerUnit,
-      discountPerUnit: watchedQty > 0 ? Math.round(watchedDiscount / watchedQty) : 0,
-    });
-    const subtotal = selectedVariant.sellingPrice * watchedQty;
-    const total = Math.max(0, subtotal - watchedDiscount + watchedShipping);
+    if (!selectedChannel || cartPreview.items.length === 0) return null;
+    let totalAdCost = 0;
+    let totalMarketplaceFee = selectedChannel.adminFeeFlat;
+    const totalUnits = cartPreview.items.reduce((s, i) => s + i.quantity, 0);
+    const discountPerUnit = totalUnits > 0 ? Math.round(watchedDiscount / totalUnits) : 0;
+
+    for (const item of cartPreview.items) {
+      const prod = products.find((p) => p.id === item.productId);
+      const adPerUnit = prod?.estimatedAdCostPerUnit || 0;
+      const unit = calculateUnitEconomics({
+        sellingPrice: item.unitSellingPrice,
+        purchaseCost: item.unitPurchaseCost,
+        marketplaceFeePercent: selectedChannel.commissionPercent,
+        adCostPerUnit: adPerUnit,
+        discountPerUnit,
+      });
+      totalAdCost += adPerUnit * item.quantity;
+      totalMarketplaceFee += unit.marketplaceFeeAmount * item.quantity;
+    }
+
+    const total = Math.max(0, cartPreview.subtotal - watchedDiscount + watchedShipping);
+    const grossTotal = cartPreview.subtotal - watchedDiscount - cartPreview.totalCogs;
+    const netEstTotal = grossTotal - totalMarketplaceFee - totalAdCost;
+
     return {
       total,
-      grossTotal: unit.grossProfitPerUnit * watchedQty,
-      netEstTotal: unit.estimatedNetProfitPerUnit * watchedQty - selectedChannel.adminFeeFlat,
+      grossTotal,
+      netEstTotal,
+      totalAdCost,
     };
-  }, [selectedProduct, selectedVariant, selectedChannel, supplierLink, watchedQty, watchedDiscount, watchedShipping]);
+  }, [cartPreview, selectedChannel, products, watchedDiscount, watchedShipping]);
 
   const selectedCustomer = bizCustomers.find((c) => c.id === watchedCustomerId);
-  const selectedSupplier = suppliers.find((s) => s.id === watchedSupplierId);
+  const primarySupplier = suppliers.find(
+    (s) => s.id === (cartItems[0]?.supplierId || defaultSupplierId)
+  );
 
   const [destCityId, setDestCityId] = useState<string>('153');
   const [checkingOngkir, setCheckingOngkir] = useState(false);
@@ -163,21 +205,14 @@ export function CreateOrderModal() {
   }, [selectedCustomer?.city, selectedCustomer?.id]);
 
   const originCity = useMemo(
-    () => findRajaOngkirCity(selectedSupplier?.city || 'Bandung'),
-    [selectedSupplier?.city]
+    () => findRajaOngkirCity(primarySupplier?.city || 'Bandung'),
+    [primarySupplier?.city]
   );
   const destCity = useMemo(
     () => findRajaOngkirCityById(destCityId) || RAJAONGKIR_CITIES[0],
     [destCityId]
   );
-  const estimatedWeightGrams = useMemo(
-    () =>
-      calculateOrderWeightGrams(
-        [{ productId: selectedProduct?.id || '', quantity: watchedQty }],
-        bizProducts
-      ),
-    [selectedProduct?.id, watchedQty, bizProducts]
-  );
+  const estimatedWeightGrams = cartPreview.totalWeightGrams || 500;
 
   const handleCheckRajaOngkir = async () => {
     setCheckingOngkir(true);
@@ -190,16 +225,16 @@ export function CreateOrderModal() {
           originCityId: originCity.cityId,
           destinationCityId: destCity.cityId,
           weightGrams: estimatedWeightGrams,
-          courierCode,
+          courier: courierCode,
         }),
       });
       if (resp.ok) {
         const json = (await resp.json()) as {
           mode?: 'LIVE' | 'SANDBOX';
-          results?: RajaOngkirServiceRate[];
+          rates?: RajaOngkirServiceRate[];
         };
-        if (json.results && json.results.length > 0) {
-          setOngkirRates(json.results);
+        if (json.rates && json.rates.length > 0) {
+          setOngkirRates(json.rates);
           setOngkirMode(json.mode || 'SANDBOX');
           return;
         }
@@ -256,7 +291,7 @@ export function CreateOrderModal() {
       paymentStatus: watchedPaymentStatus,
       totalOrderValue: preview.total,
       shippingFeeCharged: watchedShipping,
-      adCostAttributed: (selectedProduct?.estimatedAdCostPerUnit || 0) * watchedQty,
+      adCostAttributed: preview.totalAdCost,
       channelType: selectedChannel.type,
       customerSegment: selectedCustomer.segment,
       unresolvedComplaintsCount: selectedCustomer.notes.filter(
@@ -277,20 +312,34 @@ export function CreateOrderModal() {
     watchedPaymentMethod,
     watchedPaymentStatus,
     watchedShipping,
-    selectedProduct,
-    watchedQty,
     watchedProvider,
     duplicateOrder,
   ]);
 
+  const handleAddCartRow = () => {
+    const nextIdx = cartItems.length % Math.max(1, bizProducts.length);
+    setCartItems((prev) => [...prev, buildDefaultLine(nextIdx)]);
+  };
+
+  const handleUpdateCartRow = (index: number, patch: Partial<CreateOrderLineInput>) => {
+    setCartItems((prev) =>
+      prev.map((row, idx) => (idx === index ? { ...row, ...patch } : row))
+    );
+  };
+
+  const handleRemoveCartRow = (index: number) => {
+    setCartItems((prev) => (prev.length > 1 ? prev.filter((_, idx) => idx !== index) : prev));
+  };
+
   const onSubmit = (data: OrderFormValues) => {
+    if (cartItems.length === 0) {
+      pushToast({ title: 'Tambahkan minimal 1 SKU produk', variant: 'warning' });
+      return;
+    }
     const created = createOrder({
       customerId: data.customerId,
       channelId: data.channelId,
-      productId: data.productId,
-      variantId: data.variantId,
-      supplierId: data.supplierId,
-      quantity: data.quantity,
+      items: cartItems,
       discount: data.discount,
       shippingFeeCharged: data.shippingFeeCharged,
       shippingProvider: data.shippingProvider,
@@ -301,6 +350,7 @@ export function CreateOrderModal() {
     });
     if (created) {
       reset();
+      setCartItems([buildDefaultLine(0)]);
       setOngkirRates([]);
       setSelectedRajaOngkirCheck(undefined);
       setOpen(false);
@@ -312,8 +362,9 @@ export function CreateOrderModal() {
     <Modal
       open={open}
       onClose={() => setOpen(false)}
-      title="Buat Pesanan Manual Baru"
-      subtitle="Pesanan baru akan masuk ke daftar pesanan dan dicek pembayaran/COD-nya sebelum PO supplier dibuat."
+      title="Buat Pesanan Manual (Multi-SKU)"
+      subtitle="Tambahkan 1 atau beberapa SKU dalam 1 invoice pembeli — PO otomatis dipecah jika berbeda supplier."
+      maxWidth="max-w-3xl"
     >
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
         {duplicateOrder && (
@@ -364,81 +415,169 @@ export function CreateOrderModal() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Produk
-            </label>
-            <select
-              {...register('productId')}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setValue('productId', nextId);
-                const prod = bizProducts.find((p) => p.id === nextId);
-                if (prod) {
-                  setValue('variantId', prod.variants[0]?.id || '');
-                  setValue('supplierId', prod.supplierLinks[0]?.supplierId || '');
-                }
-              }}
-              className="w-full px-3 py-2 rounded-lg text-sm bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+        {/* Multi-SKU Cart Builder */}
+        <div className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-xs font-bold text-slate-900 dark:text-white">
+                Keranjang Produk Multi-SKU ({cartItems.length} baris · {estimatedWeightGrams}g)
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                1 invoice pembeli dapat berisi produk dari berbagai supplier.
+              </div>
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              data-testid="add-sku-row-btn"
+              onClick={handleAddCartRow}
             >
-              {bizProducts.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({formatIDR(p.sellingPrice)})
-                </option>
-              ))}
-            </select>
+              <Plus className="w-3.5 h-3.5" />
+              <span>Tambah SKU Produk</span>
+            </Button>
           </div>
 
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Varian & SKU
-            </label>
-            <select
-              {...register('variantId')}
-              className="w-full px-3 py-2 rounded-lg text-sm bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-            >
-              {(selectedProduct?.variants || []).map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.name} · {formatIDR(v.sellingPrice)} (Stok: {v.supplierStock})
-                </option>
-              ))}
-            </select>
+          <div className="space-y-2.5">
+            {cartItems.map((line, index) => {
+              const prod = bizProducts.find((p) => p.id === line.productId) || defaultProduct;
+              const links = prod?.supplierLinks || [];
+              return (
+                <div
+                  key={`cart-row-${index}`}
+                  data-testid={`cart-sku-row-${index}`}
+                  className="p-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-12 gap-2 items-end"
+                >
+                  <div className="sm:col-span-4">
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      Produk #{index + 1}
+                    </label>
+                    <select
+                      aria-label={`Produk baris ${index + 1}`}
+                      value={line.productId}
+                      onChange={(e) => {
+                        const nextProd = bizProducts.find((p) => p.id === e.target.value);
+                        handleUpdateCartRow(index, {
+                          productId: e.target.value,
+                          variantId: nextProd?.variants[0]?.id || '',
+                          supplierId: nextProd?.supplierLinks[0]?.supplierId || defaultSupplierId,
+                        });
+                      }}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                    >
+                      {bizProducts.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} ({formatIDR(p.sellingPrice)})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      Varian
+                    </label>
+                    <select
+                      aria-label={`Varian baris ${index + 1}`}
+                      value={line.variantId}
+                      onChange={(e) => handleUpdateCartRow(index, { variantId: e.target.value })}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                    >
+                      {(prod?.variants || []).map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name} · {formatIDR(v.sellingPrice)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-3">
+                    <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                      Supplier Pemenuhan
+                    </label>
+                    <select
+                      aria-label={`Supplier baris ${index + 1}`}
+                      value={line.supplierId}
+                      onChange={(e) => handleUpdateCartRow(index, { supplierId: e.target.value })}
+                      className="w-full px-2.5 py-1.5 rounded-lg text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                    >
+                      {links.map((link) => {
+                        const sup = suppliers.find((s) => s.id === link.supplierId);
+                        return (
+                          <option key={link.supplierId} value={link.supplierId}>
+                            {sup?.name || link.supplierId} ({formatIDR(link.purchasePrice)})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  <div className="sm:col-span-2 flex items-end gap-1.5">
+                    <div className="flex-1">
+                      <label className="block text-[11px] font-medium text-slate-500 mb-1">
+                        Qty
+                      </label>
+                      <input
+                        type="number"
+                        aria-label={`Qty baris ${index + 1}`}
+                        min={1}
+                        max={500}
+                        value={line.quantity}
+                        onChange={(e) =>
+                          handleUpdateCartRow(index, {
+                            quantity: Math.max(1, Number(e.target.value) || 1),
+                          })
+                        }
+                        className="w-full px-2 py-1.5 rounded-lg text-xs font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                      />
+                    </div>
+                    {cartItems.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveCartRow(index)}
+                        aria-label={`Hapus baris ${index + 1}`}
+                        className="p-2 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
+
+          {cartPreview.willAutoSplitPo && (
+            <div
+              data-testid="auto-split-po-banner"
+              className="p-2.5 rounded-lg bg-blue-500/10 border border-blue-500/30 text-xs text-blue-700 dark:text-blue-300 space-y-1"
+            >
+              <div className="font-semibold flex items-center gap-1.5">
+                <GitFork className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Pesanan ini akan otomatis dipecah menjadi {cartPreview.supplierGroups.length} PO terpisah ke masing-masing supplier:
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-0.5 text-[11px]">
+                {cartPreview.supplierGroups.map((grp) => (
+                  <div
+                    key={grp.supplierId}
+                    className="px-2 py-1 rounded bg-white/70 dark:bg-slate-950/60 border border-blue-500/20 flex items-center justify-between gap-2"
+                  >
+                    <span className="truncate font-medium">
+                      {grp.supplierName} ({grp.itemsCount} SKU, {grp.totalQty} pcs)
+                    </span>
+                    <span className="font-mono font-semibold shrink-0">
+                      {formatIDR(grp.expectedPoCost)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Supplier Pemenuhan
-            </label>
-            <select
-              {...register('supplierId')}
-              className="w-full px-3 py-2 rounded-lg text-sm bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-            >
-              {(selectedProduct?.supplierLinks || []).map((link) => {
-                const sup = suppliers.find((s) => s.id === link.supplierId);
-                return (
-                  <option key={link.supplierId} value={link.supplierId}>
-                    {sup?.name || link.supplierId} ({formatIDR(link.purchasePrice)})
-                  </option>
-                );
-              })}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-              Jumlah (Unit)
-            </label>
-            <input
-              type="number"
-              min={1}
-              {...register('quantity', { valueAsNumber: true })}
-              className="w-full px-3 py-2 rounded-lg text-sm font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-            />
-          </div>
-
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
               Metode Pembayaran
@@ -465,9 +604,7 @@ export function CreateOrderModal() {
               ))}
             </select>
           </div>
-        </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
           <div>
             <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
               Status Pembayaran
@@ -481,27 +618,27 @@ export function CreateOrderModal() {
               <option value="UNPAID">Belum Dibayar (COD / Tempo)</option>
             </select>
           </div>
+        </div>
 
-          <div className="flex items-end">
-            {liveCodRisk && liveCodRisk.paymentPath === 'COD' ? (
-              <div
-                className={`w-full px-3 py-2 rounded-lg border text-xs flex items-center gap-2 ${
-                  COD_RISK_LEVEL_META[liveCodRisk.riskLevel].bgClass
-                } ${COD_RISK_LEVEL_META[liveCodRisk.riskLevel].borderClass} ${
-                  COD_RISK_LEVEL_META[liveCodRisk.riskLevel].textClass
-                }`}
-              >
-                <ShieldAlert className="w-4 h-4 shrink-0" />
-                <span className="truncate font-medium">
-                  Skor COD: {liveCodRisk.riskScore}/100 ({COD_RISK_LEVEL_META[liveCodRisk.riskLevel].label}) · {liveCodRisk.recommendedActionLabel}
-                </span>
-              </div>
-            ) : (
-              <div className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs text-slate-500 dark:text-slate-400">
-                {PAYMENT_METHOD_META[watchedPaymentMethod].verificationType}
-              </div>
-            )}
-          </div>
+        <div>
+          {liveCodRisk && liveCodRisk.paymentPath === 'COD' ? (
+            <div
+              className={`w-full px-3 py-2 rounded-lg border text-xs flex items-center gap-2 ${
+                COD_RISK_LEVEL_META[liveCodRisk.riskLevel].bgClass
+              } ${COD_RISK_LEVEL_META[liveCodRisk.riskLevel].borderClass} ${
+                COD_RISK_LEVEL_META[liveCodRisk.riskLevel].textClass
+              }`}
+            >
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span className="truncate font-medium">
+                Skor COD: {liveCodRisk.riskScore}/100 ({COD_RISK_LEVEL_META[liveCodRisk.riskLevel].label}) · {liveCodRisk.recommendedActionLabel}
+              </span>
+            </div>
+          ) : (
+            <div className="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-xs text-slate-500 dark:text-slate-400">
+              {PAYMENT_METHOD_META[watchedPaymentMethod].verificationType}
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">

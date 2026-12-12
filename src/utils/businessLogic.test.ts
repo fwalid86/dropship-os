@@ -7,7 +7,11 @@ import {
   calculateOverallOrderPipeline,
   calculateUnitEconomics,
   canAwardXpForEvent,
+  canCancelOrderAtStage,
+  canRollbackOrderToStage,
   detectDuplicateOrder,
+  getAllowedRollbackStages,
+  getPreviousSequentialStage,
   isValidOrderTransition,
 } from './businessLogic';
 import type { FinanceTransaction, Order, PurchaseOrder } from '../types/domain';
@@ -356,3 +360,25 @@ test('calculateOverallOrderPipeline aggregates stage counts, values, and bottlen
   assert.equal(waitBucket?.totalValue, 350_000);
 });
 
+test('order stage rollback and cancellation rules allow non-terminal rewind and protect terminal states', () => {
+  assert.deepEqual(getAllowedRollbackStages('NEW'), []);
+  assert.deepEqual(getAllowedRollbackStages('VERIFIED'), ['NEW', 'VERIFICATION']);
+  assert.equal(getPreviousSequentialStage('VERIFIED'), 'VERIFICATION');
+  assert.equal(canRollbackOrderToStage('SUPPLIER PROCESSING', 'VERIFICATION'), true);
+  assert.equal(canRollbackOrderToStage('VERIFICATION', 'SHIPPED'), false);
+
+  // Terminal states cannot revert backward
+  assert.deepEqual(getAllowedRollbackStages('COMPLETED'), []);
+  assert.deepEqual(getAllowedRollbackStages('CANCELLED'), []);
+  assert.deepEqual(getAllowedRollbackStages('REFUNDED'), []);
+
+  // Exception recovery resolves previous sequential stage
+  assert.equal(getPreviousSequentialStage('FAILED DELIVERY'), 'SHIPPED');
+  assert.equal(canRollbackOrderToStage('FAILED DELIVERY', 'READY TO SHIP'), true);
+
+  // Pre-shipped stages allow order cancellation
+  assert.equal(canCancelOrderAtStage('NEW'), true);
+  assert.equal(canCancelOrderAtStage('READY TO SHIP'), true);
+  assert.equal(canCancelOrderAtStage('SHIPPED'), false);
+  assert.equal(canCancelOrderAtStage('COMPLETED'), false);
+});

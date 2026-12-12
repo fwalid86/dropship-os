@@ -4,12 +4,21 @@ import {
   CheckCircle2,
   FileText,
   GitBranch,
+  Lock,
   MessageCircle,
+  Printer,
+  Radar,
   RefreshCw,
+  RotateCcw,
   Truck,
 } from 'lucide-react';
 import { useAppStore } from '../../stores/useAppStore';
-import { Order, OrderRajaOngkirCheck, RajaOngkirServiceRate } from '../../types/domain';
+import {
+  Order,
+  OrderRajaOngkirCheck,
+  RajaOngkirServiceRate,
+  WaybillTrackingResult,
+} from '../../types/domain';
 import { formatDateID, formatIDR, ORDER_STATUS_META } from '../../utils/formatters';
 import { formatPaymentMethodLabel, formatPaymentStatusLabel } from '../../utils/processFlow';
 import {
@@ -19,6 +28,7 @@ import {
   findRajaOngkirCity,
   inferCourierCodeFromProvider,
 } from '../../utils/rajaongkir';
+import { getRolePermissions } from '../../utils/rbac';
 import {
   WhatsAppQuickLaunchContext,
   WhatsAppQuickModal,
@@ -127,9 +137,16 @@ export function OrderDetailModal() {
   const selectedOrderId = useAppStore((s) => s.selectedOrderId);
   const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
   const setSelectedProgressOrderId = useAppStore((s) => s.setSelectedProgressOrderId);
+  const setSelectedLabelOrderId = useAppStore((s) => s.setSelectedLabelOrderId);
   const updateOrderNotes = useAppStore((s) => s.updateOrderNotes);
   const confirmCustomerPaymentClaim = useAppStore((s) => s.confirmCustomerPaymentClaim);
   const updateOrderRajaOngkirCheck = useAppStore((s) => s.updateOrderRajaOngkirCheck);
+  const syncWaybillTracking = useAppStore((s) => s.syncWaybillTracking);
+  const recordOrderRtsReturn = useAppStore((s) => s.recordOrderRtsReturn);
+  const activeRole = useAppStore((s) => s.activeRole);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const perms = getRolePermissions(activeRole);
 
   const activeOrder = useMemo(
     () => orders.find((o) => o.id === selectedOrderId) || null,
@@ -141,10 +158,26 @@ export function OrderDetailModal() {
   const [checkingOngkir, setCheckingOngkir] = useState(false);
   const [ongkirRates, setOngkirRates] = useState<RajaOngkirServiceRate[]>([]);
   const [ongkirMode, setOngkirMode] = useState<'LIVE' | 'SANDBOX'>('SANDBOX');
+  const [trackingWaybill, setTrackingWaybill] = useState(false);
+  const [waybillResult, setWaybillResult] = useState<WaybillTrackingResult | null>(null);
+  const [rtsOpen, setRtsOpen] = useState(false);
+  const [rtsOutcome, setRtsOutcome] = useState<'FAILED DELIVERY' | 'RETURNED' | 'REFUNDED'>('RETURNED');
+  const [rtsReturnShippingFee, setRtsReturnShippingFee] = useState(18000);
+  const [rtsDamagedCogsLoss, setRtsDamagedCogsLoss] = useState(0);
+  const [rtsRefundAmount, setRtsRefundAmount] = useState(0);
+  const [rtsNote, setRtsNote] = useState('');
 
   useEffect(() => {
     setNoteDraft(activeOrder?.internalNotes || '');
     setOngkirRates([]);
+    setWaybillResult(null);
+    setRtsOpen(false);
+    setRtsReturnShippingFee(activeOrder?.shippingFeeCharged || 15000);
+    setRtsDamagedCogsLoss(0);
+    setRtsRefundAmount(
+      activeOrder && activeOrder.paymentMethod !== 'COD' ? activeOrder.totalOrderValue : 0
+    );
+    setRtsNote('');
   }, [activeOrder?.id, activeOrder?.internalNotes]);
 
   const bizSuppliers = useMemo(
@@ -192,16 +225,16 @@ export function OrderDetailModal() {
           originCityId: originCity.cityId,
           destinationCityId: destinationCity.cityId,
           weightGrams: orderWeightGrams,
-          courierCode,
+          courier: courierCode,
         }),
       });
       if (resp.ok) {
         const json = (await resp.json()) as {
           mode?: 'LIVE' | 'SANDBOX';
-          results?: RajaOngkirServiceRate[];
+          rates?: RajaOngkirServiceRate[];
         };
-        if (json.results && json.results.length > 0) {
-          setOngkirRates(json.results);
+        if (json.rates && json.rates.length > 0) {
+          setOngkirRates(json.rates);
           setOngkirMode(json.mode || 'SANDBOX');
           return;
         }
@@ -220,6 +253,34 @@ export function OrderDetailModal() {
       })
     );
     setOngkirMode('SANDBOX');
+  };
+
+  const handleTrackWaybill = async () => {
+    if (!activeOrder || !activeOrder.trackingNumber) return;
+    setTrackingWaybill(true);
+    const courierCode = inferCourierCodeFromProvider(activeOrder.shippingProvider);
+    try {
+      const resp = await fetch('/api/logistics/rajaongkir/waybill', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          waybill: activeOrder.trackingNumber,
+          courier: courierCode,
+          isCod: activeOrder.paymentMethod === 'COD',
+        }),
+      });
+      if (resp.ok) {
+        const res = (await resp.json()) as WaybillTrackingResult;
+        setWaybillResult(res);
+        syncWaybillTracking(activeOrder.id, res);
+      } else {
+        pushToast({ title: 'Gagal melacak resi ekspedisi', variant: 'error' });
+      }
+    } catch {
+      pushToast({ title: 'Koneksi pelacakan resi gagal', variant: 'error' });
+    } finally {
+      setTrackingWaybill(false);
+    }
   };
 
   const applyRajaOngkirRate = (rate: RajaOngkirServiceRate, applyToShipping: boolean) => {
@@ -293,18 +354,29 @@ export function OrderDetailModal() {
                 </div>
               </div>
 
-              <Button
-                size="sm"
-                data-testid="open-progress-from-detail"
-                onClick={() => {
-                  const id = activeOrder.id;
-                  setSelectedOrderId(null);
-                  setSelectedProgressOrderId(id);
-                }}
-              >
-                <GitBranch className="w-3.5 h-3.5" />
-                <span>Buka Progress &amp; Wizard</span>
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  data-testid="open-label-from-detail"
+                  onClick={() => setSelectedLabelOrderId(activeOrder.id)}
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Cetak Label A6</span>
+                </Button>
+                <Button
+                  size="sm"
+                  data-testid="open-progress-from-detail"
+                  onClick={() => {
+                    const id = activeOrder.id;
+                    setSelectedOrderId(null);
+                    setSelectedProgressOrderId(id);
+                  }}
+                >
+                  <GitBranch className="w-3.5 h-3.5" />
+                  <span>Buka Progress &amp; Wizard</span>
+                </Button>
+              </div>
             </div>
 
             {/* Admin Manual Confirmation Alert for AI-Detected Payment Claim */}
@@ -321,34 +393,43 @@ export function OrderDetailModal() {
                     </div>
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      confirmCustomerPaymentClaim(
-                        activeOrder.id,
-                        true,
-                        'Mutasi pembayaran pelanggan disahkan manual oleh Admin dari Detail Pesanan.'
-                      )
-                    }
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5" />
-                    <span>Sahkan Pembayaran Lunas (Admin)</span>
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={() =>
-                      confirmCustomerPaymentClaim(
-                        activeOrder.id,
-                        false,
-                        'Mutasi tidak ditemukan oleh Admin.'
-                      )
-                    }
-                  >
-                    <span>Tolak Klaim</span>
-                  </Button>
-                </div>
+                {!perms.canConfirmPaymentClaim ? (
+                  <div className="text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-1.5 font-medium">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Akses dikunci untuk peran {activeRole}. Hanya Finance Officer atau Owner yang boleh mengesahkan pembayaran.
+                    </span>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      onClick={() =>
+                        confirmCustomerPaymentClaim(
+                          activeOrder.id,
+                          true,
+                          'Mutasi pembayaran pelanggan disahkan manual oleh Admin dari Detail Pesanan.'
+                        )
+                      }
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Sahkan Pembayaran Lunas (Admin)</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() =>
+                        confirmCustomerPaymentClaim(
+                          activeOrder.id,
+                          false,
+                          'Mutasi tidak ditemukan oleh Admin.'
+                        )
+                      }
+                    >
+                      <span>Tolak Klaim</span>
+                    </Button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -406,10 +487,52 @@ export function OrderDetailModal() {
                 <div className="text-slate-500 dark:text-slate-400">
                   {activeOrder.shippingAddress}
                 </div>
-                <div className="pt-1 font-mono text-slate-500">
-                  Kurir: {activeOrder.shippingProvider} · Resi:{' '}
-                  {activeOrder.trackingNumber || 'Belum ada'}
+                <div className="pt-1 font-mono text-slate-500 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Kurir: {activeOrder.shippingProvider} · Resi:{' '}
+                    {activeOrder.trackingNumber || 'Belum ada'}
+                  </span>
+                  {activeOrder.trackingNumber && (
+                    <button
+                      type="button"
+                      disabled={trackingWaybill}
+                      onClick={handleTrackWaybill}
+                      data-testid="detail-track-waybill-btn"
+                      className="text-blue-600 dark:text-blue-400 hover:underline font-sans font-medium inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Radar className={`w-3 h-3 ${trackingWaybill ? 'animate-spin' : ''}`} />
+                      <span>{trackingWaybill ? 'Melacak...' : 'Lacak Resi Otomatis'}</span>
+                    </button>
+                  )}
                 </div>
+
+                {waybillResult && (
+                  <div
+                    data-testid="detail-waybill-result"
+                    className={`p-2.5 rounded-lg border text-[11px] space-y-1.5 ${
+                      waybillResult.codRiskAlert
+                        ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                        : waybillResult.status === 'DELIVERED'
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-blue-500/10 border-blue-500/30 text-blue-700 dark:text-blue-300'
+                    }`}
+                  >
+                    <div className="font-semibold flex items-center justify-between gap-2">
+                      <span>
+                        [{waybillResult.mode}] Status Kurir: {waybillResult.status}
+                      </span>
+                      {waybillResult.codRiskAlert && (
+                        <span className="font-bold">Peringatan Dini RTS / COD!</span>
+                      )}
+                    </div>
+                    <div>{waybillResult.summary}</div>
+                    {waybillResult.checkpoints.slice(0, 3).map((cp, idx) => (
+                      <div key={`${cp.date}-${idx}`} className="font-mono text-[10px] opacity-90">
+                        {cp.date} · {cp.city} — {cp.description}
+                      </div>
+                    ))}
+                  </div>
+                )}
 
                 {/* RajaOngkir Snapshot & Live Check */}
                 <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
@@ -545,7 +668,7 @@ export function OrderDetailModal() {
               </div>
             </div>
 
-            {/* Internal Notes & Invoice */}
+            {/* Internal Notes, Label A6, RTS & Invoice */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div className="space-y-2">
                 <label className="block font-semibold">Catatan Internal Tim</label>
@@ -566,13 +689,126 @@ export function OrderDetailModal() {
                   </Button>
                 </div>
               </div>
-              <div className="flex items-end justify-end">
+              <div className="flex flex-wrap items-end justify-end gap-2">
+                {['SHIPPED', 'DELIVERED', 'FAILED DELIVERY', 'RETURNED', 'DISPUTED'].includes(
+                  activeOrder.fulfillmentStatus
+                ) && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="toggle-rts-panel-btn"
+                    onClick={() => setRtsOpen((v) => !v)}
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-rose-500" />
+                    <span>Catat Retur / RTS</span>
+                  </Button>
+                )}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setSelectedLabelOrderId(activeOrder.id)}
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>Label A6</span>
+                </Button>
                 <Button variant="secondary" size="sm" onClick={() => setInvoiceOpen(true)}>
                   <FileText className="w-3.5 h-3.5" />
                   <span>Lihat Invoice</span>
                 </Button>
               </div>
             </div>
+
+            {rtsOpen && (
+              <div
+                data-testid="detail-rts-panel"
+                className="p-3.5 rounded-lg bg-rose-500/5 border border-rose-500/30 space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-rose-700 dark:text-rose-300">
+                      Alur Khusus Retur / Paket Gagal Kirim (RTS)
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Catat beban ongkir retur COD, kerusakan barang, atau refund pembeli agar otomatis mengurangi Laba Bersih di Keuangan.
+                    </div>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium mb-1">Status Akhir RTS</label>
+                    <select
+                      value={rtsOutcome}
+                      onChange={(e) =>
+                        setRtsOutcome(
+                          e.target.value as 'FAILED DELIVERY' | 'RETURNED' | 'REFUNDED'
+                        )
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                    >
+                      <option value="FAILED DELIVERY">Gagal Kirim (RTS)</option>
+                      <option value="RETURNED">Paket Diretur</option>
+                      <option value="REFUNDED">Refund Pembeli</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium mb-1">Ongkir Retur (IDR)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={rtsReturnShippingFee}
+                      onChange={(e) => setRtsReturnShippingFee(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full px-2.5 py-1.5 rounded-lg font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium mb-1">Kerugian Rusak (IDR)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={rtsDamagedCogsLoss}
+                      onChange={(e) => setRtsDamagedCogsLoss(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full px-2.5 py-1.5 rounded-lg font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium mb-1">Refund Dana (IDR)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={rtsRefundAmount}
+                      onChange={(e) => setRtsRefundAmount(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-full px-2.5 py-1.5 rounded-lg font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                    />
+                  </div>
+                </div>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={rtsNote}
+                    onChange={(e) => setRtsNote(e.target.value)}
+                    placeholder="Alasan RTS/retur (mis. Penerima menolak COD / alamat tidak ditemukan)..."
+                    className="flex-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                  />
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    data-testid="submit-rts-loss-btn"
+                    onClick={() => {
+                      const ok = recordOrderRtsReturn(activeOrder.id, {
+                        outcome: rtsOutcome,
+                        returnShippingFee: rtsReturnShippingFee,
+                        damagedCogsLoss: rtsDamagedCogsLoss,
+                        refundAmount: rtsRefundAmount,
+                        note: rtsNote,
+                      });
+                      if (ok) setRtsOpen(false);
+                    }}
+                  >
+                    Catat Beban RTS ke Laba Rugi
+                  </Button>
+                </div>
+              </div>
+            )}
 
             {/* History Timeline */}
             <div>

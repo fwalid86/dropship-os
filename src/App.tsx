@@ -1,11 +1,14 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
+import { onAuthStateChanged } from 'firebase/auth';
 import { AppShell } from './components/layout/AppShell';
 import { CommandPalette } from './components/layout/CommandPalette';
 import { CreateBusinessModal } from './components/business/CreateBusinessModal';
 import { CreateOrderModal } from './components/orders/CreateOrderModal';
 import { OrderDetailModal } from './components/orders/OrderDetailModal';
 import { OrderProgressModal } from './components/orders/OrderProgressModal';
+import { ShippingLabelModal } from './components/orders/ShippingLabelModal';
 import { ToastContainer } from './components/ui/Primitives';
+import { auth, testFirestoreConnection } from './lib/firebase';
 import { AchievementsPage } from './pages/AchievementsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { AssistantPage } from './pages/AssistantPage';
@@ -25,17 +28,87 @@ import { SettingsPage } from './pages/SettingsPage';
 import { SuppliersPage } from './pages/SuppliersPage';
 import { TeamPage } from './pages/TeamPage';
 import { WorldPage } from './pages/WorldPage';
+import {
+  ensureUserWorkspace,
+  loadWorkspaceStateFromFirestore,
+  subscribeWorkspaceRevision,
+  syncWorkspaceStateToFirestore,
+  type CloudWorkspaceSession,
+} from './services/firestoreSync';
 import { useAppStore } from './stores/useAppStore';
+import type { DropshipStateData, WhatsAppProviderId } from './types/domain';
+import { normalizeIndonesianPhone } from './utils/communicationTemplates';
+
+function extractPersistedDataSlice(s: DropshipStateData): DropshipStateData {
+  return {
+    activeBusinessId: s.activeBusinessId,
+    businesses: s.businesses,
+    suppliers: s.suppliers,
+    priceHistory: s.priceHistory,
+    products: s.products,
+    channels: s.channels,
+    customers: s.customers,
+    orders: s.orders,
+    purchaseOrders: s.purchaseOrders,
+    shipments: s.shipments,
+    transactions: s.transactions,
+    campaigns: s.campaigns,
+    contents: s.contents,
+    conversations: s.conversations,
+    teamMembers: s.teamMembers,
+    tasks: s.tasks,
+    events: s.events,
+    player: s.player,
+    world: s.world,
+    aiMessages: s.aiMessages,
+    notifications: s.notifications,
+    paymentAutomation: s.paymentAutomation,
+    automationLogs: s.automationLogs,
+    communicationConfig: s.communicationConfig,
+    communicationLogs: s.communicationLogs,
+    aiAgentConfig: s.aiAgentConfig,
+    aiAgentLogs: s.aiAgentLogs,
+  };
+}
+
+function buildDataSignature(d: DropshipStateData): string {
+  return JSON.stringify({
+    activeBusinessId: d.activeBusinessId,
+    b: d.businesses.length,
+    o: d.orders.map((x) => `${x.id}:${x.fulfillmentStatus}:${x.paymentStatus}:${x.trackingNumber}:${x.statusHistory.length}`),
+    po: d.purchaseOrders.map((x) => `${x.id}:${x.status}:${x.isPaid}`),
+    sh: d.shipments.map((x) => `${x.id}:${x.status}:${x.trackingNumber}`),
+    pr: d.products.map((x) => `${x.id}:${x.updatedAt}:${x.sellingPrice}`),
+    sup: d.suppliers.length,
+    cust: d.customers.length,
+    tx: d.transactions.length,
+    conv: d.conversations.map((x) => `${x.id}:${x.messages.length}`),
+    ph: d.priceHistory.length,
+    ai: d.aiMessages.length,
+    tsk: d.tasks.map((x) => `${x.id}:${x.status}`),
+  });
+}
 
 export default function App() {
   const activePage = useAppStore((s) => s.activePage);
   const theme = useAppStore((s) => s.theme);
   const setServerAiAvailable = useAppStore((s) => s.setServerAiAvailable);
+  const syncInboundWebhooks = useAppStore((s) => s.syncInboundWebhooks);
+  const simulateOrIngestInboundMessage = useAppStore((s) => s.simulateOrIngestInboundMessage);
+  const setFirebaseSessionState = useAppStore((s) => s.setFirebaseSessionState);
+  const hydrateFromCloudData = useAppStore((s) => s.hydrateFromCloudData);
+  const switchActiveRole = useAppStore((s) => s.switchActiveRole);
+
+  const cloudSessionRef = useRef<CloudWorkspaceSession | null>(null);
+  const suppressCloudPushRef = useRef(false);
+  const lastPushedSignatureRef = useRef('');
+  const syncTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
   }, [theme]);
 
+  // Health check + Real-time SSE Webhook Stream
   useEffect(() => {
     let active = true;
     fetch('/api/health')
@@ -48,10 +121,216 @@ export default function App() {
       .catch(() => {
         // offline or unit mode
       });
+
+    void syncInboundWebhooks();
+
+    let evtSource: EventSource | null = null;
+    if (typeof EventSource !== 'undefined') {
+      evtSource = new EventSource('/api/communication/stream');
+      evtSource.addEventListener('inbound', (event) => {
+        if (!active) return;
+        try {
+          const ev = JSON.parse((event as MessageEvent<string>).data) as {
+            id: string;
+            provider: WhatsAppProviderId;
+            senderPhone?: string;
+            from?: string;
+            senderName?: string;
+            text: string;
+          };
+          if (!ev?.id || !ev?.text) return;
+          const cur = useAppStore.getState();
+          const alreadyLogged = (cur.communicationLogs || []).some(
+            (l) => l.gatewayMessageId === ev.id
+          );
+          if (alreadyLogged) return;
+
+          const rawPhone = ev.senderPhone || ev.from || '';
+          const phoneNorm = normalizeIndonesianPhone(rawPhone);
+          const matchedSupplier = cur.suppliers.find(
+            (sup) => normalizeIndonesianPhone(sup.whatsapp) === phoneNorm
+          );
+          const matchedCustomer = cur.customers.find(
+            (cust) => normalizeIndonesianPhone(cust.whatsapp || cust.phone) === phoneNorm
+          );
+          void simulateOrIngestInboundMessage({
+            partyType: matchedSupplier ? 'SUPPLIER' : 'CUSTOMER',
+            partyId: matchedSupplier?.id || matchedCustomer?.id,
+            senderName: matchedSupplier?.name || matchedCustomer?.name || ev.senderName || rawPhone,
+            phone: phoneNorm,
+            text: ev.text,
+            provider: ev.provider || 'fonnte',
+            gatewayMessageId: ev.id,
+          });
+        } catch {
+          // ignore malformed SSE event
+        }
+      });
+    }
+
     return () => {
       active = false;
+      evtSource?.close();
     };
-  }, [setServerAiAvailable]);
+  }, [setServerAiAvailable, syncInboundWebhooks, simulateOrIngestInboundMessage]);
+
+  // Firebase Auth + Real-Time Firestore Multi-Device Sync
+  useEffect(() => {
+    let unsubRevision: (() => void) | null = null;
+    let active = true;
+
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      if (unsubRevision) {
+        unsubRevision();
+        unsubRevision = null;
+      }
+      if (!active) return;
+
+      if (!user) {
+        cloudSessionRef.current = null;
+        lastPushedSignatureRef.current = '';
+        setFirebaseSessionState({
+          firebaseUserInfo: null,
+          firebaseWorkspaceId: null,
+          firebaseSyncStatus: 'OFFLINE',
+        });
+        return;
+      }
+
+      setFirebaseSessionState({
+        firebaseUserInfo: {
+          uid: user.uid,
+          email: user.email || '',
+          displayName: user.displayName || user.email?.split('@')[0] || 'Pengguna Toko',
+          photoURL: user.photoURL || undefined,
+        },
+        firebaseSyncStatus: 'SYNCING',
+      });
+
+      try {
+        const conn = await testFirestoreConnection();
+        if (!conn.ok && conn.offline) {
+          setFirebaseSessionState({ firebaseSyncStatus: 'ERROR' });
+          return;
+        }
+
+        const localSlice = extractPersistedDataSlice(useAppStore.getState());
+        const session = await ensureUserWorkspace(user, localSlice);
+        if (!active) return;
+        cloudSessionRef.current = session;
+        setFirebaseSessionState({
+          firebaseWorkspaceId: session.workspaceId,
+          firebaseSyncStatus: 'SYNCING',
+        });
+
+        if (session.ownerId !== user.uid && session.memberRole) {
+          switchActiveRole(session.memberRole, user.displayName || session.memberRole);
+        }
+
+        const cloudData = await loadWorkspaceStateFromFirestore(session.workspaceId);
+        if (!active) return;
+
+        if (cloudData) {
+          suppressCloudPushRef.current = true;
+          hydrateFromCloudData(cloudData);
+          lastPushedSignatureRef.current = buildDataSignature(
+            extractPersistedDataSlice(useAppStore.getState())
+          );
+          window.setTimeout(() => {
+            suppressCloudPushRef.current = false;
+          }, 200);
+        } else {
+          const freshSlice = extractPersistedDataSlice(useAppStore.getState());
+          lastPushedSignatureRef.current = buildDataSignature(freshSlice);
+          const nextRev = await syncWorkspaceStateToFirestore({
+            session,
+            user,
+            state: freshSlice,
+          });
+          if (cloudSessionRef.current) cloudSessionRef.current.syncRevision = nextRev;
+        }
+
+        setFirebaseSessionState({
+          firebaseSyncStatus: 'SYNCED',
+          firebaseLastSyncedAt: new Date().toISOString(),
+        });
+
+        unsubRevision = subscribeWorkspaceRevision(session.workspaceId, async (rev) => {
+          if (!cloudSessionRef.current || rev <= cloudSessionRef.current.syncRevision) return;
+          cloudSessionRef.current.syncRevision = rev;
+          try {
+            const remoteData = await loadWorkspaceStateFromFirestore(session.workspaceId);
+            if (remoteData && active) {
+              suppressCloudPushRef.current = true;
+              hydrateFromCloudData(remoteData);
+              lastPushedSignatureRef.current = buildDataSignature(
+                extractPersistedDataSlice(useAppStore.getState())
+              );
+              setFirebaseSessionState({
+                firebaseSyncStatus: 'SYNCED',
+                firebaseLastSyncedAt: new Date().toISOString(),
+              });
+              window.setTimeout(() => {
+                suppressCloudPushRef.current = false;
+              }, 200);
+            }
+          } catch {
+            // keep local state intact
+          }
+        });
+      } catch (err) {
+        console.warn('Sinkronisasi cloud gagal:', err);
+        if (active) {
+          setFirebaseSessionState({ firebaseSyncStatus: 'ERROR' });
+        }
+      }
+    });
+
+    const unsubStore = useAppStore.subscribe((state) => {
+      const session = cloudSessionRef.current;
+      const user = auth.currentUser;
+      if (!session || !user || suppressCloudPushRef.current) return;
+
+      const slice = extractPersistedDataSlice(state);
+      const nextSig = buildDataSignature(slice);
+      if (nextSig === lastPushedSignatureRef.current) return;
+
+      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = window.setTimeout(async () => {
+        const curSession = cloudSessionRef.current;
+        const curUser = auth.currentUser;
+        if (!curSession || !curUser || suppressCloudPushRef.current) return;
+        const latestSlice = extractPersistedDataSlice(useAppStore.getState());
+        const latestSig = buildDataSignature(latestSlice);
+        if (latestSig === lastPushedSignatureRef.current) return;
+
+        lastPushedSignatureRef.current = latestSig;
+        useAppStore.getState().setFirebaseSessionState({ firebaseSyncStatus: 'SYNCING' });
+        try {
+          const nextRev = await syncWorkspaceStateToFirestore({
+            session: curSession,
+            user: curUser,
+            state: latestSlice,
+          });
+          if (cloudSessionRef.current) cloudSessionRef.current.syncRevision = nextRev;
+          useAppStore.getState().setFirebaseSessionState({
+            firebaseSyncStatus: 'SYNCED',
+            firebaseLastSyncedAt: new Date().toISOString(),
+          });
+        } catch {
+          useAppStore.getState().setFirebaseSessionState({ firebaseSyncStatus: 'ERROR' });
+        }
+      }, 1800);
+    });
+
+    return () => {
+      active = false;
+      unsubAuth();
+      unsubStore();
+      if (unsubRevision) unsubRevision();
+      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    };
+  }, [setFirebaseSessionState, hydrateFromCloudData, switchActiveRole]);
 
   const renderPage = () => {
     switch (activePage) {
@@ -105,6 +384,7 @@ export default function App() {
       <CreateOrderModal />
       <OrderDetailModal />
       <OrderProgressModal />
+      <ShippingLabelModal />
       <CreateBusinessModal />
       <ToastContainer />
     </AppShell>

@@ -1,0 +1,167 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9._-]+$');
+    }
+
+    function isAdmin() {
+      return request.auth.token.email == 'fahrul.property@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    match /test/{docId} {
+      allow get: if isSignedIn();
+      allow list, write: if false;
+    }
+
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && (request.auth.uid == adminId || isAdmin());
+      allow list, write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      allow list: if isSignedIn() && resource.data.uid == request.auth.uid;
+      allow create: if isSignedIn() && request.auth.uid == userId &&
+        request.resource.data.keys().hasAll(['uid', 'email', 'displayName', 'defaultWorkspaceId', 'createdAt', 'updatedAt']) &&
+        request.resource.data.keys().hasOnly(['uid', 'email', 'displayName', 'defaultWorkspaceId', 'photoURL', 'createdAt', 'updatedAt']) &&
+        request.resource.data.uid == userId &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn() && request.auth.uid == userId &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'defaultWorkspaceId', 'photoURL', 'updatedAt']) &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isSignedIn() && isValidId(workspaceId) && (
+        resource.data.ownerId == request.auth.uid || isAdmin() ||
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+      );
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isSignedIn() && isValidId(workspaceId) &&
+        request.resource.data.keys().hasAll(['id', 'ownerId', 'name', 'activeBusinessId', 'createdAt', 'updatedAt']) &&
+        request.resource.data.keys().hasOnly(['id', 'ownerId', 'ownerEmail', 'name', 'activeBusinessId', 'syncRevision', 'createdAt', 'updatedAt']) &&
+        request.resource.data.id == workspaceId &&
+        request.resource.data.ownerId == request.auth.uid &&
+        request.resource.data.name is string && request.resource.data.name.size() >= 1 && request.resource.data.name.size() <= 120 &&
+        request.resource.data.createdAt == request.time &&
+        request.resource.data.updatedAt == request.time;
+      allow update: if isSignedIn() && isValidId(workspaceId) &&
+        (resource.data.ownerId == request.auth.uid || isAdmin()) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'activeBusinessId', 'syncRevision', 'updatedAt']) &&
+        request.resource.data.updatedAt == request.time;
+      allow delete: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && (
+          request.auth.uid == memberUid || isAdmin() ||
+          get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid ||
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+        );
+        allow list: if isSignedIn() && resource.data.workspaceId == workspaceId && (
+          isAdmin() ||
+          get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid ||
+          exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))
+        );
+        allow create: if isSignedIn() && isValidId(memberUid) &&
+          (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid) &&
+          request.resource.data.keys().hasAll(['uid', 'workspaceId', 'email', 'displayName', 'role', 'addedBy', 'createdAt', 'updatedAt']) &&
+          request.resource.data.keys().hasOnly(['uid', 'workspaceId', 'email', 'displayName', 'role', 'addedBy', 'createdAt', 'updatedAt']) &&
+          request.resource.data.uid == memberUid &&
+          request.resource.data.workspaceId == workspaceId &&
+          request.resource.data.role in ['Owner', 'Operations Lead', 'CS & Order Admin', 'Marketing Specialist', 'Finance Officer'] &&
+          request.resource.data.addedBy == request.auth.uid &&
+          request.resource.data.createdAt == request.time &&
+          request.resource.data.updatedAt == request.time;
+        allow update: if isSignedIn() &&
+          (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt']) &&
+          request.resource.data.role in ['Owner', 'Operations Lead', 'CS & Order Admin', 'Marketing Specialist', 'Finance Officer'] &&
+          request.resource.data.updatedAt == request.time;
+        allow delete: if isSignedIn() && (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid);
+      }
+
+      match /orders/{orderId} {
+        function isTerminalOrderStatus(st) {
+          return st in ['COMPLETED', 'CANCELLED', 'REFUNDED'];
+        }
+        allow get: if isSignedIn() && (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)));
+        allow list: if isSignedIn() && resource.data.workspaceId == workspaceId && (isAdmin() || resource.data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)));
+        allow create: if isSignedIn() && isValidId(orderId) &&
+          (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.role in ['Owner', 'Operations Lead', 'CS & Order Admin', 'Finance Officer']) &&
+          request.resource.data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'businessId', 'orderNumber', 'fulfillmentStatus', 'totalOrderValue', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'businessId', 'orderNumber', 'fulfillmentStatus', 'totalOrderValue', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.id == orderId &&
+          request.resource.data.workspaceId == workspaceId &&
+          request.resource.data.totalOrderValue is number && request.resource.data.totalOrderValue >= 0 &&
+          request.resource.data.payloadJson is string && request.resource.data.payloadJson.size() <= 200000 &&
+          request.resource.data.updatedAt == request.time;
+        allow update: if isSignedIn() &&
+          (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.role in ['Owner', 'Operations Lead', 'CS & Order Admin', 'Finance Officer']) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['businessId', 'orderNumber', 'fulfillmentStatus', 'totalOrderValue', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.payloadJson is string && request.resource.data.payloadJson.size() <= 200000 &&
+          (!isTerminalOrderStatus(resource.data.fulfillmentStatus) || request.resource.data.fulfillmentStatus == resource.data.fulfillmentStatus || (resource.data.fulfillmentStatus == 'COMPLETED' && request.resource.data.fulfillmentStatus in ['RETURNED', 'REFUNDED', 'DISPUTED'])) &&
+          request.resource.data.updatedAt == request.time;
+        allow delete: if isSignedIn() && (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid);
+      }
+
+      match /transactions/{txId} {
+        function canManageFinance() {
+          return isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.role in ['Owner', 'Finance Officer'];
+        }
+        allow get: if isSignedIn() && (canManageFinance() || get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.role == 'Operations Lead');
+        allow list: if isSignedIn() && resource.data.workspaceId == workspaceId && (canManageFinance() || get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.role == 'Operations Lead');
+        allow create: if isSignedIn() && isValidId(txId) && canManageFinance() &&
+          request.resource.data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'businessId', 'entityType', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'businessId', 'entityType', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.id == txId &&
+          request.resource.data.workspaceId == workspaceId &&
+          request.resource.data.entityType == 'transaction' &&
+          request.resource.data.payloadJson is string && request.resource.data.payloadJson.size() <= 450000 &&
+          request.resource.data.updatedAt == request.time;
+        allow update: if isSignedIn() && canManageFinance() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['businessId', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.payloadJson is string && request.resource.data.payloadJson.size() <= 450000 &&
+          request.resource.data.updatedAt == request.time;
+        allow delete: if isSignedIn() && (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid);
+      }
+
+      match /{subcol}/{docId} {
+        allow get: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets'] &&
+          (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)));
+        allow list: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets'] &&
+          resource.data.workspaceId == workspaceId &&
+          (isAdmin() || resource.data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)));
+        allow create: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets'] &&
+          isValidId(docId) &&
+          (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))) &&
+          request.resource.data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'businessId', 'entityType', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'businessId', 'entityType', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.id == docId &&
+          request.resource.data.workspaceId == workspaceId &&
+          request.resource.data.payloadJson is string && request.resource.data.payloadJson.size() <= 450000 &&
+          request.resource.data.updatedAt == request.time;
+        allow update: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets'] &&
+          (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['businessId', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.payloadJson is string && request.resource.data.payloadJson.size() <= 450000 &&
+          request.resource.data.updatedAt == request.time;
+        allow delete: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets'] &&
+          (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid);
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import fs from 'fs';
 import express from 'express';
 import http from 'http';
 import path from 'path';
@@ -18,6 +19,7 @@ import {
   getRajaOngkirStatus,
   isRajaOngkirConfigured,
   queryRajaOngkirCost,
+  queryRajaOngkirWaybill,
 } from './server/logistics/rajaongkir';
 import { RAJAONGKIR_CITIES, SupportedCourierCode } from './src/utils/rajaongkir';
 
@@ -43,7 +45,46 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
-const inboundWebhookBuffer: InboundWebhookMessage[] = [];
+const WEBHOOK_DATA_DIR = path.resolve(__dirname, 'server', 'data');
+const WEBHOOK_STORE_PATH = path.join(WEBHOOK_DATA_DIR, 'webhooks.json');
+
+function loadPersistedWebhooks(): InboundWebhookMessage[] {
+  try {
+    if (!fs.existsSync(WEBHOOK_STORE_PATH)) return [];
+    const raw = fs.readFileSync(WEBHOOK_STORE_PATH, 'utf-8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 200) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePersistedWebhooks(items: InboundWebhookMessage[]) {
+  try {
+    fs.mkdirSync(WEBHOOK_DATA_DIR, { recursive: true });
+    fs.writeFileSync(WEBHOOK_STORE_PATH, JSON.stringify(items.slice(0, 200), null, 2), 'utf-8');
+  } catch (err) {
+    console.warn('Gagal menulis webhooks.json:', err);
+  }
+}
+
+const inboundWebhookBuffer: InboundWebhookMessage[] = loadPersistedWebhooks();
+const sseClients = new Set<express.Response>();
+
+function recordAndBroadcastWebhook(msg: InboundWebhookMessage) {
+  inboundWebhookBuffer.unshift(msg);
+  if (inboundWebhookBuffer.length > 200) inboundWebhookBuffer.length = 200;
+  savePersistedWebhooks(inboundWebhookBuffer);
+
+  const payload = `event: inbound\ndata: ${JSON.stringify(msg)}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.write(payload);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
 
 app.get('/api/health', (_req, res) => {
   const ai = getGeminiClient();
@@ -74,17 +115,15 @@ app.get('/api/logistics/rajaongkir/cities', (req, res) => {
 });
 
 app.post('/api/logistics/rajaongkir/cost', async (req, res) => {
-  const {
-    originCityId,
-    destinationCityId,
-    weightGrams = 500,
-    courier = 'ALL',
-  } = (req.body || {}) as {
+  const body = (req.body || {}) as {
     originCityId?: string;
     destinationCityId?: string;
     weightGrams?: number;
     courier?: SupportedCourierCode | 'ALL';
+    courierCode?: SupportedCourierCode | 'ALL';
   };
+  const { originCityId, destinationCityId, weightGrams = 500 } = body;
+  const resolvedCourier = body.courier || body.courierCode || 'ALL';
 
   if (!originCityId || !destinationCityId) {
     res.status(400).json({
@@ -98,6 +137,25 @@ app.post('/api/logistics/rajaongkir/cost', async (req, res) => {
     originCityId,
     destinationCityId,
     weightGrams: Number(weightGrams) || 500,
+    courier: resolvedCourier,
+  });
+  res.json(result);
+});
+
+app.post('/api/logistics/rajaongkir/waybill', async (req, res) => {
+  const { waybill, courier } = (req.body || {}) as {
+    waybill?: string;
+    courier?: string;
+  };
+  if (!waybill || typeof waybill !== 'string' || !waybill.trim()) {
+    res.status(400).json({
+      error: 'MISSING_WAYBILL',
+      message: 'Nomor resi pengiriman wajib diisi.',
+    });
+    return;
+  }
+  const result = await queryRajaOngkirWaybill({
+    waybill: waybill.trim(),
     courier,
   });
   res.json(result);
@@ -204,8 +262,7 @@ app.post('/api/webhooks/fonnte', (req, res) => {
     res.status(400).json({ ok: false, message: 'Payload webhook Fonnte tidak lengkap.' });
     return;
   }
-  inboundWebhookBuffer.unshift(parsed);
-  if (inboundWebhookBuffer.length > 50) inboundWebhookBuffer.length = 50;
+  recordAndBroadcastWebhook(parsed);
   res.json({ ok: true, received: parsed });
 });
 
@@ -223,14 +280,37 @@ app.get('/api/webhooks/whatsapp-cloud', (req, res) => {
 app.post('/api/webhooks/whatsapp-cloud', (req, res) => {
   const parsed = whatsappCloudAdapter.parseInboundWebhook(req.body);
   if (parsed) {
-    inboundWebhookBuffer.unshift(parsed);
-    if (inboundWebhookBuffer.length > 50) inboundWebhookBuffer.length = 50;
+    recordAndBroadcastWebhook(parsed);
   }
   res.json({ ok: true, received: parsed });
 });
 
 app.get('/api/communication/inbound', (_req, res) => {
   res.json({ items: inboundWebhookBuffer });
+});
+
+app.get('/api/communication/stream', (req, res) => {
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.flushHeaders?.();
+
+  res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, buffered: inboundWebhookBuffer.length })}\n\n`);
+  sseClients.add(res);
+
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(': ping\n\n');
+    } catch {
+      clearInterval(heartbeat);
+      sseClients.delete(res);
+    }
+  }, 25000);
+
+  req.on('close', () => {
+    clearInterval(heartbeat);
+    sseClients.delete(res);
+  });
 });
 
 app.post('/api/ai/chat', async (req, res) => {
@@ -258,6 +338,7 @@ app.post('/api/ai/chat', async (req, res) => {
     const systemInstruction = `Kamu adalah Asisten Bisnis AI untuk Dropship OS (fokus pasar Indonesia, mata uang IDR / Rupiah).
 Jawab dalam Bahasa Indonesia yang ringkas, profesional, berbasis data aktual yang diberikan pada konteks bisnis berikut.
 Jangan mengarang angka di luar konteks. Bedakan antara laba kotor (gross profit) dan estimasi laba bersih (net profit).
+Analisis juga metrik lanjutan jika tersedia di konteks: ROAS kampanye iklan per kanal (campaignRoasByChannel & adPausedRecommendations), tingkat retur/RTS COD per kota & ekspedisi (codRtsByCity & codRtsByCourier), varian stok menipis (lowStockVariants), dan produk bermargin tipis/minus (thinOrNegativeMarginProducts) untuk memberikan rekomendasi praktis kapan menaikkan harga, mengganti supplier, atau menjeda iklan boncos.
 Jika user meminta aksi sensitif (transaksi keuangan, ubah harga massal, kirim pesan ke supplier, refund, atau batalkan pesanan), usulkan aksi melalui field suggestedAction agar user mengkonfirmasi secara eksplisit sebelum dieksekusi.
 
 KONTEKS BISNIS AKTUAL:

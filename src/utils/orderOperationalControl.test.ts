@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { getStageOperationalControlSpec } from './orderOperationalControl';
+import {
+  canAdvanceWizardStep,
+  getMaxUnlockedWizardStepIndex,
+  getStageOperationalControlSpec,
+  isWizardStepLocked,
+} from './orderOperationalControl';
 import type { Order, Product, Supplier } from '../types/domain';
 
 const supplier: Supplier = {
@@ -345,3 +350,170 @@ test('SHIPPED, DELIVERED, COMPLETED, and FAILED DELIVERY return tailored workflo
   assert.ok(failedSpec.allowedNextStatuses.includes('RETURNED'));
 });
 
+test('wizard step progression blocks advancing past pending or blocked steps until done', () => {
+  const incompleteNew = makeOrder({
+    fulfillmentStatus: 'NEW',
+    shippingAddress: 'Jakarta',
+    shippingProvider: '',
+  });
+  const newSpec = getStageOperationalControlSpec({
+    order: incompleteNew,
+    allBusinessOrders: [incompleteNew],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+  });
+  assert.equal(canAdvanceWizardStep(newSpec.workflowSteps[0]), false);
+  assert.equal(getMaxUnlockedWizardStepIndex(newSpec.workflowSteps), 0);
+  assert.equal(isWizardStepLocked(newSpec.workflowSteps, 0), false);
+  assert.equal(isWizardStepLocked(newSpec.workflowSteps, 1), true);
+  assert.equal(isWizardStepLocked(newSpec.workflowSteps, 3), true);
+
+  const verOrder = makeOrder({ fulfillmentStatus: 'VERIFICATION' });
+  const verSpec1 = getStageOperationalControlSpec({
+    order: verOrder,
+    allBusinessOrders: [verOrder],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+  });
+  assert.equal(getMaxUnlockedWizardStepIndex(verSpec1.workflowSteps), 0);
+  assert.equal(isWizardStepLocked(verSpec1.workflowSteps, 1), true);
+
+  const verAfterStep1 = makeOrder({
+    fulfillmentStatus: 'VERIFICATION',
+    verificationChecklist: {
+      payment: true,
+      duplicate_customer: false,
+      address_courier: false,
+      supplier_stock: false,
+      margin: false,
+    },
+    verificationEvidence: {
+      payment: {
+        key: 'payment',
+        verified: true,
+        method: 'AUTO_GATEWAY',
+        executedBy: 'Admin',
+        executedAt: '2026-12-12T09:10:00Z',
+        evidenceRef: 'PAY-001',
+        summary: 'Lunas',
+      },
+    },
+  });
+  const verSpec2 = getStageOperationalControlSpec({
+    order: verAfterStep1,
+    allBusinessOrders: [verAfterStep1],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+  });
+  assert.equal(canAdvanceWizardStep(verSpec2.workflowSteps[0]), true);
+  assert.equal(canAdvanceWizardStep(verSpec2.workflowSteps[1]), false);
+  assert.equal(getMaxUnlockedWizardStepIndex(verSpec2.workflowSteps), 1);
+  assert.equal(isWizardStepLocked(verSpec2.workflowSteps, 0), false);
+  assert.equal(isWizardStepLocked(verSpec2.workflowSteps, 1), false);
+  assert.equal(isWizardStepLocked(verSpec2.workflowSteps, 2), true);
+  assert.equal(isWizardStepLocked(verSpec2.workflowSteps, 5), true);
+
+  // Optional steps do not trap progression when prior required step is done
+  const completeNew = makeOrder({ fulfillmentStatus: 'NEW' });
+  const completeNewSpec = getStageOperationalControlSpec({
+    order: completeNew,
+    allBusinessOrders: [completeNew],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+  });
+  assert.equal(canAdvanceWizardStep(completeNewSpec.workflowSteps[0]), true);
+  assert.equal(canAdvanceWizardStep(completeNewSpec.workflowSteps[1]), true);
+  assert.equal(getMaxUnlockedWizardStepIndex(completeNewSpec.workflowSteps), 3);
+  assert.equal(isWizardStepLocked(completeNewSpec.workflowSteps, 3), false);
+});
+
+test('wizardStepResets and stageResetTimestamps revert done steps to pending and re-lock downstream steps', () => {
+  const verifiedNewOrder = makeOrder({
+    fulfillmentStatus: 'NEW',
+    wizardStepResets: {
+      'step-new-data': '2026-12-12T10:00:00.000Z',
+    },
+    operationalLogs: [
+      {
+        id: 'op-1',
+        stage: 'NEW',
+        actionCode: 'WA_KIRIM_INVOICE',
+        label: 'Kirim WA Invoice',
+        actor: 'Owner',
+        timestamp: '2026-12-12T09:30:00.000Z',
+        detail: 'Terkirim',
+        targetParty: 'CUSTOMER',
+      },
+    ],
+  });
+
+  const specAfterReset = getStageOperationalControlSpec({
+    order: verifiedNewOrder,
+    allBusinessOrders: [verifiedNewOrder],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+  });
+
+  assert.equal(specAfterReset.workflowSteps[0].status, 'pending');
+  assert.equal(specAfterReset.canAdvancePrimary, false);
+  assert.equal(isWizardStepLocked(specAfterReset.workflowSteps, 1), true);
+  assert.equal(isWizardStepLocked(specAfterReset.workflowSteps, 3), true);
+
+  // Stage-level reset invalidates prior WA logs until a newer log arrives after reset timestamp
+  const stageResetOrder = makeOrder({
+    fulfillmentStatus: 'NEW',
+    stageResetTimestamps: {
+      NEW: '2026-12-12T10:00:00.000Z',
+    },
+    operationalLogs: [
+      {
+        id: 'op-old',
+        stage: 'NEW',
+        actionCode: 'WA_KIRIM_INVOICE',
+        label: 'Kirim WA Invoice',
+        actor: 'Owner',
+        timestamp: '2026-12-12T09:30:00.000Z',
+        detail: 'Lama',
+        targetParty: 'CUSTOMER',
+      },
+    ],
+  });
+  const stageResetSpec = getStageOperationalControlSpec({
+    order: stageResetOrder,
+    allBusinessOrders: [stageResetOrder],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+  });
+  assert.equal(stageResetSpec.workflowSteps[1].status, 'optional');
+
+  const reExecutedOrder = makeOrder({
+    ...stageResetOrder,
+    operationalLogs: [
+      {
+        id: 'op-new',
+        stage: 'NEW',
+        actionCode: 'WA_KIRIM_INVOICE',
+        label: 'Kirim WA Invoice',
+        actor: 'Owner',
+        timestamp: '2026-12-12T10:05:00.000Z',
+        detail: 'Baru',
+        targetParty: 'CUSTOMER',
+      },
+      ...(stageResetOrder.operationalLogs || []),
+    ],
+  });
+  const reExecutedSpec = getStageOperationalControlSpec({
+    order: reExecutedOrder,
+    allBusinessOrders: [reExecutedOrder],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+  });
+  assert.equal(reExecutedSpec.workflowSteps[1].status, 'done');
+});

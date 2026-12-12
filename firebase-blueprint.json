@@ -1,0 +1,156 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and default workspace pointer.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "defaultWorkspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "defaultWorkspaceId", "createdAt", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Multi-device Dropship OS workspace root owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "activeBusinessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "syncRevision": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "activeBusinessId", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Team RBAC membership binding a Firebase Auth UID to an operational Dropship OS role.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": {
+          "type": "string",
+          "enum": ["Owner", "Operations Lead", "CS & Order Admin", "Marketing Specialist", "Finance Officer"]
+        },
+        "addedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "workspaceId", "email", "displayName", "role", "addedBy", "createdAt", "updatedAt"]
+    },
+    "OrderRecord": {
+      "title": "OrderRecord",
+      "description": "Synced customer order document stored under a workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "orderNumber": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "fulfillmentStatus": {
+          "type": "string",
+          "enum": [
+            "NEW",
+            "VERIFICATION",
+            "VERIFIED",
+            "WAITING FOR SUPPLIER",
+            "SUPPLIER PROCESSING",
+            "READY TO SHIP",
+            "SHIPPED",
+            "DELIVERED",
+            "COMPLETED",
+            "CANCELLED",
+            "FAILED DELIVERY",
+            "RETURNED",
+            "REFUNDED",
+            "DISPUTED"
+          ]
+        },
+        "totalOrderValue": { "type": "number" },
+        "payloadJson": { "type": "string", "maxLength": 200000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "ownerId", "businessId", "orderNumber", "fulfillmentStatus", "totalOrderValue", "payloadJson", "updatedAt"]
+    },
+    "CatalogSupplierEntity": {
+      "title": "CatalogSupplierEntity",
+      "description": "Synced entity for products, suppliers, customers, purchaseOrders, shipments, transactions, or webhooks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "workspaceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entityType": {
+          "type": "string",
+          "enum": ["product", "supplier", "customer", "purchaseOrder", "shipment", "transaction", "webhook", "bucket"]
+        },
+        "payloadJson": { "type": "string", "maxLength": 450000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "workspaceId", "ownerId", "businessId", "entityType", "payloadJson", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User profile document keyed by Firebase Auth UID."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": "Workspace",
+      "description": "Workspace root document owned by a user."
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": "WorkspaceMember",
+      "description": "Team RBAC member assignment inside a workspace."
+    },
+    "/workspaces/{workspaceId}/orders/{orderId}": {
+      "schema": "OrderRecord",
+      "description": "Synced orders under the workspace."
+    },
+    "/workspaces/{workspaceId}/products/{productId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Synced products under the workspace."
+    },
+    "/workspaces/{workspaceId}/suppliers/{supplierId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Synced suppliers under the workspace."
+    },
+    "/workspaces/{workspaceId}/customers/{customerId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Synced customers under the workspace."
+    },
+    "/workspaces/{workspaceId}/purchaseOrders/{poId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Synced purchase orders under the workspace."
+    },
+    "/workspaces/{workspaceId}/shipments/{shipmentId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Synced shipments under the workspace."
+    },
+    "/workspaces/{workspaceId}/transactions/{txId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Synced financial transactions under the workspace (Owner & Finance Officer write)."
+    },
+    "/workspaces/{workspaceId}/webhooks/{webhookId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Persisted inbound WhatsApp webhook events under the workspace."
+    },
+    "/workspaces/{workspaceId}/buckets/{bucketId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Bounded configuration & operational module state buckets (businesses, channels, campaigns, inbox, team, automation)."
+    }
+  }
+}

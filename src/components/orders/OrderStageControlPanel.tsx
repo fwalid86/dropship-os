@@ -29,7 +29,10 @@ import {
   WaIntentCategory,
 } from '../../types/domain';
 import {
+  canAdvanceWizardStep,
+  getMaxUnlockedWizardStepIndex,
   getStageOperationalControlSpec,
+  isWizardStepLocked,
   StageWorkflowStep,
 } from '../../utils/orderOperationalControl';
 import { getDeterministicUniqueCode } from '../../utils/paymentValidationAutomation';
@@ -110,13 +113,18 @@ export function OrderStageControlPanel({
     [order, inspectedStage, allBusinessOrders, customer, suppliers, products, purchaseOrders]
   );
 
+  const maxUnlockedStepIdx = useMemo(
+    () => getMaxUnlockedWizardStepIndex(spec.workflowSteps),
+    [spec.workflowSteps]
+  );
+
   // Pick the first incomplete step (pending or blocked) as default active wizard step
   const defaultStepIdx = useMemo(() => {
     const idx = spec.workflowSteps.findIndex(
       (s) => s.status === 'pending' || s.status === 'blocked'
     );
-    return idx >= 0 ? idx : 0;
-  }, [spec.workflowSteps]);
+    return idx >= 0 ? Math.min(idx, maxUnlockedStepIdx) : 0;
+  }, [spec.workflowSteps, maxUnlockedStepIdx]);
 
   const [activeStepIdx, setActiveStepIdx] = useState<number>(defaultStepIdx);
 
@@ -124,7 +132,11 @@ export function OrderStageControlPanel({
     setActiveStepIdx(defaultStepIdx);
   }, [order.id, inspectedStage, defaultStepIdx]);
 
-  const safeStepIdx = Math.min(activeStepIdx, Math.max(0, spec.workflowSteps.length - 1));
+  const safeStepIdx = Math.min(
+    activeStepIdx,
+    maxUnlockedStepIdx,
+    Math.max(0, spec.workflowSteps.length - 1)
+  );
   const activeStep = spec.workflowSteps[safeStepIdx];
 
   const primarySupplierId = order.items[0]?.supplierId;
@@ -173,7 +185,9 @@ export function OrderStageControlPanel({
   const completedStepsCount = spec.workflowSteps.filter((s) => s.status === 'done').length;
   const totalSteps = spec.workflowSteps.length;
   const stepProgressPct =
-    totalSteps > 0 ? Math.round(((safeStepIdx + 1) / totalSteps) * 100) : 100;
+    totalSteps > 0 ? Math.round((completedStepsCount / totalSteps) * 100) : 100;
+  const canGoNextStep =
+    Boolean(activeStep) && safeStepIdx < totalSteps - 1 && canAdvanceWizardStep(activeStep);
 
   const originCity = useMemo(
     () => findRajaOngkirCity(supplier?.city || 'Bandung'),
@@ -1272,7 +1286,7 @@ export function OrderStageControlPanel({
               {primaryNext && (
                 <Button
                   size="sm"
-                  disabled={!spec.canAdvancePrimary}
+                  disabled={!spec.canAdvancePrimary || safeStepIdx > maxUnlockedStepIdx}
                   onClick={() => {
                     if (
                       primaryNext === 'SHIPPED' &&
@@ -1407,21 +1421,35 @@ export function OrderStageControlPanel({
           const isDone = step.status === 'done';
           const isBlocked = step.status === 'blocked';
           const isPending = step.status === 'pending';
+          const isLocked = isWizardStepLocked(spec.workflowSteps, idx);
+          const displayStatusLabel =
+            isLocked && !isDone && !isBlocked ? 'Terkunci' : step.statusLabel;
 
           return (
             <button
               key={step.id}
               type="button"
+              disabled={isLocked}
+              aria-disabled={isLocked}
+              title={
+                isLocked
+                  ? 'Selesaikan langkah sebelumnya hingga done terlebih dahulu'
+                  : undefined
+              }
               data-testid={`wizard-tab-${step.controlType}`}
-              onClick={() => setActiveStepIdx(idx)}
-              className={`text-left p-2.5 rounded-lg border transition-colors cursor-pointer flex flex-col justify-between gap-1.5 ${
-                isCurrent
-                  ? 'bg-blue-600/10 border-blue-500 ring-1 ring-blue-500/40'
-                  : isDone
-                    ? 'bg-emerald-500/5 border-emerald-500/30 hover:border-emerald-500/60'
-                    : isBlocked
-                      ? 'bg-slate-100/70 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800'
-                      : 'bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 hover:border-slate-400'
+              onClick={() => {
+                if (!isLocked) setActiveStepIdx(idx);
+              }}
+              className={`text-left p-2.5 rounded-lg border transition-colors flex flex-col justify-between gap-1.5 ${
+                isLocked
+                  ? 'bg-slate-100/70 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 opacity-60 cursor-not-allowed'
+                  : isCurrent
+                    ? 'bg-blue-600/10 border-blue-500 ring-1 ring-blue-500/40 cursor-pointer'
+                    : isDone
+                      ? 'bg-emerald-500/5 border-emerald-500/30 hover:border-emerald-500/60 cursor-pointer'
+                      : isBlocked
+                        ? 'bg-slate-100/70 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 cursor-pointer'
+                        : 'bg-white dark:bg-slate-950 border-slate-200 dark:border-slate-800 hover:border-slate-400 cursor-pointer'
               }`}
             >
               <div className="flex items-start justify-between gap-1.5">
@@ -1429,7 +1457,7 @@ export function OrderStageControlPanel({
                   className={`w-5 h-5 shrink-0 rounded-md flex items-center justify-center text-[10px] font-mono font-bold ${
                     isDone
                       ? 'bg-emerald-600 text-white'
-                      : isBlocked
+                      : isLocked || isBlocked
                         ? 'bg-slate-200 dark:bg-slate-800 text-slate-500'
                         : isCurrent || isPending
                           ? 'bg-blue-600 text-white'
@@ -1438,7 +1466,7 @@ export function OrderStageControlPanel({
                 >
                   {isDone ? (
                     <Check className="w-3 h-3" />
-                  ) : isBlocked ? (
+                  ) : isLocked || isBlocked ? (
                     <Lock className="w-2.5 h-2.5" />
                   ) : (
                     step.stepNumber
@@ -1448,14 +1476,14 @@ export function OrderStageControlPanel({
                   className={`text-[10px] font-mono leading-tight text-right ${
                     isDone
                       ? 'text-emerald-600 dark:text-emerald-400'
-                      : isBlocked
+                      : isLocked || isBlocked
                         ? 'text-rose-500 dark:text-rose-400'
                         : isPending
                           ? 'text-amber-600 dark:text-amber-400'
                           : 'text-slate-400'
                   }`}
                 >
-                  {step.statusLabel}
+                  {displayStatusLabel}
                 </span>
               </div>
               <div className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 leading-snug">
@@ -1521,6 +1549,19 @@ export function OrderStageControlPanel({
             </div>
           )}
 
+          {/* Lock notice when current step is not yet done */}
+          {safeStepIdx < totalSteps - 1 && !canAdvanceWizardStep(activeStep) && (
+            <div
+              data-testid="wizard-step-lock-notice"
+              className="flex items-center gap-1.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+            >
+              <Lock className="w-3 h-3 shrink-0" />
+              <span>
+                Selesaikan langkah ini hingga berstatus selesai (done) sebelum lanjut ke langkah berikutnya.
+              </span>
+            </div>
+          )}
+
           {/* Wizard Navigation Footer */}
           <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
             <Button
@@ -1534,7 +1575,7 @@ export function OrderStageControlPanel({
             </Button>
 
             <div className="flex flex-wrap items-center gap-2">
-              {defaultStepIdx !== safeStepIdx && (
+              {defaultStepIdx !== safeStepIdx && defaultStepIdx <= maxUnlockedStepIdx && (
                 <Button
                   size="sm"
                   variant="ghost"
@@ -1546,10 +1587,23 @@ export function OrderStageControlPanel({
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={safeStepIdx >= totalSteps - 1}
-                onClick={() => setActiveStepIdx((i) => Math.min(totalSteps - 1, i + 1))}
+                data-testid="wizard-next-step-btn"
+                disabled={!canGoNextStep}
+                title={
+                  safeStepIdx < totalSteps - 1 && !canAdvanceWizardStep(activeStep)
+                    ? 'Selesaikan langkah ini terlebih dahulu sebelum lanjut'
+                    : undefined
+                }
+                onClick={() => {
+                  if (!canGoNextStep) return;
+                  setActiveStepIdx((i) => Math.min(maxUnlockedStepIdx, totalSteps - 1, i + 1));
+                }}
               >
-                <span>Langkah Berikutnya</span>
+                <span>
+                  {activeStep.status === 'optional' && safeStepIdx < totalSteps - 1
+                    ? 'Langkah Berikutnya (Opsional)'
+                    : 'Langkah Berikutnya'}
+                </span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </Button>
             </div>

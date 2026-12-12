@@ -14,13 +14,17 @@ import {
   CommunicationPartyType,
   ContentCalendarItem,
   Conversation,
+  CreateOrderLineInput,
   Customer,
   DomainEvent,
   DomainEventType,
   DropshipStateData,
   FinanceTransaction,
+  ForwardedMessageOrigin,
+  MutationReconciliationMatch,
   NavPage,
   Order,
+  OrderItem,
   OrderOperationalActionRecord,
   OrderPaymentMethod,
   OrderRajaOngkirCheck,
@@ -30,21 +34,34 @@ import {
   PaymentAutomationRunLog,
   Product,
   PurchaseOrder,
+  RtsResolutionInput,
   SalesChannel,
   Supplier,
+  SupplierPriceHistory,
+  TeamRole,
   TeamTask,
   ToastMessage,
   VerificationCheckKey,
   VerificationExecutionMethod,
   WaIntentCategory,
+  WaybillTrackingResult,
   WhatsAppProviderId,
   WorldConfiguration,
 } from '../types/domain';
 import {
   calculateLevelFromXp,
   canAwardXpForEvent,
+  canCancelOrderAtStage,
+  canRollbackOrderToStage,
   isValidOrderTransition,
+  ORDER_WORKFLOW_SEQUENCE,
 } from '../utils/businessLogic';
+import { buildForwardedMessageText } from '../utils/chatForwarding';
+import {
+  getVerificationKeyForStepControl,
+  StageStepControlType,
+} from '../utils/orderOperationalControl';
+import { ORDER_STATUS_META } from '../utils/formatters';
 import {
   DEFAULT_COMMUNICATION_CONFIG,
   normalizeIndonesianPhone,
@@ -73,16 +90,32 @@ import {
   DEFAULT_AI_CHAT_AGENT_CONFIG,
   isConversationAiActive,
 } from '../utils/aiChatAgent';
+import { hasAllSuppliersCoveredByPo } from '../utils/multiSkuOrder';
+import { detectSupplierPriceAndMarginChanges } from '../utils/priceAlert';
+import { getRolePermissions } from '../utils/rbac';
+import { calculateRtsLossSummary } from '../utils/reconciliation';
 
 interface AppUiState {
   activePage: NavPage;
   selectedSupplierId: string | null;
   selectedOrderId: string | null;
   selectedProgressOrderId: string | null;
+  selectedLabelOrderId: string | null;
   selectedCustomerId: string | null;
   selectedPoId: string | null;
   selectedHubSupplierId: string;
   selectedConversationId: string | null;
+  activeRole: TeamRole;
+  activeOperatorName: string;
+  firebaseUserInfo: {
+    uid: string;
+    email: string;
+    displayName: string;
+    photoURL?: string;
+  } | null;
+  firebaseWorkspaceId: string | null;
+  firebaseSyncStatus: 'OFFLINE' | 'SYNCING' | 'SYNCED' | 'ERROR';
+  firebaseLastSyncedAt: string | null;
   serverAiAvailable: boolean;
   theme: 'dark' | 'light';
   sidebarCollapsed: boolean;
@@ -98,10 +131,19 @@ interface AppStore extends DropshipStateData, AppUiState {
   setSelectedSupplierId: (id: string | null) => void;
   setSelectedOrderId: (id: string | null) => void;
   setSelectedProgressOrderId: (id: string | null) => void;
+  setSelectedLabelOrderId: (id: string | null) => void;
   setSelectedCustomerId: (id: string | null) => void;
   setSelectedPoId: (id: string | null) => void;
   setSelectedHubSupplierId: (supplierId: string) => void;
   setSelectedConversationId: (id: string | null) => void;
+  switchActiveRole: (role: TeamRole, operatorName?: string) => void;
+  setFirebaseSessionState: (patch: {
+    firebaseUserInfo?: AppUiState['firebaseUserInfo'];
+    firebaseWorkspaceId?: string | null;
+    firebaseSyncStatus?: AppUiState['firebaseSyncStatus'];
+    firebaseLastSyncedAt?: string | null;
+  }) => void;
+  hydrateFromCloudData: (data: Partial<DropshipStateData>) => void;
   setServerAiAvailable: (available: boolean) => void;
   toggleTheme: () => void;
   setTheme: (theme: 'dark' | 'light') => void;
@@ -127,7 +169,7 @@ interface AppStore extends DropshipStateData, AppUiState {
   deleteProduct: (id: string) => void;
 
   // Customer CRUD
-  addCustomer: (input: Omit<Customer, 'id' | 'businessId' | 'createdAt'>) => void;
+  addCustomer: (input: Omit<Customer, 'id' | 'businessId' | 'createdAt'>) => Customer;
   updateCustomer: (id: string, patch: Partial<Customer>) => void;
   addCustomerNote: (customerId: string, content: string, type: 'NOTE' | 'COMPLAINT' | 'FOLLOW_UP') => void;
 
@@ -135,19 +177,45 @@ interface AppStore extends DropshipStateData, AppUiState {
   createOrder: (input: {
     customerId: string;
     channelId: string;
-    productId: string;
-    variantId: string;
-    supplierId: string;
-    quantity: number;
+    productId?: string;
+    variantId?: string;
+    supplierId?: string;
+    quantity?: number;
+    items?: CreateOrderLineInput[];
     discount?: number;
     shippingFeeCharged: number;
     shippingProvider: string;
     notes?: string;
+    shippingAddressOverride?: string;
     paymentStatus: Order['paymentStatus'];
     paymentMethod?: OrderPaymentMethod;
     rajaongkirCheck?: OrderRajaOngkirCheck;
   }) => Order | null;
   advanceOrderStatus: (orderId: string, nextStatus: OrderStatus, note?: string, trackingNumber?: string) => boolean;
+  rollbackOrderStage: (
+    orderId: string,
+    targetStage: OrderStatus,
+    options?: { rerun?: boolean; note?: string }
+  ) => boolean;
+  cancelOrderStage: (orderId: string, note?: string) => boolean;
+  resetOrderStageWizard: (
+    orderId: string,
+    stage: OrderStatus,
+    options?: { note?: string }
+  ) => boolean;
+  rerunOrderStageWizard: (orderId: string, stage: OrderStatus) => boolean;
+  resetWizardStep: (
+    orderId: string,
+    stage: OrderStatus,
+    stepId: string,
+    controlType: StageStepControlType
+  ) => boolean;
+  rerunWizardStep: (
+    orderId: string,
+    stage: OrderStatus,
+    stepId: string,
+    controlType: StageStepControlType
+  ) => boolean;
   updateOrderNotes: (orderId: string, internalNotes: string) => void;
   updateOrderLogistics: (
     orderId: string,
@@ -163,7 +231,10 @@ interface AppStore extends DropshipStateData, AppUiState {
     applyToOrderShipping?: boolean
   ) => void;
   switchOrderSupplier: (orderId: string, newSupplierId: string) => boolean;
-  confirmCustomerPaymentClaim: (orderId: string, approved: boolean, note?: string) => void;
+  confirmCustomerPaymentClaim: (orderId: string, approved: boolean, note?: string) => boolean;
+  recordOrderRtsReturn: (orderId: string, input: RtsResolutionInput) => boolean;
+  reconcileBankMutations: (matches: MutationReconciliationMatch[]) => number;
+  syncWaybillTracking: (orderId: string, result: WaybillTrackingResult) => void;
   executeVerificationProcess: (
     orderId: string,
     targetKey: VerificationCheckKey | 'ALL_ELIGIBLE',
@@ -236,7 +307,22 @@ interface AppStore extends DropshipStateData, AppUiState {
     templateName?: string;
     templateVariables?: string[];
     markWaVerification?: 'COD_CONFIRM' | 'SUPPLIER_STOCK';
+    forwardedFrom?: ForwardedMessageOrigin;
+    suppressToast?: boolean;
+    preserveSelectedConversation?: boolean;
   }) => Promise<{ ok: boolean; mode: 'LIVE' | 'SANDBOX'; gatewayMessageId?: string; conversationId: string }>;
+  forwardConversationMessage: (input: {
+    sourceConversationId: string;
+    sourceMessageId: string;
+    targetPartyType: CommunicationPartyType;
+    targetPartyId: string;
+    targetConversationId?: string;
+    editedText?: string;
+    operatorNote?: string;
+    includeOriginHeader?: boolean;
+    orderId?: string;
+    openTargetConversation?: boolean;
+  }) => Promise<{ ok: boolean; targetConversationId: string }>;
   simulateOrIngestInboundMessage: (input: {
     partyType: CommunicationPartyType;
     partyId?: string;
@@ -279,7 +365,8 @@ interface AppStore extends DropshipStateData, AppUiState {
   appendAiMessage: (msg: AiChatMessage) => void;
   markAiActionExecuted: (msgId: string) => void;
 
-  // Reset Demo
+  // Reset Demo & Restore Backup
+  restoreBackupData: (data: DropshipStateData) => boolean;
   resetDemoData: () => void;
 }
 
@@ -631,10 +718,17 @@ export const useAppStore = create<AppStore>((set, get) => ({
   selectedSupplierId: null,
   selectedOrderId: null,
   selectedProgressOrderId: null,
+  selectedLabelOrderId: null,
   selectedCustomerId: null,
   selectedPoId: null,
   selectedHubSupplierId: 'ALL',
   selectedConversationId: initialData.conversations[0]?.id || null,
+  activeRole: 'Owner',
+  activeOperatorName: initialData.player.ownerName || 'Owner Toko',
+  firebaseUserInfo: null,
+  firebaseWorkspaceId: null,
+  firebaseSyncStatus: 'OFFLINE',
+  firebaseLastSyncedAt: null,
   serverAiAvailable: false,
   theme: 'dark',
   sidebarCollapsed: false,
@@ -648,11 +742,34 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setSelectedSupplierId: (id) => set({ selectedSupplierId: id }),
   setSelectedOrderId: (id) => set({ selectedOrderId: id }),
   setSelectedProgressOrderId: (id) => set({ selectedProgressOrderId: id }),
+  setSelectedLabelOrderId: (id) => set({ selectedLabelOrderId: id }),
   setSelectedCustomerId: (id) => set({ selectedCustomerId: id }),
   setSelectedPoId: (id) => set({ selectedPoId: id }),
   setSelectedHubSupplierId: (supplierId) =>
     set({ selectedHubSupplierId: supplierId || 'ALL' }),
   setSelectedConversationId: (id) => set({ selectedConversationId: id }),
+  switchActiveRole: (role, operatorName) => {
+    const matchedMember = get().teamMembers.find((m) => m.role === role);
+    const resolvedName = operatorName || matchedMember?.name || role;
+    set({ activeRole: role, activeOperatorName: resolvedName });
+    get().pushToast({
+      title: `Mode Peran: ${role}`,
+      description: `Aktif sebagai ${resolvedName}. Hak akses UI & aksi sensitif disesuaikan otomatis.`,
+      variant: 'info',
+    });
+  },
+  setFirebaseSessionState: (patch) => set((s) => ({ ...s, ...patch })),
+  hydrateFromCloudData: (data) => {
+    set((s) => {
+      const next = {
+        ...s,
+        ...data,
+        orders: (data.orders || s.orders).map(upgradeHydratedOrder),
+      };
+      persistSlice(next);
+      return next;
+    });
+  },
   setServerAiAvailable: (available) => set({ serverAiAvailable: available }),
 
   toggleTheme: () => {
@@ -858,17 +975,77 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   updateProduct: (id, patch) => {
+    const state = get();
+    const prevProduct = state.products.find((p) => p.id === id);
+    if (!prevProduct) return;
+
+    const nowIso = new Date().toISOString();
+    const updatedProduct: Product = {
+      ...prevProduct,
+      ...patch,
+      updatedAt: nowIso,
+    };
+
+    const alerts = detectSupplierPriceAndMarginChanges({
+      previousProduct: prevProduct,
+      nextProduct: updatedProduct,
+      suppliers: state.suppliers,
+    });
+
+    const newPriceHistory: SupplierPriceHistory[] = alerts.map((a, idx) => ({
+      id: `ph-${Date.now()}-${idx}`,
+      productId: updatedProduct.id,
+      price: a.newCost,
+      recordedAt: nowIso,
+      note: `${a.supplierName}: ${a.deltaCost >= 0 ? '+' : ''}Rp ${a.deltaCost.toLocaleString('id-ID')} (${a.severity})`,
+    }));
+
+    const criticalAlerts = alerts.filter((a) => a.deltaCost > 0);
+
     set((s) => {
+      const nextNotifs =
+        criticalAlerts.length > 0
+          ? [
+              ...criticalAlerts.map((a, idx) => ({
+                id: `notif-price-${Date.now()}-${idx}`,
+                title:
+                  a.severity === 'NEGATIVE_MARGIN'
+                    ? `Alert Margin Minus: ${updatedProduct.name}`
+                    : `Alert Harga Supplier Naik: ${updatedProduct.name}`,
+                message: a.alertMessage,
+                timestamp: nowIso,
+                read: false,
+                module: 'products' as NavPage,
+              })),
+              ...s.notifications,
+            ]
+          : s.notifications;
+
       const next = {
         ...s,
-        products: s.products.map((p) =>
-          p.id === id ? { ...p, ...patch, updatedAt: new Date().toISOString() } : p
-        ),
+        products: s.products.map((p) => (p.id === id ? updatedProduct : p)),
+        priceHistory:
+          newPriceHistory.length > 0
+            ? [...newPriceHistory, ...s.priceHistory]
+            : s.priceHistory,
+        notifications: nextNotifs,
       };
       persistSlice(next);
       return next;
     });
-    get().pushToast({ title: 'Produk Diperbarui', variant: 'success' });
+
+    if (criticalAlerts.length > 0) {
+      get().pushToast({
+        title:
+          criticalAlerts[0].severity === 'NEGATIVE_MARGIN'
+            ? 'Peringatan: Margin Produk Menjadi Minus!'
+            : 'Peringatan Kenaikan Harga Supplier',
+        description: criticalAlerts[0].alertMessage,
+        variant: criticalAlerts[0].severity === 'NEGATIVE_MARGIN' ? 'error' : 'warning',
+      });
+    } else {
+      get().pushToast({ title: 'Produk Diperbarui', variant: 'success' });
+    }
   },
 
   deleteProduct: (id) => {
@@ -884,7 +1061,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   addCustomer: (input) => {
-    const id = `cust-${Date.now()}`;
+    const id = `cust-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
     const newCustomer: Customer = {
       ...input,
       id,
@@ -904,6 +1081,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       description: `${newCustomer.name} (${newCustomer.city})`,
       variant: 'success',
     });
+    return newCustomer;
   },
 
   updateCustomer: (id, patch) => {
@@ -951,28 +1129,76 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const state = get();
     const customer = state.customers.find((c) => c.id === input.customerId);
     const channel = state.channels.find((c) => c.id === input.channelId);
-    const product = state.products.find((p) => p.id === input.productId);
-    if (!customer || !channel || !product) return null;
+    if (!customer || !channel) return null;
 
-    const variant = product.variants.find((v) => v.id === input.variantId) || product.variants[0];
-    const supplierLink =
-      product.supplierLinks.find((l) => l.supplierId === input.supplierId) ||
-      product.supplierLinks[0];
-    const purchaseCost = supplierLink ? supplierLink.purchasePrice : variant.supplierCost;
+    const lineInputs: CreateOrderLineInput[] =
+      input.items && input.items.length > 0
+        ? input.items
+        : input.productId && input.variantId && input.supplierId
+          ? [
+              {
+                productId: input.productId,
+                variantId: input.variantId,
+                supplierId: input.supplierId,
+                quantity: input.quantity ?? 1,
+              },
+            ]
+          : [];
 
-    const subtotal = variant.sellingPrice * input.quantity;
+    if (lineInputs.length === 0) return null;
+
+    const now = new Date().toISOString();
+    const orderItems: OrderItem[] = [];
+    let adCostAttributed = 0;
+
+    for (let idx = 0; idx < lineInputs.length; idx++) {
+      const line = lineInputs[idx];
+      const product = state.products.find((p) => p.id === line.productId);
+      if (!product) continue;
+      const variant = product.variants.find((v) => v.id === line.variantId) || product.variants[0];
+      if (!variant) continue;
+      const supplierLink =
+        product.supplierLinks.find((l) => l.supplierId === line.supplierId) ||
+        product.supplierLinks[0];
+      const purchaseCost = supplierLink ? supplierLink.purchasePrice : variant.supplierCost;
+      const qty = Math.max(1, Math.floor(line.quantity || 1));
+      const unitSellingPrice =
+        typeof line.customSellingPrice === 'number' && line.customSellingPrice > 0
+          ? line.customSellingPrice
+          : variant.sellingPrice || product.sellingPrice;
+
+      orderItems.push({
+        id: `oi-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
+        productId: product.id,
+        productName: product.name,
+        variantId: variant.id,
+        variantName: variant.name,
+        sku: variant.sku || product.sku,
+        quantity: qty,
+        sellingPrice: unitSellingPrice,
+        purchaseCost,
+        supplierId: line.supplierId || supplierLink?.supplierId || '',
+      });
+      adCostAttributed += (product.estimatedAdCostPerUnit || 0) * qty;
+    }
+
+    if (orderItems.length === 0) return null;
+
+    const subtotal = orderItems.reduce((sum, item) => sum + item.sellingPrice * item.quantity, 0);
     const discount = input.discount ?? 0;
     const marketplaceFee =
-      Math.round(((subtotal - discount) * channel.commissionPercent) / 100) + channel.adminFeeFlat;
+      Math.round((Math.max(0, subtotal - discount) * channel.commissionPercent) / 100) +
+      channel.adminFeeFlat;
     const totalOrderValue = Math.max(0, subtotal - discount + input.shippingFeeCharged);
-    const now = new Date().toISOString();
-    const orderId = `ord-${Date.now()}`;
+    const orderId = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
     const orderNumber = `ORD-2612-${String(state.orders.length + 1001).padStart(4, '0')}`;
 
     const addr = customer.addresses[0];
-    const shippingAddress = addr
-      ? `${addr.street}, ${addr.city}, ${addr.province}`
-      : customer.city;
+    const shippingAddress =
+      input.shippingAddressOverride ||
+      (addr ? `${addr.street}, ${addr.city}, ${addr.province}` : customer.city);
+
+    const distinctSuppliers = new Set(orderItems.map((i) => i.supplierId).filter(Boolean));
 
     const newOrder: Order = {
       id: orderId,
@@ -984,25 +1210,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
       customerId: customer.id,
       customerName: customer.name,
       shippingAddress,
-      items: [
-        {
-          id: `oi-${Date.now()}`,
-          productId: product.id,
-          productName: product.name,
-          variantId: variant.id,
-          variantName: variant.name,
-          sku: variant.sku,
-          quantity: input.quantity,
-          sellingPrice: variant.sellingPrice,
-          purchaseCost,
-          supplierId: input.supplierId,
-        },
-      ],
+      items: orderItems,
       subtotal,
       discount,
       shippingFeeCharged: input.shippingFeeCharged,
       marketplaceFee,
-      adCostAttributed: product.estimatedAdCostPerUnit * input.quantity,
+      adCostAttributed,
       totalOrderValue,
       paymentStatus: input.paymentStatus,
       paymentMethod:
@@ -1019,14 +1232,20 @@ export const useAppStore = create<AppStore>((set, get) => ({
       trackingNumber: '',
       rajaongkirCheck: input.rajaongkirCheck,
       notes: input.notes ?? '',
-      internalNotes: '',
+      internalNotes:
+        distinctSuppliers.size > 1
+          ? `Multi-SKU (${orderItems.length} SKU dari ${distinctSuppliers.size} supplier — auto-split PO saat pemenuhan).`
+          : '',
       statusHistory: [
         {
           id: `osh-${Date.now()}`,
           fromStatus: null,
           toStatus: 'NEW',
-          changedBy: state.player.ownerName,
-          note: `Pesanan dibuat melalui ${channel.channelName}`,
+          changedBy: state.activeOperatorName || state.player.ownerName,
+          note:
+            distinctSuppliers.size > 1
+              ? `Pesanan multi-SKU dibuat melalui ${channel.channelName} (${distinctSuppliers.size} supplier)`
+              : `Pesanan dibuat melalui ${channel.channelName}`,
           timestamp: now,
         },
       ],
@@ -1090,7 +1309,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
             title: `Pesanan Baru ${orderNumber}`,
             message: autoLogEntry
               ? `${customer.name} (${formatIDR(totalOrderValue)}) · ${autoLogEntry.details[0]}`
-              : `${customer.name} memesan ${product.name} (${input.quantity}x)`,
+              : `${customer.name} memesan ${orderItems.length} item (${formatIDR(totalOrderValue)})`,
             timestamp: now,
             read: false,
             module: 'orders' as NavPage,
@@ -1104,9 +1323,12 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
     get().pushToast({
       title: `Pesanan ${orderNumber} Dibuat`,
-      description: autoLogEntry
-        ? `Auto-Pilot Validasi: ${finalOrder.fulfillmentStatus} · +25 XP`
-        : `Total ${formatIDR(totalOrderValue)} · +25 XP`,
+      description:
+        distinctSuppliers.size > 1
+          ? `${orderItems.length} SKU · Auto-split ${distinctSuppliers.size} PO supplier · +25 XP`
+          : autoLogEntry
+            ? `Auto-Pilot Validasi: ${finalOrder.fulfillmentStatus} · +25 XP`
+            : `Total ${formatIDR(totalOrderValue)} · +25 XP`,
       variant: 'success',
     });
 
@@ -1323,11 +1545,26 @@ export const useAppStore = create<AppStore>((set, get) => ({
               ].slice(0, 30)
             : o.operationalLogs || [];
 
+        const nextResets = { ...(o.wizardStepResets || {}) };
+        if (
+          (patch.shippingAddress !== undefined || patch.shippingProvider !== undefined) &&
+          nextAddress.trim().length >= 12 &&
+          nextProvider.trim().length >= 2
+        ) {
+          delete nextResets['step-new-data'];
+          delete nextResets['step-ver-addr'];
+        }
+        if (patch.trackingNumber !== undefined && nextTracking.trim().length >= 5) {
+          delete nextResets['step-rts-resi'];
+          delete nextResets['step-shp-resi'];
+        }
+
         return {
           ...o,
           shippingAddress: nextAddress,
           shippingProvider: nextProvider,
           trackingNumber: nextTracking,
+          wizardStepResets: nextResets,
           operationalLogs: nextLogs,
         };
       });
@@ -1487,9 +1724,20 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   confirmCustomerPaymentClaim: (orderId, approved, note) => {
     const state = get();
+    const perms = getRolePermissions(state.activeRole);
+    if (!perms.canConfirmPaymentClaim) {
+      get().pushToast({
+        title: 'Akses Ditolak (RBAC)',
+        description: `Peran "${state.activeRole}" tidak diizinkan mengesahkan mutasi pembayaran. Alihkan ke Finance Officer atau Owner.`,
+        variant: 'error',
+      });
+      return false;
+    }
+
     const order = state.orders.find((o) => o.id === orderId);
-    if (!order) return;
+    if (!order) return false;
     const nowIso = new Date().toISOString();
+    const actorName = state.activeOperatorName || state.player.ownerName;
 
     if (approved) {
       set((s) => {
@@ -1501,28 +1749,33 @@ export const useAppStore = create<AppStore>((set, get) => ({
               key: 'payment',
               verified: true,
               method: o.paymentMethod === 'TRANSFER_BANK' ? 'MANUAL_MUTATION' : 'AUTO_GATEWAY',
-              executedBy: s.player.ownerName,
+              executedBy: actorName,
               executedAt: nowIso,
               evidenceRef: o.paymentReference || `ADM-CONF-${o.orderNumber.slice(-4)}`,
-              summary: note || 'Mutasi pembayaran pelanggan disahkan manual oleh Admin setelah klaim chat AI',
+              summary: note || 'Mutasi pembayaran pelanggan disahkan manual oleh Finance/Owner',
             },
           };
+          const nextResets = { ...(o.wizardStepResets || {}) };
+          delete nextResets['step-ver-payment'];
+          delete nextResets['step-del-pay'];
+          delete nextResets['step-cmp-finance'];
           return {
             ...o,
             paymentStatus: 'PAID' as const,
             paymentClaimStatus: 'ADMIN_CONFIRMED' as const,
             paymentAdminConfirmedAt: nowIso,
-            paymentAdminConfirmedBy: s.player.ownerName,
+            paymentAdminConfirmedBy: actorName,
             verificationEvidence: nextEvidence,
             verificationChecklist: deriveChecklistFromEvidenceMap(nextEvidence),
+            wizardStepResets: nextResets,
             statusHistory: [
               ...o.statusHistory,
               {
                 id: `osh-${Date.now()}-adm`,
                 fromStatus: o.fulfillmentStatus,
                 toStatus: o.fulfillmentStatus,
-                changedBy: s.player.ownerName,
-                note: note || 'Konfirmasi manual Admin: dana pembayaran pelanggan sah diterima (PAID)',
+                changedBy: actorName,
+                note: note || `Konfirmasi manual (${s.activeRole}): dana pembayaran sah diterima (PAID)`,
                 timestamp: nowIso,
               },
             ],
@@ -1531,8 +1784,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
                 id: `op-${Date.now()}-adm`,
                 stage: o.fulfillmentStatus,
                 actionCode: 'ADMIN_PAYMENT_CONFIRMED',
-                label: 'Konfirmasi Pembayaran Manual oleh Admin',
-                actor: s.player.ownerName,
+                label: 'Konfirmasi Pembayaran Manual oleh Finance/Owner',
+                actor: actorName,
                 timestamp: nowIso,
                 detail: note || 'Dana klaim pelanggan diverifikasi pada mutasi dan disahkan lunas.',
               },
@@ -1549,8 +1802,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
         const eventPatch = applyDomainEvent(s, {
           type: 'PAYMENT_RECORDED',
-          title: `Pembayaran ${order.orderNumber} Disahkan Admin`,
-          description: `Klaim transfer pelanggan disetujui manual oleh ${s.player.ownerName}`,
+          title: `Pembayaran ${order.orderNumber} Disahkan`,
+          description: `Klaim transfer disetujui manual oleh ${actorName} (${s.activeRole})`,
           entityId: order.id,
           xp: 20,
           eventKey: `ADMIN_PAY_CONFIRM:${order.id}`,
@@ -1572,6 +1825,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         description: 'Status bayar menjadi PAID dan poin pembayaran verifikasi otomatis tercentang.',
         variant: 'success',
       });
+      return true;
     } else {
       set((s) => {
         const nextOrders = s.orders.map((o) => {
@@ -1612,6 +1866,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         description: note || 'Minta pembeli mengirim ulang bukti transfer yang valid.',
         variant: 'warning',
       });
+      return true;
     }
   },
 
@@ -1662,10 +1917,19 @@ export const useAppStore = create<AppStore>((set, get) => ({
                 .join(' · '),
             });
           }
+          const nextResets = { ...(o.wizardStepResets || {}) };
+          for (const k of result.verifiedKeys) {
+            if (k === 'payment') delete nextResets['step-ver-payment'];
+            if (k === 'duplicate_customer') delete nextResets['step-ver-dup'];
+            if (k === 'address_courier') delete nextResets['step-ver-addr'];
+            if (k === 'supplier_stock') delete nextResets['step-ver-stock'];
+            if (k === 'margin') delete nextResets['step-ver-margin'];
+          }
           return {
             ...o,
             verificationEvidence: result.verificationEvidence,
             verificationChecklist: result.verificationChecklist,
+            wizardStepResets: nextResets,
             operationalLogs: nextLogs.slice(0, 30),
           };
         }),
@@ -1836,6 +2100,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
           detail: historyNote,
         };
 
+        const nextResets = { ...(o.wizardStepResets || {}) };
+        delete nextResets['step-ver-payment'];
+        if (patch.paymentStatus === 'PAID') {
+          delete nextResets['step-del-pay'];
+          delete nextResets['step-cmp-finance'];
+        }
+
         return {
           ...o,
           fulfillmentStatus: nextStatus,
@@ -1848,6 +2119,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           codVerificationNote: patch.codVerified ? historyNote : o.codVerificationNote,
           verificationEvidence: nextEvidence,
           verificationChecklist: nextChecklist,
+          wizardStepResets: nextResets,
           statusHistory: nextHistory,
           operationalLogs: [opRecord, ...(o.operationalLogs || [])].slice(0, 30),
         };
@@ -1981,10 +2253,18 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const supplier = state.suppliers.find((s) => s.id === supplierId);
     if (!supplier || orderIds.length === 0) return null;
 
-    const targetOrders = state.orders.filter((o) => orderIds.includes(o.id));
+    const alreadyHasSupplierPo = new Set(
+      state.purchaseOrders
+        .filter((po) => po.supplierId === supplierId)
+        .flatMap((po) => po.items.map((item) => item.orderId))
+    );
+
+    const targetOrders = state.orders.filter(
+      (o) => orderIds.includes(o.id) && !alreadyHasSupplierPo.has(o.id)
+    );
     const poItems = targetOrders.flatMap((ord) =>
       ord.items
-        .filter((item) => item.supplierId === supplierId || targetOrders.length > 0)
+        .filter((item) => item.supplierId === supplierId)
         .map((item) => ({
           id: `poi-${Date.now()}-${item.id}`,
           orderId: ord.id,
@@ -2002,7 +2282,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (poItems.length === 0) return null;
 
     const totalExpected = poItems.reduce((s, i) => s + i.expectedCost, 0);
-    const poId = `po-${Date.now()}`;
+    const poId = `po-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
     const poNumber = `PO-2612-${String(state.purchaseOrders.length + 101).padStart(4, '0')}`;
     const now = new Date().toISOString();
     const due = new Date(Date.now() + 7 * 86400_000).toISOString().slice(0, 10);
@@ -2027,6 +2307,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     };
 
     set((s) => {
+      const nextPurchaseOrders = [newPo, ...s.purchaseOrders];
       const eventPatch = applyDomainEvent(s, {
         type: 'PURCHASE_ORDER_CREATED',
         title: `${poNumber} Diterbitkan`,
@@ -2037,32 +2318,48 @@ export const useAppStore = create<AppStore>((set, get) => ({
         buildingId: 'warehouse',
       });
 
+      const includedOrderIds = new Set(poItems.map((i) => i.orderId));
       const nextOrders = s.orders.map((o) => {
-        if (!orderIds.includes(o.id)) return o;
-        if (o.fulfillmentStatus === 'NEW' || o.fulfillmentStatus === 'VERIFICATION' || o.fulfillmentStatus === 'VERIFIED' || o.fulfillmentStatus === 'WAITING FOR SUPPLIER') {
+        if (!includedOrderIds.has(o.id)) return o;
+        const nextResets = { ...(o.wizardStepResets || {}) };
+        delete nextResets['step-vfd-po'];
+        delete nextResets['step-wait-po'];
+        if (
+          o.fulfillmentStatus === 'NEW' ||
+          o.fulfillmentStatus === 'VERIFICATION' ||
+          o.fulfillmentStatus === 'VERIFIED' ||
+          o.fulfillmentStatus === 'WAITING FOR SUPPLIER'
+        ) {
+          const allSuppliersReady = hasAllSuppliersCoveredByPo(o, nextPurchaseOrders);
+          const nextStatus: OrderStatus = allSuppliersReady
+            ? 'SUPPLIER PROCESSING'
+            : 'WAITING FOR SUPPLIER';
           return {
             ...o,
-            fulfillmentStatus: 'SUPPLIER PROCESSING' as OrderStatus,
+            fulfillmentStatus: nextStatus,
+            wizardStepResets: nextResets,
             statusHistory: [
               ...o.statusHistory,
               {
                 id: `osh-${Date.now()}-${o.id}`,
                 fromStatus: o.fulfillmentStatus,
-                toStatus: 'SUPPLIER PROCESSING' as OrderStatus,
-                changedBy: s.player.ownerName,
-                note: `Diteruskan via ${poNumber} (${supplier.name})`,
+                toStatus: nextStatus,
+                changedBy: s.activeOperatorName || s.player.ownerName,
+                note: allSuppliersReady
+                  ? `Diteruskan via ${poNumber} (${supplier.name})`
+                  : `PO parsial ${poNumber} (${supplier.name}) terbit — menunggu PO supplier lain`,
                 timestamp: now,
               },
             ],
           };
         }
-        return o;
+        return { ...o, wizardStepResets: nextResets };
       });
 
       const next = {
         ...s,
         ...eventPatch,
-        purchaseOrders: [newPo, ...s.purchaseOrders],
+        purchaseOrders: nextPurchaseOrders,
         orders: nextOrders,
       };
       persistSlice(next);
@@ -2126,30 +2423,35 @@ export const useAppStore = create<AppStore>((set, get) => ({
           : item
       );
 
-      const nextOrders =
-        status === 'SHIPPED'
-          ? s.orders.map((o) =>
-              affectedOrderIds.has(o.id)
-                ? {
-                    ...o,
-                    fulfillmentStatus: 'SHIPPED' as OrderStatus,
-                    trackingNumber: trackingNumber || o.trackingNumber,
-                    shippingProvider: courier || o.shippingProvider,
-                    statusHistory: [
-                      ...o.statusHistory,
-                      {
-                        id: `osh-${Date.now()}-${o.id}`,
-                        fromStatus: o.fulfillmentStatus,
-                        toStatus: 'SHIPPED' as OrderStatus,
-                        changedBy: s.player.ownerName,
-                        note: `Resi ${trackingNumber || '-'} diinput dari ${po.poNumber}`,
-                        timestamp: now,
-                      },
-                    ],
-                  }
-                : o
-            )
-          : s.orders;
+      const nextOrders = s.orders.map((o) => {
+        if (!affectedOrderIds.has(o.id)) return o;
+        const nextResets = { ...(o.wizardStepResets || {}) };
+        if (status === 'CONFIRMED') delete nextResets['step-wait-confirm'];
+        if (status === 'PROCESSING') delete nextResets['step-proc-sup'];
+        if (status === 'SHIPPED') {
+          delete nextResets['step-rts-resi'];
+          delete nextResets['step-shp-resi'];
+          return {
+            ...o,
+            fulfillmentStatus: 'SHIPPED' as OrderStatus,
+            trackingNumber: trackingNumber || o.trackingNumber,
+            shippingProvider: courier || o.shippingProvider,
+            wizardStepResets: nextResets,
+            statusHistory: [
+              ...o.statusHistory,
+              {
+                id: `osh-${Date.now()}-${o.id}`,
+                fromStatus: o.fulfillmentStatus,
+                toStatus: 'SHIPPED' as OrderStatus,
+                changedBy: s.player.ownerName,
+                note: `Resi ${trackingNumber || '-'} diinput dari ${po.poNumber}`,
+                timestamp: now,
+              },
+            ],
+          };
+        }
+        return { ...o, wizardStepResets: nextResets };
+      });
 
       const eventPatch =
         status === 'SHIPPED'
@@ -2478,6 +2780,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         relatedOrderNumber: order?.orderNumber,
         text: input.text,
         timestamp: now,
+        ...(input.forwardedFrom ? { forwardedFrom: input.forwardedFrom } : {}),
       };
 
       let nextConversations: Conversation[];
@@ -2576,7 +2879,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
         conversations: nextConversations,
         communicationLogs: [logEntry, ...(s.communicationLogs || [])].slice(0, 80),
         orders: nextOrders,
-        selectedConversationId: resolvedConvId,
+        selectedConversationId: input.preserveSelectedConversation
+          ? s.selectedConversationId
+          : resolvedConvId,
       };
       persistSlice(next);
       return next;
@@ -2606,11 +2911,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
         return next;
       });
 
-      get().pushToast({
-        title: `Cek Stok Terkirim ke ${input.partyName}`,
-        description: `Status pesanan menunggu balasan supplier (${mode}). AI Agent siap mendeteksi Ready/Kosong otomatis.`,
-        variant: 'info',
-      });
+      if (!input.suppressToast) {
+        get().pushToast({
+          title: `Cek Stok Terkirim ke ${input.partyName}`,
+          description: `Status pesanan menunggu balasan supplier (${mode}). AI Agent siap mendeteksi Ready/Kosong otomatis.`,
+          variant: 'info',
+        });
+      }
     } else if (ok && order && input.markWaVerification === 'COD_CONFIRM') {
       get().updateOrderPaymentValidation(order.id, {
         codVerified: true,
@@ -2618,7 +2925,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         paymentReference: gatewayMessageId,
         note: `Konfirmasi COD dikirim ke ${input.partyName} via WhatsApp (${gatewayMessageId})`,
       });
-    } else {
+    } else if (!input.suppressToast) {
       get().pushToast({
         title: ok
           ? `WhatsApp Terkirim (${provider === 'fonnte' ? 'Fonnte' : 'WA Cloud'} · ${mode})`
@@ -2631,6 +2938,169 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
 
     return { ok, mode, gatewayMessageId, conversationId: resolvedConvId };
+  },
+
+  forwardConversationMessage: async (input) => {
+    const state = get();
+    const sourceConv = state.conversations.find((c) => c.id === input.sourceConversationId);
+    const sourceMsg = sourceConv?.messages.find((m) => m.id === input.sourceMessageId);
+    if (!sourceConv || !sourceMsg) {
+      return { ok: false, targetConversationId: '' };
+    }
+
+    const isTargetSup = input.targetPartyType === 'SUPPLIER';
+    const targetSupplier = isTargetSup
+      ? state.suppliers.find((s) => s.id === input.targetPartyId)
+      : undefined;
+    const targetCustomer = !isTargetSup
+      ? state.customers.find((c) => c.id === input.targetPartyId)
+      : undefined;
+
+    const targetConv = state.conversations.find(
+      (c) =>
+        (input.targetConversationId && c.id === input.targetConversationId) ||
+        (c.businessId === state.activeBusinessId &&
+          (c.partyType || 'CUSTOMER') === input.targetPartyType &&
+          ((isTargetSup && c.supplierId === input.targetPartyId) ||
+            (!isTargetSup && c.customerId === input.targetPartyId)))
+    );
+
+    const resolvedPartyName =
+      targetSupplier?.name ||
+      targetCustomer?.name ||
+      targetConv?.customerName ||
+      (isTargetSup ? 'Supplier Tujuan' : 'Pembeli Tujuan');
+
+    const resolvedPhone =
+      targetSupplier?.whatsapp ||
+      targetSupplier?.phone ||
+      targetCustomer?.whatsapp ||
+      targetCustomer?.phone ||
+      targetConv?.phone ||
+      '';
+
+    const order =
+      (input.orderId ? state.orders.find((o) => o.id === input.orderId) : undefined) ||
+      (sourceConv.relatedOrderId
+        ? state.orders.find((o) => o.id === sourceConv.relatedOrderId)
+        : undefined) ||
+      (sourceMsg.relatedOrderNumber
+        ? state.orders.find((o) => o.orderNumber === sourceMsg.relatedOrderNumber)
+        : undefined);
+
+    const sourcePartyType: CommunicationPartyType =
+      sourceMsg.sender === 'SUPPLIER'
+        ? 'SUPPLIER'
+        : sourceMsg.sender === 'CUSTOMER'
+          ? 'CUSTOMER'
+          : sourceConv.partyType || 'CUSTOMER';
+
+    const sourcePartyName =
+      sourceMsg.sender === 'AGENT'
+        ? `${sourceConv.customerName} (Admin)`
+        : sourceMsg.senderName || sourceConv.customerName;
+
+    const forwardedFrom: ForwardedMessageOrigin = {
+      sourceConversationId: sourceConv.id,
+      sourceMessageId: sourceMsg.id,
+      sourcePartyType,
+      sourcePartyName,
+      sourceTimestamp: sourceMsg.timestamp,
+      originalText: sourceMsg.text,
+    };
+
+    const text =
+      input.editedText && input.editedText.trim().length > 0
+        ? input.editedText.trim()
+        : buildForwardedMessageText({
+            sourcePartyType,
+            sourcePartyName,
+            originalText: sourceMsg.text,
+            orderNumber: order?.orderNumber || sourceMsg.relatedOrderNumber,
+            operatorNote: input.operatorNote,
+            includeOriginHeader: input.includeOriginHeader ?? true,
+          });
+
+    // If target thread exists and is not WhatsApp (e.g., Website Chat / Instagram), append locally
+    if (targetConv && targetConv.channel !== 'WhatsApp') {
+      const nowIso = new Date().toISOString();
+      const channelMap: Record<string, CommunicationChannelId> = {
+        Instagram: 'instagram',
+        'Facebook Messenger': 'facebook_messenger',
+        Email: 'email',
+        Telegram: 'telegram',
+        'Website Chat': 'website_chat',
+      };
+      set((s) => {
+        const next = {
+          ...s,
+          conversations: s.conversations.map((c) =>
+            c.id === targetConv.id
+              ? {
+                  ...c,
+                  lastMessageAt: nowIso,
+                  relatedOrderId: order?.id || c.relatedOrderId,
+                  relatedOrderNumber: order?.orderNumber || c.relatedOrderNumber,
+                  followUpStatus: 'WAITING_CUSTOMER' as const,
+                  messages: [
+                    ...c.messages,
+                    {
+                      id: `msg-fwd-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                      sender: 'AGENT' as const,
+                      senderName: s.activeOperatorName || s.player.ownerName,
+                      channel: channelMap[c.channel] || 'website_chat',
+                      relatedOrderNumber: order?.orderNumber,
+                      text,
+                      timestamp: nowIso,
+                      forwardedFrom,
+                    },
+                  ],
+                }
+              : c
+          ),
+          selectedConversationId: input.openTargetConversation
+            ? targetConv.id
+            : s.selectedConversationId,
+        };
+        persistSlice(next);
+        return next;
+      });
+      get().pushToast({
+        title: `Pesan Diteruskan ke ${isTargetSup ? 'Supplier' : 'Pembeli'}`,
+        description: `${resolvedPartyName} (${targetConv.channel})`,
+        variant: 'success',
+      });
+      return { ok: true, targetConversationId: targetConv.id };
+    }
+
+    const res = await get().sendCommunicationMessage({
+      partyType: input.targetPartyType,
+      partyId: input.targetPartyId,
+      partyName: resolvedPartyName,
+      phone: resolvedPhone,
+      intent: isTargetSup ? 'TANYA_STATUS_PROSES' : 'KIRIM_STATUS_PESANAN',
+      text,
+      channel: 'whatsapp',
+      provider: state.communicationConfig?.activeWhatsappProvider,
+      conversationId: targetConv?.id,
+      orderId: order?.id,
+      poId: targetConv?.relatedPoId,
+      forwardedFrom,
+      suppressToast: true,
+      preserveSelectedConversation: !input.openTargetConversation,
+    });
+
+    get().pushToast({
+      title: res.ok
+        ? `Pesan Diteruskan ke ${isTargetSup ? 'Supplier' : 'Pembeli'}`
+        : 'Gagal Meneruskan Pesan',
+      description: res.ok
+        ? `${resolvedPartyName} · ${order ? `Ref ${order.orderNumber}` : 'Tersimpan di ruang chat tujuan'}`
+        : 'Periksa nomor kontak tujuan atau konfigurasi gateway.',
+      variant: res.ok ? 'success' : 'error',
+    });
+
+    return { ok: res.ok, targetConversationId: res.conversationId };
   },
 
   simulateOrIngestInboundMessage: async (input) => {
@@ -3458,6 +3928,973 @@ export const useAppStore = create<AppStore>((set, get) => ({
     });
   },
 
+  restoreBackupData: (data) => {
+    const state = get();
+    if (!getRolePermissions(state.activeRole).canRestoreBackup) {
+      get().pushToast({
+        title: 'Akses Ditolak (RBAC)',
+        description: 'Hanya peran Owner yang diizinkan memulihkan seluruh cadangan toko JSON.',
+        variant: 'error',
+      });
+      return false;
+    }
+
+    const hydrated: DropshipStateData = {
+      ...data,
+      orders: (data.orders || []).map(upgradeHydratedOrder),
+    };
+    repository.save(hydrated);
+    set((s) => ({
+      ...s,
+      ...hydrated,
+      selectedSupplierId: null,
+      selectedOrderId: null,
+      selectedProgressOrderId: null,
+      selectedLabelOrderId: null,
+      selectedCustomerId: null,
+      selectedPoId: null,
+      active3DPulse: null,
+    }));
+    get().pushToast({
+      title: 'Cadangan JSON Berhasil Dipulihkan',
+      description: `${hydrated.businesses.length} bisnis & ${hydrated.orders.length} pesanan telah dimuat.`,
+      variant: 'success',
+    });
+    return true;
+  },
+
+  recordOrderRtsReturn: (orderId, input) => {
+    const state = get();
+    if (!getRolePermissions(state.activeRole).canRecordRtsLoss) {
+      get().pushToast({
+        title: 'Akses Ditolak (RBAC)',
+        description: `Peran "${state.activeRole}" tidak memiliki izin mencatat beban RTS & retur.`,
+        variant: 'error',
+      });
+      return false;
+    }
+
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) return false;
+    const nowIso = new Date().toISOString();
+    const dateKey = nowIso.slice(0, 10);
+    const loss = calculateRtsLossSummary(input);
+    const actor = state.activeOperatorName || state.player.ownerName;
+
+    set((s) => {
+      const nextTxs: FinanceTransaction[] = [...s.transactions];
+      if (loss.returnShippingFee > 0) {
+        nextTxs.unshift({
+          id: `tx-rts-ship-${Date.now()}`,
+          businessId: s.activeBusinessId,
+          transactionCode: `TRX-RTS-${String(nextTxs.length + 101).padStart(4, '0')}`,
+          date: dateKey,
+          category: 'ONGKOS_KIRIM',
+          description: `Beban ongkir retur RTS ${order.orderNumber} (${order.shippingProvider})`,
+          amount: loss.returnShippingFee,
+          type: 'OUTFLOW',
+          relatedOrderId: order.id,
+          relatedOrderNumber: order.orderNumber,
+          paymentMethod: 'KAS',
+          status: 'SETTLED',
+          sourceType: 'ACTUAL',
+        });
+      }
+      if (loss.damagedCogsLoss > 0) {
+        nextTxs.unshift({
+          id: `tx-rts-dmg-${Date.now() + 1}`,
+          businessId: s.activeBusinessId,
+          transactionCode: `TRX-DMG-${String(nextTxs.length + 102).padStart(4, '0')}`,
+          date: dateKey,
+          category: 'OPERASIONAL',
+          description: `Kerugian barang rusak/hilang RTS ${order.orderNumber}`,
+          amount: loss.damagedCogsLoss,
+          type: 'OUTFLOW',
+          relatedOrderId: order.id,
+          relatedOrderNumber: order.orderNumber,
+          paymentMethod: 'KAS',
+          status: 'SETTLED',
+          sourceType: 'ACTUAL',
+        });
+      }
+      if (loss.refundAmount > 0) {
+        nextTxs.unshift({
+          id: `tx-rts-ref-${Date.now() + 2}`,
+          businessId: s.activeBusinessId,
+          transactionCode: `TRX-REF-${String(nextTxs.length + 103).padStart(4, '0')}`,
+          date: dateKey,
+          category: 'REFUND_PELANGGAN',
+          description: `Refund pembeli untuk ${order.orderNumber}`,
+          amount: loss.refundAmount,
+          type: 'OUTFLOW',
+          relatedOrderId: order.id,
+          relatedOrderNumber: order.orderNumber,
+          paymentMethod: 'TRANSFER_BCA',
+          status: 'SETTLED',
+          sourceType: 'ACTUAL',
+        });
+      }
+
+      const nextOrders = s.orders.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              fulfillmentStatus: input.outcome,
+              paymentStatus: input.outcome === 'REFUNDED' ? ('REFUNDED' as const) : o.paymentStatus,
+              internalNotes: `${o.internalNotes ? o.internalNotes + ' | ' : ''}RTS/Retur dicatat: total beban ${formatIDR(loss.totalCashLoss)}. ${input.note || ''}`.trim(),
+              statusHistory: [
+                ...o.statusHistory,
+                {
+                  id: `osh-${Date.now()}-rts`,
+                  fromStatus: o.fulfillmentStatus,
+                  toStatus: input.outcome,
+                  changedBy: actor,
+                  note:
+                    input.note ||
+                    `Alur RTS/Retur (${input.outcome}): ongkir retur ${formatIDR(loss.returnShippingFee)}, kerusakan ${formatIDR(loss.damagedCogsLoss)}, refund ${formatIDR(loss.refundAmount)}`,
+                  timestamp: nowIso,
+                },
+              ],
+            }
+          : o
+      );
+
+      const nextCustomers = s.customers.map((c) =>
+        c.id === order.customerId
+          ? {
+              ...c,
+              segment: c.segment === 'NEW' ? ('AT_RISK' as const) : c.segment,
+              notes: [
+                {
+                  id: `cn-${Date.now()}-rts`,
+                  author: actor,
+                  content: `Paket ${order.orderNumber} ${input.outcome} (${order.shippingProvider}). Beban kerugian ${formatIDR(loss.totalCashLoss)}.`,
+                  type: 'COMPLAINT' as const,
+                  createdAt: nowIso,
+                  resolved: false,
+                },
+                ...c.notes,
+              ],
+            }
+          : c
+      );
+
+      const nextShipments = s.shipments.map((sh) =>
+        sh.orderId === orderId ? { ...sh, status: 'FAILED' as const } : sh
+      );
+
+      const next = {
+        ...s,
+        orders: nextOrders,
+        customers: nextCustomers,
+        shipments: nextShipments,
+        transactions: nextTxs,
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    get().pushToast({
+      title: `RTS / Retur ${order.orderNumber} Dicatat`,
+      description: `Beban kerugian ${formatIDR(loss.totalCashLoss)} otomatis masuk ke Laba Rugi Keuangan.`,
+      variant: 'warning',
+    });
+    return true;
+  },
+
+  reconcileBankMutations: (matches) => {
+    const state = get();
+    if (!getRolePermissions(state.activeRole).canReconcileMutations) {
+      get().pushToast({
+        title: 'Akses Ditolak (RBAC)',
+        description: `Peran "${state.activeRole}" tidak diizinkan merekonsiliasi mutasi bank. Gunakan Finance Officer atau Owner.`,
+        variant: 'error',
+      });
+      return 0;
+    }
+
+    if (matches.length === 0) return 0;
+    const nowIso = new Date().toISOString();
+    const actor = state.activeOperatorName || state.player.ownerName;
+    const matchMap = new Map(matches.map((m) => [m.orderId, m]));
+
+    set((s) => {
+      const nextTxs = [...s.transactions];
+      const nextOrders = s.orders.map((o) => {
+        const m = matchMap.get(o.id);
+        if (!m) return o;
+        const nextEvidence: OrderVerificationEvidence = {
+          ...(o.verificationEvidence || {}),
+          payment: {
+            key: 'payment',
+            verified: true,
+            method: m.mutationSource.includes('ESCROW') ? 'AUTO_GATEWAY' : 'MANUAL_MUTATION',
+            executedBy: actor,
+            executedAt: nowIso,
+            evidenceRef: `${m.mutationSource}:${m.mutationId}`,
+            summary: `Rekonsiliasi mutasi ${m.mutationSource} sebesar ${formatIDR(m.receivedAmount)}`,
+          },
+        };
+
+        // Record inflow if not already recorded for this order
+        const hasInflow = nextTxs.some(
+          (t) => t.relatedOrderId === o.id && t.category === 'PENJUALAN_ORDER' && t.type === 'INFLOW'
+        );
+        if (!hasInflow) {
+          nextTxs.unshift({
+            id: `tx-rec-in-${Date.now()}-${o.id}`,
+            businessId: s.activeBusinessId,
+            transactionCode: `TRX-REC-${String(nextTxs.length + 101).padStart(4, '0')}`,
+            date: m.mutationDate.slice(0, 10),
+            category: 'PENJUALAN_ORDER',
+            description: `Penerimaan ${m.mutationSource} ${o.orderNumber} (${o.customerName})`,
+            amount: m.receivedAmount,
+            type: 'INFLOW',
+            relatedOrderId: o.id,
+            relatedOrderNumber: o.orderNumber,
+            paymentMethod: m.mutationSource.includes('ESCROW') ? 'MARKETPLACE_ESCROW' : 'TRANSFER_BCA',
+            status: 'SETTLED',
+            sourceType: 'ACTUAL',
+          });
+        }
+
+        if (m.marketplaceFeeVariance > 0) {
+          nextTxs.unshift({
+            id: `tx-rec-fee-${Date.now()}-${o.id}`,
+            businessId: s.activeBusinessId,
+            transactionCode: `TRX-FEE-${String(nextTxs.length + 102).padStart(4, '0')}`,
+            date: m.mutationDate.slice(0, 10),
+            category: 'BIAYA_MARKETPLACE',
+            description: `Potongan admin/afiliasi ${m.mutationSource} ${o.orderNumber}`,
+            amount: m.marketplaceFeeVariance,
+            type: 'OUTFLOW',
+            relatedOrderId: o.id,
+            relatedOrderNumber: o.orderNumber,
+            paymentMethod: m.mutationSource.includes('ESCROW') ? 'MARKETPLACE_ESCROW' : 'TRANSFER_BCA',
+            status: 'SETTLED',
+            sourceType: 'ACTUAL',
+          });
+        }
+
+        return {
+          ...o,
+          paymentStatus: 'PAID' as const,
+          paymentClaimStatus: 'ADMIN_CONFIRMED' as const,
+          paymentReference: `${m.mutationSource}:${m.mutationId}`,
+          paymentAdminConfirmedAt: nowIso,
+          paymentAdminConfirmedBy: actor,
+          verificationEvidence: nextEvidence,
+          verificationChecklist: deriveChecklistFromEvidenceMap(nextEvidence),
+          statusHistory: [
+            ...o.statusHistory,
+            {
+              id: `osh-${Date.now()}-rec-${o.id}`,
+              fromStatus: o.fulfillmentStatus,
+              toStatus: o.fulfillmentStatus,
+              changedBy: actor,
+              note: `Cocok mutasi ${m.mutationSource} (${formatIDR(m.receivedAmount)}${m.marketplaceFeeVariance > 0 ? `, selisih biaya ${formatIDR(m.marketplaceFeeVariance)}` : ''})`,
+              timestamp: nowIso,
+            },
+          ],
+        };
+      });
+
+      const next = {
+        ...s,
+        orders: nextOrders,
+        transactions: nextTxs,
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    get().pushToast({
+      title: `${matches.length} Pesanan Berhasil Direkonsiliasi`,
+      description: 'Status bayar disahkan lunas & selisih biaya marketplace tercatat di Keuangan.',
+      variant: 'success',
+    });
+    return matches.length;
+  },
+
+  syncWaybillTracking: (orderId, result) => {
+    const state = get();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) return;
+    const nowIso = new Date().toISOString();
+    const actor = state.activeOperatorName || state.player.ownerName;
+
+    set((s) => {
+      const nextShipments = s.shipments.map((sh) => {
+        if (sh.orderId !== orderId) return sh;
+        const mappedStatus =
+          result.status === 'DELIVERED'
+            ? ('DELIVERED' as const)
+            : result.status === 'FAILED'
+              ? ('FAILED' as const)
+              : ('IN_TRANSIT' as const);
+        return {
+          ...sh,
+          status: mappedStatus,
+          deliveredAt: result.deliveredAt || sh.deliveredAt,
+        };
+      });
+
+      const nextOrders = s.orders.map((o) => {
+        if (o.id !== orderId) return o;
+        let nextFulfillment = o.fulfillmentStatus;
+        if (result.status === 'DELIVERED' && o.fulfillmentStatus === 'SHIPPED') {
+          nextFulfillment = 'DELIVERED';
+        } else if (result.status === 'FAILED' && o.fulfillmentStatus === 'SHIPPED') {
+          nextFulfillment = 'FAILED DELIVERY';
+        }
+        return {
+          ...o,
+          fulfillmentStatus: nextFulfillment,
+          statusHistory: [
+            ...o.statusHistory,
+            {
+              id: `osh-${Date.now()}-wb`,
+              fromStatus: o.fulfillmentStatus,
+              toStatus: nextFulfillment,
+              changedBy: actor,
+              note: `Lacak Resi (${result.courierName} ${result.waybill}): ${result.summary}`,
+              timestamp: nowIso,
+            },
+          ],
+          operationalLogs: [
+            {
+              id: `op-${Date.now()}-wb`,
+              stage: nextFulfillment,
+              actionCode: `WAYBILL_${result.status}`,
+              label: `Cek Resi Otomatis (${result.status})`,
+              actor,
+              timestamp: nowIso,
+              detail: result.summary,
+            },
+            ...(o.operationalLogs || []),
+          ].slice(0, 30),
+        };
+      });
+
+      const nextNotifs = result.codRiskAlert
+        ? [
+            {
+              id: `notif-wb-${Date.now()}`,
+              title:
+                result.status === 'FAILED'
+                  ? `Peringatan Dini RTS: ${order.orderNumber}`
+                  : `Paket COD Tertahan: ${order.orderNumber}`,
+              message: result.summary,
+              timestamp: nowIso,
+              read: false,
+              module: 'fulfillment' as NavPage,
+            },
+            ...s.notifications,
+          ]
+        : s.notifications;
+
+      const next = {
+        ...s,
+        shipments: nextShipments,
+        orders: nextOrders,
+        notifications: nextNotifs,
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    get().pushToast({
+      title: `Status Resi ${result.waybill}: ${result.status}`,
+      description: result.summary,
+      variant: result.codRiskAlert ? 'warning' : 'success',
+    });
+  },
+
+  rollbackOrderStage: (orderId, targetStage, options) => {
+    const state = get();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) return false;
+    if (!canRollbackOrderToStage(order.fulfillmentStatus, targetStage, order.statusHistory)) {
+      get().pushToast({
+        title: 'Tidak Dapat Mundur ke Tahap Ini',
+        description: `Status ${ORDER_STATUS_META[order.fulfillmentStatus].label} tidak dapat diatur ulang ke ${ORDER_STATUS_META[targetStage].label}.`,
+        variant: 'warning',
+      });
+      return false;
+    }
+
+    const nowIso = new Date().toISOString();
+    const actor = state.activeOperatorName || state.player.ownerName;
+    const targetIdx = ORDER_WORKFLOW_SEQUENCE.indexOf(targetStage);
+    const verIdx = ORDER_WORKFLOW_SEQUENCE.indexOf('VERIFICATION');
+    const waitIdx = ORDER_WORKFLOW_SEQUENCE.indexOf('WAITING FOR SUPPLIER');
+    const rtsIdx = ORDER_WORKFLOW_SEQUENCE.indexOf('READY TO SHIP');
+    const isRerun = Boolean(options?.rerun);
+
+    set((s) => {
+      const nextStageResets: Partial<Record<OrderStatus, string>> = {
+        ...(order.stageResetTimestamps || {}),
+      };
+      if (targetIdx >= 0) {
+        for (let i = targetIdx; i < ORDER_WORKFLOW_SEQUENCE.length; i += 1) {
+          nextStageResets[ORDER_WORKFLOW_SEQUENCE[i]] = nowIso;
+        }
+      }
+
+      // Unlink/revert unshipped POs when rolling back before VERIFIED or WAITING FOR SUPPLIER
+      const nextPurchaseOrders = s.purchaseOrders
+        .map((po) => {
+          const hasOrder = po.items.some((item) => item.orderId === orderId);
+          if (!hasOrder) return po;
+
+          if (targetIdx <= verIdx && !po.isPaid && po.status !== 'SHIPPED' && po.status !== 'COMPLETED') {
+            const remainingItems = po.items.filter((item) => item.orderId !== orderId);
+            const expectedCost = remainingItems.reduce((sum, i) => sum + i.expectedCost, 0);
+            const actualCost = remainingItems.reduce((sum, i) => sum + i.actualCost, 0);
+            return {
+              ...po,
+              items: remainingItems,
+              totalExpectedCost: expectedCost,
+              totalActualCost: actualCost,
+            };
+          }
+
+          if (targetIdx <= waitIdx && po.status !== 'SHIPPED' && po.status !== 'COMPLETED') {
+            return {
+              ...po,
+              status: 'SENT_TO_SUPPLIER' as const,
+              supplierConfirmedAt: null,
+            };
+          }
+
+          if (targetIdx <= rtsIdx && po.status === 'SHIPPED' && !po.isPaid) {
+            return {
+              ...po,
+              status: 'PROCESSING' as const,
+            };
+          }
+
+          return po;
+        })
+        .filter((po) => po.items.length > 0);
+
+      const nextShipments =
+        targetIdx <= rtsIdx
+          ? s.shipments.map((sh) =>
+              sh.orderId === orderId && sh.status !== 'DELIVERED'
+                ? {
+                    ...sh,
+                    status: 'PREPARING' as const,
+                    trackingNumber: targetIdx < rtsIdx || isRerun ? '' : sh.trackingNumber,
+                  }
+                : sh
+            )
+          : s.shipments;
+
+      const clearVerification = targetIdx <= verIdx;
+      const clearTracking = targetIdx < rtsIdx || (targetStage === 'READY TO SHIP' && isRerun);
+      const nextOrders = s.orders.map((o) => {
+        if (o.id !== orderId) return o;
+        const noteText =
+          options?.note ||
+          (isRerun
+            ? `Progress dijalankan ulang dari tahap ${ORDER_STATUS_META[targetStage].label}`
+            : `Progress dibatalkan / diatur ulang ke tahap ${ORDER_STATUS_META[targetStage].label}`);
+
+        return {
+          ...o,
+          fulfillmentStatus: targetStage,
+          trackingNumber: clearTracking ? '' : o.trackingNumber,
+          verificationEvidence: clearVerification ? {} : o.verificationEvidence,
+          verificationChecklist: clearVerification
+            ? deriveChecklistFromEvidenceMap({})
+            : o.verificationChecklist,
+          codVerifiedAt: clearVerification ? undefined : o.codVerifiedAt,
+          codVerificationNote: clearVerification ? undefined : o.codVerificationNote,
+          stockCheckStatus: clearVerification ? ('IDLE' as const) : o.stockCheckStatus,
+          stockCheckAvailableQty: clearVerification ? undefined : o.stockCheckAvailableQty,
+          stockCheckSummary: clearVerification ? undefined : o.stockCheckSummary,
+          stageResetTimestamps: nextStageResets,
+          wizardStepResets: {},
+          statusHistory: [
+            ...o.statusHistory,
+            {
+              id: `osh-${Date.now()}-rb`,
+              fromStatus: o.fulfillmentStatus,
+              toStatus: targetStage,
+              changedBy: actor,
+              note: noteText,
+              timestamp: nowIso,
+            },
+          ],
+          operationalLogs: [
+            {
+              id: `op-${Date.now()}-rb`,
+              stage: targetStage,
+              actionCode: isRerun ? 'STAGE_REPLAY' : 'STAGE_ROLLBACK',
+              label: isRerun
+                ? `Jalankan Ulang dari ${ORDER_STATUS_META[targetStage].label}`
+                : `Atur Ulang Tahap ke ${ORDER_STATUS_META[targetStage].label}`,
+              actor,
+              timestamp: nowIso,
+              detail: noteText,
+            },
+            ...(o.operationalLogs || []),
+          ].slice(0, 30),
+        };
+      });
+
+      const next = {
+        ...s,
+        orders: nextOrders,
+        purchaseOrders: nextPurchaseOrders,
+        shipments: nextShipments,
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    if (isRerun && targetStage === 'VERIFICATION') {
+      get().executeVerificationProcess(orderId, 'ALL_ELIGIBLE');
+    }
+
+    get().pushToast({
+      title: isRerun
+        ? `${order.orderNumber} Dijalankan Ulang dari ${ORDER_STATUS_META[targetStage].label}`
+        : `${order.orderNumber} Diatur Ulang ke ${ORDER_STATUS_META[targetStage].label}`,
+      description: isRerun
+        ? 'Wizard tahap siap dieksekusi ulang dari Langkah 1.'
+        : 'Tahap dikembalikan agar dapat diperiksa dan diproses kembali.',
+      variant: 'info',
+    });
+    return true;
+  },
+
+  cancelOrderStage: (orderId, note) => {
+    const state = get();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) return false;
+    if (!canCancelOrderAtStage(order.fulfillmentStatus)) {
+      get().pushToast({
+        title: 'Pesanan Tidak Dapat Dibatalkan Langsung',
+        description: `Tahap ${ORDER_STATUS_META[order.fulfillmentStatus].label} sudah melewati proses pengiriman atau berstatus final.`,
+        variant: 'warning',
+      });
+      return false;
+    }
+
+    const nowIso = new Date().toISOString();
+    const actor = state.activeOperatorName || state.player.ownerName;
+    const cancelNote =
+      note ||
+      `Dibatalkan pada tahap ${ORDER_STATUS_META[order.fulfillmentStatus].label} oleh ${actor}`;
+
+    set((s) => {
+      const nextPurchaseOrders = s.purchaseOrders
+        .map((po) => {
+          if (po.isPaid || po.status === 'SHIPPED' || po.status === 'COMPLETED') return po;
+          if (!po.items.some((i) => i.orderId === orderId)) return po;
+          const remaining = po.items.filter((i) => i.orderId !== orderId);
+          return {
+            ...po,
+            items: remaining,
+            totalExpectedCost: remaining.reduce((sum, i) => sum + i.expectedCost, 0),
+            totalActualCost: remaining.reduce((sum, i) => sum + i.actualCost, 0),
+          };
+        })
+        .filter((po) => po.items.length > 0);
+
+      const nextOrders = s.orders.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              fulfillmentStatus: 'CANCELLED' as OrderStatus,
+              statusHistory: [
+                ...o.statusHistory,
+                {
+                  id: `osh-${Date.now()}-cxl`,
+                  fromStatus: o.fulfillmentStatus,
+                  toStatus: 'CANCELLED' as OrderStatus,
+                  changedBy: actor,
+                  note: cancelNote,
+                  timestamp: nowIso,
+                },
+              ],
+              operationalLogs: [
+                {
+                  id: `op-${Date.now()}-cxl`,
+                  stage: 'CANCELLED' as OrderStatus,
+                  actionCode: 'STAGE_CANCELLED',
+                  label: 'Pembatalan Pesanan dari Kontrol Tahap',
+                  actor,
+                  timestamp: nowIso,
+                  detail: cancelNote,
+                },
+                ...(o.operationalLogs || []),
+              ].slice(0, 30),
+            }
+          : o
+      );
+
+      const next = {
+        ...s,
+        orders: nextOrders,
+        purchaseOrders: nextPurchaseOrders,
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    get().pushToast({
+      title: `Pesanan ${order.orderNumber} Dibatalkan`,
+      description: cancelNote,
+      variant: 'warning',
+    });
+    return true;
+  },
+
+  resetOrderStageWizard: (orderId, stage, options) => {
+    const state = get();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) return false;
+    const nowIso = new Date().toISOString();
+    const actor = state.activeOperatorName || state.player.ownerName;
+
+    set((s) => {
+      const nextPurchaseOrders = s.purchaseOrders.map((po) => {
+        if (!po.items.some((i) => i.orderId === orderId)) return po;
+        if (stage === 'WAITING FOR SUPPLIER' && po.status !== 'SHIPPED' && po.status !== 'COMPLETED') {
+          return { ...po, status: 'SENT_TO_SUPPLIER' as const, supplierConfirmedAt: null };
+        }
+        if (stage === 'SUPPLIER PROCESSING' && po.status === 'PROCESSING') {
+          return { ...po, status: 'CONFIRMED' as const };
+        }
+        return po;
+      });
+
+      const nextOrders = s.orders.map((o) => {
+        if (o.id !== orderId) return o;
+        const nextResets = { ...(o.wizardStepResets || {}) };
+        let nextEvidence = o.verificationEvidence;
+        let nextChecklist = o.verificationChecklist;
+        let nextTracking = o.trackingNumber;
+        let nextPaymentStatus = o.paymentStatus;
+        let nextCodAt = o.codVerifiedAt;
+        let nextCodNote = o.codVerificationNote;
+        let nextStockStatus = o.stockCheckStatus;
+        let nextStockQty = o.stockCheckAvailableQty;
+        let nextStockSummary = o.stockCheckSummary;
+
+        if (stage === 'NEW') {
+          nextResets['step-new-data'] = nowIso;
+          delete nextResets['step-new-wa-buyer'];
+          delete nextResets['step-new-wa-supplier'];
+        } else if (stage === 'VERIFICATION') {
+          nextEvidence = {};
+          nextChecklist = deriveChecklistFromEvidenceMap({});
+          nextCodAt = undefined;
+          nextCodNote = undefined;
+          nextStockStatus = 'IDLE';
+          nextStockQty = undefined;
+          nextStockSummary = undefined;
+          delete nextResets['step-ver-payment'];
+          delete nextResets['step-ver-dup'];
+          delete nextResets['step-ver-addr'];
+          delete nextResets['step-ver-stock'];
+          delete nextResets['step-ver-margin'];
+        } else if (stage === 'VERIFIED') {
+          nextResets['step-vfd-po'] = nowIso;
+        } else if (stage === 'WAITING FOR SUPPLIER') {
+          nextResets['step-wait-confirm'] = nowIso;
+        } else if (stage === 'SUPPLIER PROCESSING') {
+          nextResets['step-proc-sup'] = nowIso;
+        } else if (stage === 'READY TO SHIP') {
+          nextTracking = '';
+          delete nextResets['step-rts-resi'];
+        } else if (stage === 'SHIPPED') {
+          nextResets['step-shp-resi'] = nowIso;
+        } else if (stage === 'DELIVERED') {
+          nextResets['step-del-pay'] = nowIso;
+          if (o.paymentStatus === 'PAID') nextPaymentStatus = 'PENDING';
+        } else if (stage === 'COMPLETED') {
+          nextResets['step-cmp-finance'] = nowIso;
+        }
+
+        return {
+          ...o,
+          trackingNumber: nextTracking,
+          paymentStatus: nextPaymentStatus,
+          codVerifiedAt: nextCodAt,
+          codVerificationNote: nextCodNote,
+          stockCheckStatus: nextStockStatus,
+          stockCheckAvailableQty: nextStockQty,
+          stockCheckSummary: nextStockSummary,
+          verificationEvidence: nextEvidence,
+          verificationChecklist: nextChecklist,
+          stageResetTimestamps: {
+            ...(o.stageResetTimestamps || {}),
+            [stage]: nowIso,
+          },
+          wizardStepResets: nextResets,
+          operationalLogs: [
+            {
+              id: `op-${Date.now()}-wreset`,
+              stage,
+              actionCode: 'STAGE_WIZARD_RESET',
+              label: `Atur Ulang Wizard Tahap ${ORDER_STATUS_META[stage].label}`,
+              actor,
+              timestamp: nowIso,
+              detail:
+                options?.note ||
+                `Seluruh langkah wizard pada tahap ${ORDER_STATUS_META[stage].label} dikembalikan ke status awal.`,
+            },
+            ...(o.operationalLogs || []),
+          ].slice(0, 30),
+        };
+      });
+
+      const next = {
+        ...s,
+        orders: nextOrders,
+        purchaseOrders: nextPurchaseOrders,
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    get().pushToast({
+      title: `Wizard Tahap ${ORDER_STATUS_META[stage].label} Diatur Ulang`,
+      description: 'Langkah kembali ke status awal dan dapat dijalankan ulang dari Langkah 1.',
+      variant: 'info',
+    });
+    return true;
+  },
+
+  rerunOrderStageWizard: (orderId, stage) => {
+    const state = get();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) return false;
+
+    if (order.fulfillmentStatus !== stage) {
+      return get().rollbackOrderStage(orderId, stage, {
+        rerun: true,
+        note: `Menjalankan ulang progres & wizard tahap ${ORDER_STATUS_META[stage].label}`,
+      });
+    }
+
+    const ok = get().resetOrderStageWizard(orderId, stage, {
+      note: `Wizard tahap ${ORDER_STATUS_META[stage].label} dijalankan ulang.`,
+    });
+    if (!ok) return false;
+
+    if (stage === 'VERIFICATION') {
+      get().executeVerificationProcess(orderId, 'ALL_ELIGIBLE');
+    } else if (stage === 'NEW') {
+      // Allow re-confirming existing valid logistics if desired, or keep step 1 ready for user check
+      const currentOrder = get().orders.find((o) => o.id === orderId);
+      if (
+        currentOrder &&
+        currentOrder.shippingAddress.trim().length >= 12 &&
+        currentOrder.shippingProvider.trim().length >= 2
+      ) {
+        get().pushToast({
+          title: `Wizard ${ORDER_STATUS_META[stage].label} Siap Dijalankan Ulang`,
+          description: 'Silakan tinjau & simpan ulang langkah dari Langkah 1.',
+          variant: 'success',
+        });
+      }
+    }
+    return true;
+  },
+
+  resetWizardStep: (orderId, stage, stepId, controlType) => {
+    const state = get();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) return false;
+
+    const nowIso = new Date().toISOString();
+    const actor = state.activeOperatorName || state.player.ownerName;
+    const verKey = getVerificationKeyForStepControl(controlType);
+
+    set((s) => {
+      let nextPurchaseOrders = s.purchaseOrders;
+
+      if (controlType === 'CREATE_PO') {
+        nextPurchaseOrders = s.purchaseOrders
+          .map((po) => {
+            if (po.isPaid || po.status === 'SHIPPED' || po.status === 'COMPLETED') return po;
+            if (!po.items.some((i) => i.orderId === orderId)) return po;
+            const remaining = po.items.filter((i) => i.orderId !== orderId);
+            return {
+              ...po,
+              items: remaining,
+              totalExpectedCost: remaining.reduce((sum, i) => sum + i.expectedCost, 0),
+              totalActualCost: remaining.reduce((sum, i) => sum + i.actualCost, 0),
+            };
+          })
+          .filter((po) => po.items.length > 0);
+      } else if (controlType === 'CONFIRM_SUPPLIER_PO') {
+        nextPurchaseOrders = s.purchaseOrders.map((po) =>
+          po.items.some((i) => i.orderId === orderId) &&
+          po.status !== 'SHIPPED' &&
+          po.status !== 'COMPLETED'
+            ? { ...po, status: 'SENT_TO_SUPPLIER' as const, supplierConfirmedAt: null }
+            : po
+        );
+      } else if (controlType === 'MONITOR_PACKING') {
+        nextPurchaseOrders = s.purchaseOrders.map((po) =>
+          po.items.some((i) => i.orderId === orderId) && po.status === 'PROCESSING'
+            ? { ...po, status: 'CONFIRMED' as const }
+            : po
+        );
+      }
+
+      const nextOrders = s.orders.map((o) => {
+        if (o.id !== orderId) return o;
+        const nextResets = { ...(o.wizardStepResets || {}), [stepId]: nowIso };
+        const nextEvidence = { ...(o.verificationEvidence || {}) };
+        let nextCodAt = o.codVerifiedAt;
+        let nextCodNote = o.codVerificationNote;
+        let nextClaimStatus = o.paymentClaimStatus;
+        let nextStockStatus = o.stockCheckStatus;
+        let nextStockQty = o.stockCheckAvailableQty;
+        let nextStockSummary = o.stockCheckSummary;
+        let nextTracking = o.trackingNumber;
+        let nextPaymentStatus = o.paymentStatus;
+
+        if (verKey) {
+          delete nextEvidence[verKey];
+          if (verKey === 'payment') {
+            nextCodAt = undefined;
+            nextCodNote = undefined;
+            if (nextClaimStatus === 'ADMIN_CONFIRMED' || nextClaimStatus === 'ADMIN_REJECTED') {
+              nextClaimStatus = 'NONE';
+            }
+          }
+          if (verKey === 'supplier_stock') {
+            nextStockStatus = 'IDLE';
+            nextStockQty = undefined;
+            nextStockSummary = undefined;
+          }
+        }
+
+        if (controlType === 'INPUT_TRACKING') {
+          nextTracking = '';
+          delete nextResets[stepId];
+        }
+
+        if (controlType === 'SETTLE_PAYMENT' && o.paymentStatus === 'PAID') {
+          nextPaymentStatus = 'PENDING';
+        }
+
+        return {
+          ...o,
+          trackingNumber: nextTracking,
+          paymentStatus: nextPaymentStatus,
+          codVerifiedAt: nextCodAt,
+          codVerificationNote: nextCodNote,
+          paymentClaimStatus: nextClaimStatus,
+          stockCheckStatus: nextStockStatus,
+          stockCheckAvailableQty: nextStockQty,
+          stockCheckSummary: nextStockSummary,
+          verificationEvidence: nextEvidence,
+          verificationChecklist: deriveChecklistFromEvidenceMap(nextEvidence),
+          wizardStepResets: nextResets,
+          operationalLogs: [
+            {
+              id: `op-${Date.now()}-sreset`,
+              stage,
+              actionCode: `STEP_RESET_${controlType}`,
+              label: `Atur Ulang Langkah (${controlType})`,
+              actor,
+              timestamp: nowIso,
+              detail: `Langkah ${stepId} dibatalkan / diatur ulang untuk dijalankan kembali.`,
+            },
+            ...(o.operationalLogs || []),
+          ].slice(0, 30),
+        };
+      });
+
+      const next = {
+        ...s,
+        orders: nextOrders,
+        purchaseOrders: nextPurchaseOrders,
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    get().pushToast({
+      title: 'Langkah Wizard Diatur Ulang',
+      description: 'Status langkah kembali ke belum selesai dan langkah setelahnya terkunci hingga diselesaikan ulang.',
+      variant: 'info',
+    });
+    return true;
+  },
+
+  rerunWizardStep: (orderId, stage, stepId, controlType) => {
+    const state = get();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) return false;
+    const verKey = getVerificationKeyForStepControl(controlType);
+
+    if (verKey) {
+      const existingProof = order.verificationEvidence?.[verKey];
+      const opts =
+        verKey === 'supplier_stock' && existingProof?.method === 'WA_SUPPLIER_STOCK'
+          ? {
+              explicitMethod: 'WA_SUPPLIER_STOCK' as const,
+              explicitEvidenceRef: existingProof.evidenceRef,
+              explicitSummary: existingProof.summary,
+            }
+          : verKey === 'duplicate_customer' && existingProof?.evidenceRef?.startsWith('WA-')
+            ? {
+                explicitEvidenceRef: existingProof.evidenceRef,
+                explicitSummary: existingProof.summary,
+              }
+            : undefined;
+      const res = get().executeVerificationProcess(orderId, verKey, opts);
+      return res.verifiedKeys.length > 0;
+    }
+
+    const nowIso = new Date().toISOString();
+    const actor = state.activeOperatorName || state.player.ownerName;
+
+    set((s) => {
+      const nextOrders = s.orders.map((o) => {
+        if (o.id !== orderId) return o;
+        const nextResets = { ...(o.wizardStepResets || {}) };
+        delete nextResets[stepId];
+        return {
+          ...o,
+          wizardStepResets: nextResets,
+          operationalLogs: [
+            {
+              id: `op-${Date.now()}-srerun`,
+              stage,
+              actionCode: `STEP_RERUN_${controlType}`,
+              label: `Jalankan Ulang Langkah (${controlType})`,
+              actor,
+              timestamp: nowIso,
+              detail: `Langkah ${stepId} dievaluasi & dijalankan ulang.`,
+            },
+            ...(o.operationalLogs || []),
+          ].slice(0, 30),
+        };
+      });
+      const next = { ...s, orders: nextOrders };
+      persistSlice(next);
+      return next;
+    });
+
+    get().pushToast({
+      title: 'Langkah Wizard Dijalankan Ulang',
+      description: `Langkah pada tahap ${ORDER_STATUS_META[stage].label} telah diperbarui.`,
+      variant: 'success',
+    });
+    return true;
+  },
+
   resetDemoData: () => {
     repository.clear();
     const fresh = createSeedData();
@@ -3467,6 +4904,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       ...fresh,
       selectedSupplierId: null,
       selectedOrderId: null,
+      selectedProgressOrderId: null,
+      selectedLabelOrderId: null,
       selectedCustomerId: null,
       selectedPoId: null,
       active3DPulse: null,
