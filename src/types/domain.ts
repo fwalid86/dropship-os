@@ -1,0 +1,539 @@
+export type NavPage =
+  | 'overview'
+  | 'world'
+  | 'orders'
+  | 'products'
+  | 'suppliers'
+  | 'fulfillment'
+  | 'customers'
+  | 'channels'
+  | 'marketing'
+  | 'inbox'
+  | 'analytics'
+  | 'finance'
+  | 'team'
+  | 'assistant'
+  | 'achievements'
+  | 'settings';
+
+export type OrderStatus =
+  | 'NEW'
+  | 'VERIFICATION'
+  | 'VERIFIED'
+  | 'WAITING FOR SUPPLIER'
+  | 'SUPPLIER PROCESSING'
+  | 'READY TO SHIP'
+  | 'SHIPPED'
+  | 'DELIVERED'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'FAILED DELIVERY'
+  | 'RETURNED'
+  | 'REFUNDED'
+  | 'DISPUTED';
+
+export type PaymentStatus = 'UNPAID' | 'PENDING' | 'PAID' | 'REFUNDED' | 'PARTIAL';
+
+export type ChannelType =
+  | 'Shopee'
+  | 'Tokopedia'
+  | 'TikTok Shop'
+  | 'Lazada'
+  | 'Website'
+  | 'WhatsApp'
+  | 'Manual Sales';
+
+export type DataSourceType = 'ACTUAL' | 'ESTIMATED' | 'DEMO';
+
+export interface Business {
+  id: string;
+  name: string;
+  legalName: string;
+  city: string;
+  currency: 'IDR';
+  timezone: 'Asia/Jakarta';
+  locale: 'id-ID';
+  taxRatePercent: number;
+  defaultAdAllocationPercent: number;
+  createdAt: string;
+}
+
+export interface SupplierPriceHistory {
+  id: string;
+  productId: string;
+  price: number;
+  recordedAt: string;
+  note: string;
+}
+
+export interface Supplier {
+  id: string;
+  businessId: string;
+  code: string;
+  name: string;
+  businessName: string;
+  contactPerson: string;
+  phone: string;
+  whatsapp: string;
+  email: string;
+  address: string;
+  city: string;
+  categories: string[];
+  notes: string;
+  status: 'ACTIVE' | 'PAUSED' | 'BLACKLISTED';
+  rating: number;
+  paymentTerms: string;
+  shippingTerms: string;
+  avgProcessingHours: number;
+  lateShipmentsCount: number;
+  complaintsCount: number;
+  createdAt: string;
+}
+
+export interface ProductVariant {
+  id: string;
+  sku: string;
+  name: string;
+  attributes: string;
+  sellingPrice: number;
+  supplierCost: number;
+  supplierStock: number;
+  minStockAlert: number;
+}
+
+export interface ProductSupplierLink {
+  supplierId: string;
+  supplierSku: string;
+  purchasePrice: number;
+  stockAvailable: number;
+  leadTimeHours: number;
+  isPrimary: boolean;
+  lastUpdated: string;
+}
+
+export interface Product {
+  id: string;
+  businessId: string;
+  sku: string;
+  name: string;
+  description: string;
+  category: string;
+  imageCode: string;
+  variants: ProductVariant[];
+  supplierLinks: ProductSupplierLink[];
+  sellingPrice: number;
+  weightGrams: number;
+  dimensionsCm: string;
+  estimatedMarketplaceFeePercent: number;
+  estimatedShippingSubsidy: number;
+  estimatedAdCostPerUnit: number;
+  status: 'ACTIVE' | 'DRAFT' | 'ARCHIVED';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SalesChannel {
+  id: string;
+  businessId: string;
+  type: ChannelType;
+  channelName: string;
+  storeName: string;
+  connectionStatus: 'DEMO_CONNECTED' | 'DISCONNECTED' | 'NEEDS_CREDENTIALS';
+  commissionPercent: number;
+  adminFeeFlat: number;
+  lastSyncAt: string | null;
+  storeUrl: string;
+  notes: string;
+}
+
+export interface CustomerAddress {
+  id: string;
+  label: string;
+  recipient: string;
+  phone: string;
+  street: string;
+  city: string;
+  province: string;
+  postalCode: string;
+  isDefault: boolean;
+}
+
+export interface CustomerNote {
+  id: string;
+  author: string;
+  content: string;
+  type: 'NOTE' | 'COMPLAINT' | 'FOLLOW_UP';
+  createdAt: string;
+  resolved?: boolean;
+}
+
+export interface Customer {
+  id: string;
+  businessId: string;
+  name: string;
+  phone: string;
+  whatsapp: string;
+  email: string;
+  city: string;
+  segment: 'VIP' | 'REPEAT' | 'NEW' | 'AT_RISK';
+  tags: string[];
+  addresses: CustomerAddress[];
+  notes: CustomerNote[];
+  followUpDate: string | null;
+  createdAt: string;
+}
+
+export interface OrderItem {
+  id: string;
+  productId: string;
+  productName: string;
+  variantId: string;
+  variantName: string;
+  sku: string;
+  quantity: number;
+  sellingPrice: number;
+  purchaseCost: number;
+  supplierId: string;
+}
+
+export interface OrderStatusHistory {
+  id: string;
+  fromStatus: OrderStatus | null;
+  toStatus: OrderStatus;
+  changedBy: string;
+  note: string;
+  timestamp: string;
+}
+
+export interface Order {
+  id: string;
+  businessId: string;
+  orderNumber: string;
+  orderDate: string;
+  channelId: string;
+  channelType: ChannelType;
+  customerId: string;
+  customerName: string;
+  shippingAddress: string;
+  items: OrderItem[];
+  subtotal: number;
+  discount: number;
+  shippingFeeCharged: number;
+  marketplaceFee: number;
+  adCostAttributed: number;
+  totalOrderValue: number;
+  paymentStatus: PaymentStatus;
+  fulfillmentStatus: OrderStatus;
+  shippingProvider: string;
+  trackingNumber: string;
+  notes: string;
+  internalNotes: string;
+  statusHistory: OrderStatusHistory[];
+  isDemoData: boolean;
+}
+
+export interface PurchaseOrderItem {
+  id: string;
+  orderId: string;
+  orderNumber: string;
+  productId: string;
+  productName: string;
+  variantName: string;
+  quantity: number;
+  expectedCost: number;
+  actualCost: number;
+  fulfilledQty: number;
+}
+
+export interface PurchaseOrder {
+  id: string;
+  businessId: string;
+  poNumber: string;
+  supplierId: string;
+  supplierName: string;
+  status: 'DRAFT' | 'SENT_TO_SUPPLIER' | 'CONFIRMED' | 'PROCESSING' | 'PARTIAL' | 'SHIPPED' | 'COMPLETED';
+  items: PurchaseOrderItem[];
+  totalExpectedCost: number;
+  totalActualCost: number;
+  supplierConfirmedAt: string | null;
+  instructions: string;
+  paymentDueDate: string;
+  isPaid: boolean;
+  createdAt: string;
+}
+
+export interface Shipment {
+  id: string;
+  businessId: string;
+  shipmentNumber: string;
+  orderId: string;
+  orderNumber: string;
+  purchaseOrderId: string;
+  supplierId: string;
+  courier: string;
+  trackingNumber: string;
+  shippingCostActual: number;
+  status: 'PREPARING' | 'IN_TRANSIT' | 'DELIVERED' | 'FAILED';
+  shippedAt: string;
+  deliveredAt: string | null;
+}
+
+export type TransactionCategory =
+  | 'PENJUALAN_ORDER'
+  | 'PEMBAYARAN_SUPPLIER'
+  | 'BIAYA_MARKETPLACE'
+  | 'BIAYA_IKLAN'
+  | 'ONGKOS_KIRIM'
+  | 'OPERASIONAL'
+  | 'REFUND_PELANGGAN'
+  | 'DISKON'
+  | 'LAINNYA';
+
+export interface FinanceTransaction {
+  id: string;
+  businessId: string;
+  transactionCode: string;
+  date: string;
+  category: TransactionCategory;
+  description: string;
+  amount: number;
+  type: 'INFLOW' | 'OUTFLOW';
+  relatedOrderId?: string;
+  relatedOrderNumber?: string;
+  relatedPoId?: string;
+  paymentMethod: 'TRANSFER_BCA' | 'QRIS' | 'MARKETPLACE_ESCROW' | 'VIRTUAL_ACCOUNT' | 'KAS';
+  status: 'SETTLED' | 'PENDING' | 'VOID';
+  sourceType: DataSourceType;
+}
+
+export interface Campaign {
+  id: string;
+  businessId: string;
+  name: string;
+  channelType: ChannelType | 'Instagram Ads' | 'TikTok Ads';
+  productId: string;
+  budget: number;
+  spent: number;
+  attributedRevenue: number;
+  clicks: number;
+  conversions: number;
+  status: 'ACTIVE' | 'PAUSED' | 'ENDED';
+  startDate: string;
+  endDate: string;
+}
+
+export interface ContentCalendarItem {
+  id: string;
+  businessId: string;
+  title: string;
+  platform: 'TikTok' | 'Instagram Reels' | 'Shopee Video' | 'WhatsApp Broadcast';
+  productId: string;
+  contentType: 'CAPTION' | 'DESCRIPTION' | 'VIDEO_SCRIPT';
+  scheduledDate: string;
+  status: 'IDEA' | 'DRAFTED' | 'SCHEDULED' | 'PUBLISHED';
+  copyText: string;
+}
+
+export interface ConversationMessage {
+  id: string;
+  sender: 'CUSTOMER' | 'AGENT';
+  senderName: string;
+  text: string;
+  timestamp: string;
+}
+
+export interface Conversation {
+  id: string;
+  businessId: string;
+  customerId: string;
+  customerName: string;
+  channel: 'WhatsApp' | 'Instagram' | 'Facebook Messenger' | 'Email' | 'Website Chat';
+  label: 'Tanya Produk' | 'Komplain' | 'Cek Resi' | 'Reseller' | 'VIP';
+  priority: 'LOW' | 'MEDIUM' | 'HIGH';
+  assignedTo: string;
+  followUpStatus: 'OPEN' | 'WAITING_CUSTOMER' | 'RESOLVED';
+  lastMessageAt: string;
+  messages: ConversationMessage[];
+}
+
+export interface TeamMember {
+  id: string;
+  businessId: string;
+  name: string;
+  role: 'Owner' | 'Operations Lead' | 'CS & Order Admin' | 'Marketing Specialist' | 'Finance Officer';
+  email: string;
+  phone: string;
+  status: 'ACTIVE' | 'OFFLINE';
+  assignedTasksCount: number;
+}
+
+export interface TeamTask {
+  id: string;
+  businessId: string;
+  title: string;
+  description: string;
+  assigneeId: string;
+  assigneeName: string;
+  priority: 'LOW' | 'MEDIUM' | 'HIGH';
+  status: 'TODO' | 'IN_PROGRESS' | 'DONE';
+  dueDate: string;
+  relatedModule: NavPage;
+}
+
+export type DomainEventType =
+  | 'ORDER_CREATED'
+  | 'ORDER_VERIFIED'
+  | 'SUPPLIER_ASSIGNED'
+  | 'PURCHASE_ORDER_CREATED'
+  | 'ORDER_SHIPPED'
+  | 'ORDER_COMPLETED'
+  | 'PRODUCT_CREATED'
+  | 'SUPPLIER_CREATED'
+  | 'PAYMENT_RECORDED'
+  | 'BUSINESS_MILESTONE_REACHED';
+
+export interface DomainEvent {
+  id: string;
+  businessId: string;
+  type: DomainEventType;
+  title: string;
+  description: string;
+  entityId: string;
+  timestamp: string;
+  xpAwarded: number;
+}
+
+export interface XpTransaction {
+  id: string;
+  eventKey: string;
+  eventType: DomainEventType | 'QUEST_COMPLETED' | 'ACHIEVEMENT_UNLOCKED';
+  amount: number;
+  description: string;
+  timestamp: string;
+}
+
+export interface Achievement {
+  id: string;
+  code:
+    | 'FIRST_SALE'
+    | 'SUPPLIER_HUNTER'
+    | 'ORDER_MASTER'
+    | 'PROFIT_MAKER'
+    | 'CUSTOMER_KEEPER'
+    | 'AUTOMATION_EXPERT';
+  title: string;
+  description: string;
+  xpReward: number;
+  targetValue: number;
+  currentValue: number;
+  unlocked: boolean;
+  unlockedAt: string | null;
+}
+
+export interface QuestItem {
+  id: string;
+  period: 'DAILY' | 'WEEKLY';
+  title: string;
+  description: string;
+  xpReward: number;
+  targetCount: number;
+  currentCount: number;
+  completed: boolean;
+}
+
+export interface PlayerProfile {
+  ownerName: string;
+  title: string;
+  xp: number;
+  level: number;
+  reputationScore: number;
+  streakDays: number;
+  xpLedger: XpTransaction[];
+  achievements: Achievement[];
+  quests: QuestItem[];
+}
+
+export type BuildingId =
+  | 'headquarters'
+  | 'warehouse'
+  | 'showroom'
+  | 'delivery'
+  | 'finance'
+  | 'marketing'
+  | 'staff'
+  | 'suppliers_hub';
+
+export interface BuildingState {
+  id: BuildingId;
+  name: string;
+  module: NavPage;
+  level: number;
+  activePulseCount: number;
+  lastEventText: string;
+}
+
+export interface WorldConfiguration {
+  graphicsQuality: 'HIGH' | 'LOW';
+  showSupplierNetwork: boolean;
+  showVehicles: boolean;
+  cameraPreset: 'OVERVIEW' | 'HQ' | 'LOGISTICS' | 'COMMERCE';
+  buildings: BuildingState[];
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  highlights?: string[];
+  source?: 'gemini' | 'demo';
+  timestamp: string;
+  suggestedAction?: {
+    type: string;
+    title: string;
+    description: string;
+    requiresConfirmation: boolean;
+    targetId?: string;
+    payloadValue?: number;
+    executed?: boolean;
+  };
+}
+
+export interface AppNotification {
+  id: string;
+  title: string;
+  message: string;
+  timestamp: string;
+  read: boolean;
+  module: NavPage;
+}
+
+export interface ToastMessage {
+  id: string;
+  title: string;
+  description?: string;
+  variant: 'success' | 'info' | 'warning' | 'error';
+}
+
+export interface DropshipStateData {
+  activeBusinessId: string;
+  businesses: Business[];
+  suppliers: Supplier[];
+  priceHistory: SupplierPriceHistory[];
+  products: Product[];
+  channels: SalesChannel[];
+  customers: Customer[];
+  orders: Order[];
+  purchaseOrders: PurchaseOrder[];
+  shipments: Shipment[];
+  transactions: FinanceTransaction[];
+  campaigns: Campaign[];
+  contents: ContentCalendarItem[];
+  conversations: Conversation[];
+  teamMembers: TeamMember[];
+  tasks: TeamTask[];
+  events: DomainEvent[];
+  player: PlayerProfile;
+  world: WorldConfiguration;
+  aiMessages: AiChatMessage[];
+  notifications: AppNotification[];
+}

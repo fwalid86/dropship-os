@@ -1,0 +1,79 @@
+import { useEffect } from 'react';
+import { AppShell } from './components/layout/AppShell';
+import { CommandPalette } from './components/layout/CommandPalette';
+import { CreateOrderModal } from './components/orders/CreateOrderModal';
+import { ToastContainer } from './components/ui/Primitives';
+import { AchievementsPage } from './pages/AchievementsPage';
+import { AnalyticsPage } from './pages/AnalyticsPage';
+import { AssistantPage } from './pages/AssistantPage';
+import { ChannelsPage } from './pages/ChannelsPage';
+import { CustomersPage } from './pages/CustomersPage';
+import { FinancePage } from './pages/FinancePage';
+import { FulfillmentPage } from './pages/FulfillmentPage';
+import { InboxPage } from './pages/InboxPage';
+import { MarketingPage } from './pages/MarketingPage';
+import { OrdersPage } from './pages/OrdersPage';
+import { OverviewPage } from './pages/OverviewPage';
+import { ProductsPage } from './pages/ProductsPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { SuppliersPage } from './pages/SuppliersPage';
+import { TeamPage } from './pages/TeamPage';
+import { WorldPage } from './pages/WorldPage';
+import { useAppStore } from './stores/useAppStore';
+
+export default function App() {
+  const activePage = useAppStore((s) => s.activePage);
+  const theme = useAppStore((s) => s.theme);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
+
+  const renderPage = () => {
+    switch (activePage) {
+      case 'overview':
+        return <OverviewPage />;
+      case 'world':
+        return <WorldPage />;
+      case 'orders':
+        return <OrdersPage />;
+      case 'products':
+        return <ProductsPage />;
+      case 'suppliers':
+        return <SuppliersPage />;
+      case 'fulfillment':
+        return <FulfillmentPage />;
+      case 'customers':
+        return <CustomersPage />;
+      case 'channels':
+        return <ChannelsPage />;
+      case 'marketing':
+        return <MarketingPage />;
+      case 'inbox':
+        return <InboxPage />;
+      case 'analytics':
+        return <AnalyticsPage />;
+      case 'finance':
+        return <FinancePage />;
+      case 'team':
+        return <TeamPage />;
+      case 'assistant':
+        return <AssistantPage />;
+      case 'achievements':
+        return <AchievementsPage />;
+      case 'settings':
+        return <SettingsPage />;
+      default:
+        return <OverviewPage />;
+    }
+  };
+
+  return (
+    <AppShell>
+      {renderPage()}
+      <CommandPalette />
+      <CreateOrderModal />
+      <ToastContainer />
+    </AppShell>
+  );
+}

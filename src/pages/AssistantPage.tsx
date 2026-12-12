@@ -1,0 +1,447 @@
+import { useMemo, useState } from 'react';
+import { Bot, CheckCircle2, Send, ShieldAlert } from 'lucide-react';
+import { useAppStore } from '../stores/useAppStore';
+import { AiChatMessage } from '../types/domain';
+import { calculateDashboardMetrics, calculateUnitEconomics } from '../utils/businessLogic';
+import { formatDateID, formatIDR, formatPercent } from '../utils/formatters';
+import { Button, ConfirmDialog, SectionHeader, Surface } from '../components/ui/Primitives';
+
+const SUGGESTED_QUESTIONS = [
+  'Pesanan apa saja yang belum diproses oleh supplier?',
+  'Produk mana yang memiliki estimasi laba bersih tertinggi?',
+  'Supplier mana yang memiliki performa fulfillment paling lambat?',
+  'Analisis performa bisnis saya bulan ini.',
+  'Sarankan produk yang perlu penyesuaian harga jual.',
+  'Buatkan copy promosi untuk produk terlaris.',
+];
+
+export function AssistantPage() {
+  const activeBusinessId = useAppStore((s) => s.activeBusinessId);
+  const orders = useAppStore((s) => s.orders);
+  const products = useAppStore((s) => s.products);
+  const suppliers = useAppStore((s) => s.suppliers);
+  const purchaseOrders = useAppStore((s) => s.purchaseOrders);
+  const transactions = useAppStore((s) => s.transactions);
+  const aiMessages = useAppStore((s) => s.aiMessages);
+  const appendAiMessage = useAppStore((s) => s.appendAiMessage);
+  const markAiActionExecuted = useAppStore((s) => s.markAiActionExecuted);
+  const updateProduct = useAppStore((s) => s.updateProduct);
+  const advanceOrderStatus = useAppStore((s) => s.advanceOrderStatus);
+  const recordTransaction = useAppStore((s) => s.recordTransaction);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const [input, setInput] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [pendingConfirmMsg, setPendingConfirmMsg] = useState<AiChatMessage | null>(null);
+
+  const bizOrders = useMemo(
+    () => orders.filter((o) => o.businessId === activeBusinessId),
+    [orders, activeBusinessId]
+  );
+  const bizProducts = useMemo(
+    () => products.filter((p) => p.businessId === activeBusinessId),
+    [products, activeBusinessId]
+  );
+  const bizSuppliers = useMemo(
+    () => suppliers.filter((s) => s.businessId === activeBusinessId),
+    [suppliers, activeBusinessId]
+  );
+  const bizPos = useMemo(
+    () => purchaseOrders.filter((p) => p.businessId === activeBusinessId),
+    [purchaseOrders, activeBusinessId]
+  );
+  const bizTx = useMemo(
+    () => transactions.filter((t) => t.businessId === activeBusinessId),
+    [transactions, activeBusinessId]
+  );
+
+  const metrics = useMemo(
+    () => calculateDashboardMetrics(bizOrders, bizTx, bizPos),
+    [bizOrders, bizTx, bizPos]
+  );
+
+  const unprocessedOrders = useMemo(
+    () =>
+      bizOrders.filter(
+        (o) =>
+          o.fulfillmentStatus === 'NEW' ||
+          o.fulfillmentStatus === 'VERIFICATION' ||
+          o.fulfillmentStatus === 'VERIFIED' ||
+          o.fulfillmentStatus === 'WAITING FOR SUPPLIER'
+      ),
+    [bizOrders]
+  );
+
+  const productMargins = useMemo(
+    () =>
+      bizProducts
+        .map((p) => {
+          const cost = p.supplierLinks[0]?.purchasePrice ?? 0;
+          const econ = calculateUnitEconomics({
+            sellingPrice: p.sellingPrice,
+            purchaseCost: cost,
+            marketplaceFeePercent: p.estimatedMarketplaceFeePercent,
+            shippingSubsidy: p.estimatedShippingSubsidy,
+            adCostPerUnit: p.estimatedAdCostPerUnit,
+          });
+          return { product: p, econ };
+        })
+        .sort((a, b) => b.econ.estimatedNetProfitPerUnit - a.econ.estimatedNetProfitPerUnit),
+    [bizProducts]
+  );
+
+  const slowestSupplier = useMemo(
+    () => [...bizSuppliers].sort((a, b) => b.avgProcessingHours - a.avgProcessingHours)[0],
+    [bizSuppliers]
+  );
+
+  const buildDemoGroundedReply = (question: string): Omit<AiChatMessage, 'id' | 'timestamp'> => {
+    const q = question.toLowerCase();
+
+    if (q.includes('belum diproses') || q.includes('supplier') && q.includes('pesanan')) {
+      const sample = unprocessedOrders.slice(0, 4);
+      return {
+        role: 'assistant',
+        source: 'demo',
+        content: `[Mode Demo Analisis Lokal] Terdapat ${unprocessedOrders.length} pesanan yang belum diproses supplier (${sample.map((o) => o.orderNumber).join(', ') || 'nihil'}). Segera terbitkan Purchase Order di modul Fulfillment agar tidak melewati batas waktu pengiriman marketplace.`,
+        highlights: [
+          `Total antrean belum diproses: ${unprocessedOrders.length} pesanan`,
+          `Nilai pesanan tertunda: ${formatIDR(unprocessedOrders.reduce((s, o) => s + o.totalOrderValue, 0))}`,
+        ],
+      };
+    }
+
+    if (q.includes('laba bersih') || q.includes('profit') || q.includes('margin')) {
+      const top = productMargins[0];
+      const low = productMargins[productMargins.length - 1];
+      return {
+        role: 'assistant',
+        source: 'demo',
+        content: `[Mode Demo Analisis Lokal] Produk dengan estimasi laba bersih tertinggi adalah ${top?.product.name} (${formatIDR(top?.econ.estimatedNetProfitPerUnit || 0)}/unit atau ${formatPercent(top?.econ.estimatedNetMarginPercent || 0)}). Sementara margin paling tipis ada pada ${low?.product.name} (${formatIDR(low?.econ.estimatedNetProfitPerUnit || 0)}/unit).`,
+        highlights: [
+          `Top 1 Net Profit: ${top?.product.name} (${formatIDR(top?.econ.estimatedNetProfitPerUnit || 0)})`,
+          `Perlu perhatian: ${low?.product.name} (${formatIDR(low?.econ.estimatedNetProfitPerUnit || 0)})`,
+        ],
+      };
+    }
+
+    if (q.includes('terburuk') || q.includes('lambat') || q.includes('performa')) {
+      return {
+        role: 'assistant',
+        source: 'demo',
+        content: `[Mode Demo Analisis Lokal] Supplier dengan waktu pemrosesan terlama saat ini adalah ${slowestSupplier?.name} (${slowestSupplier?.city}) dengan rata-rata ${slowestSupplier?.avgProcessingHours} jam dan ${slowestSupplier?.lateShipmentsCount} kali keterlambatan pengiriman.`,
+        highlights: [
+          `Rata-rata proses: ${slowestSupplier?.avgProcessingHours} jam`,
+          `Rating saat ini: ${slowestSupplier?.rating}/5 · Komplain: ${slowestSupplier?.complaintsCount}`,
+        ],
+        suggestedAction: slowestSupplier
+          ? {
+              type: 'SEND_SUPPLIER_REMINDER',
+              title: `Kirim Pengingat SLA ke ${slowestSupplier.name}`,
+              description: `Catat log pengingat evaluasi waktu pemrosesan ke ${slowestSupplier.name}.`,
+              requiresConfirmation: true,
+              targetId: slowestSupplier.id,
+            }
+          : undefined,
+      };
+    }
+
+    if (q.includes('harga') || q.includes('penyesuaian')) {
+      const low = productMargins[productMargins.length - 1];
+      const suggestedNewPrice = Math.round(((low?.product.sellingPrice || 100000) + 15000) / 1000) * 1000;
+      return {
+        role: 'assistant',
+        source: 'demo',
+        content: `[Mode Demo Analisis Lokal] Produk ${low?.product.name} saat ini hanya menyisakan estimasi laba bersih ${formatIDR(low?.econ.estimatedNetProfitPerUnit || 0)}/unit setelah komisi kanal dan biaya iklan. Disarankan menaikkan harga jual dari ${formatIDR(low?.product.sellingPrice || 0)} menjadi ${formatIDR(suggestedNewPrice)}.`,
+        highlights: [
+          `Harga saat ini: ${formatIDR(low?.product.sellingPrice || 0)}`,
+          `Saran harga baru: ${formatIDR(suggestedNewPrice)} (+Rp 15.000)`,
+        ],
+        suggestedAction: low
+          ? {
+              type: 'ADJUST_PRICE',
+              title: `Naikkan Harga ${low.product.name}`,
+              description: `Ubah harga jual ${low.product.name} menjadi ${formatIDR(suggestedNewPrice)}.`,
+              requiresConfirmation: true,
+              targetId: low.product.id,
+              payloadValue: suggestedNewPrice,
+            }
+          : undefined,
+      };
+    }
+
+    return {
+      role: 'assistant',
+      source: 'demo',
+      content: `[Mode Demo Analisis Lokal] Performa bisnis saat ini mencatat ${metrics.totalOrders} total pesanan dengan pendapatan diakui ${formatIDR(metrics.recognizedRevenue)}, laba kotor ${formatIDR(metrics.grossProfit)}, dan laba bersih aktual ${formatIDR(metrics.netProfit)} (${formatPercent(metrics.profitMarginPercent)}).`,
+      highlights: [
+        `Pesanan selesai: ${metrics.completedOrders} · Tertunda: ${metrics.pendingOrders}`,
+        `Hutang supplier: ${formatIDR(metrics.accountsPayable)} · Piutang: ${formatIDR(metrics.accountsReceivable)}`,
+      ],
+    };
+  };
+
+  const sendQuestion = async (text: string) => {
+    if (!text.trim()) return;
+    const now = new Date().toISOString();
+    const userMsg: AiChatMessage = {
+      id: `ai-u-${Date.now()}`,
+      role: 'user',
+      content: text.trim(),
+      timestamp: now,
+    };
+    appendAiMessage(userMsg);
+    setInput('');
+    setLoading(true);
+
+    try {
+      const businessContext = {
+        metrics,
+        unprocessedOrderNumbers: unprocessedOrders.slice(0, 8).map((o) => ({
+          orderNumber: o.orderNumber,
+          status: o.fulfillmentStatus,
+          customer: o.customerName,
+          total: o.totalOrderValue,
+        })),
+        topProductsByNetProfit: productMargins.slice(0, 5).map((m) => ({
+          id: m.product.id,
+          name: m.product.name,
+          sellingPrice: m.product.sellingPrice,
+          grossProfitPerUnit: m.econ.grossProfitPerUnit,
+          estimatedNetProfitPerUnit: m.econ.estimatedNetProfitPerUnit,
+        })),
+        lowestMarginProduct: productMargins[productMargins.length - 1]
+          ? {
+              id: productMargins[productMargins.length - 1].product.id,
+              name: productMargins[productMargins.length - 1].product.name,
+              sellingPrice: productMargins[productMargins.length - 1].product.sellingPrice,
+              estimatedNetProfitPerUnit:
+                productMargins[productMargins.length - 1].econ.estimatedNetProfitPerUnit,
+            }
+          : null,
+        suppliers: bizSuppliers.map((s) => ({
+          id: s.id,
+          name: s.name,
+          avgProcessingHours: s.avgProcessingHours,
+          lateShipments: s.lateShipmentsCount,
+          rating: s.rating,
+        })),
+      };
+
+      const res = await fetch('/api/ai/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: text.trim(),
+          businessContext,
+          history: aiMessages.slice(-6).map((m) => ({ role: m.role, content: m.content })),
+        }),
+      });
+
+      if (!res.ok) throw new Error('DEMO_FALLBACK');
+      const data = await res.json();
+      appendAiMessage({
+        id: `ai-a-${Date.now()}`,
+        role: 'assistant',
+        content: data.reply,
+        highlights: data.highlights,
+        source: 'gemini',
+        suggestedAction:
+          data.suggestedAction && data.suggestedAction.type !== 'NONE'
+            ? data.suggestedAction
+            : undefined,
+        timestamp: new Date().toISOString(),
+      });
+    } catch {
+      const demo = buildDemoGroundedReply(text.trim());
+      appendAiMessage({
+        id: `ai-a-${Date.now()}`,
+        ...demo,
+        timestamp: new Date().toISOString(),
+      });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const executeConfirmedAction = (msg: AiChatMessage) => {
+    const act = msg.suggestedAction;
+    if (!act) return;
+
+    if (act.type === 'ADJUST_PRICE' && act.targetId && act.payloadValue) {
+      updateProduct(act.targetId, { sellingPrice: act.payloadValue });
+    } else if (act.type === 'CANCEL_ORDER' && act.targetId) {
+      advanceOrderStatus(act.targetId, 'CANCELLED', 'Dibatalkan melalui konfirmasi Asisten AI');
+    } else if (act.type === 'RECORD_EXPENSE' && act.payloadValue) {
+      recordTransaction({
+        date: new Date().toISOString(),
+        category: 'OPERASIONAL',
+        description: act.title,
+        amount: act.payloadValue,
+        type: 'OUTFLOW',
+        paymentMethod: 'TRANSFER_BCA',
+        status: 'SETTLED',
+        sourceType: 'ACTUAL',
+      });
+    } else {
+      pushToast({
+        title: `Aksi "${act.title}" Dicatat`,
+        description: 'Tindakan disetujui dan disimpan ke log operasional.',
+        variant: 'info',
+      });
+    }
+    markAiActionExecuted(msg.id);
+  };
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h1 className="text-xl font-bold text-slate-900 dark:text-white">Asisten Bisnis AI</h1>
+        <p className="text-xs text-slate-500 dark:text-slate-400">
+          Berbasis konteks data bisnis aktual Anda. Aksi sensitif (harga, refund, batal pesanan, pesan supplier) selalu meminta konfirmasi eksplisit.
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-[560px]">
+        {/* Chat Interface */}
+        <Surface className="lg:col-span-8 flex flex-col overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+            <span className="inline-flex items-center gap-2 font-semibold">
+              <Bot className="w-4 h-4 text-blue-500" />
+              <span>Asisten Analitik Dropship OS</span>
+            </span>
+            <span className="text-slate-400">Konteks: {bizOrders.length} Order · {bizProducts.length} Produk</span>
+          </div>
+
+          <div className="flex-1 p-4 space-y-4 overflow-y-auto max-h-[520px]">
+            {aiMessages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`flex flex-col ${
+                  msg.role === 'user' ? 'items-end' : 'items-start'
+                }`}
+              >
+                <div
+                  className={`max-w-[85%] rounded-xl px-4 py-3 text-xs leading-relaxed space-y-2 ${
+                    msg.role === 'user'
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-slate-100'
+                  }`}
+                >
+                  <p className="whitespace-pre-wrap">{msg.content}</p>
+                  {msg.highlights && msg.highlights.length > 0 && (
+                    <ul className="space-y-1 pt-1 border-t border-slate-200/30 text-[11px] opacity-90">
+                      {msg.highlights.map((h, i) => (
+                        <li key={i}>• {h}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {msg.suggestedAction && (
+                    <div className="pt-2 border-t border-slate-200/20 flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-1.5 text-[11px]">
+                        <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        <span>{msg.suggestedAction.title}</span>
+                      </div>
+                      {msg.suggestedAction.executed ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] text-emerald-500 font-semibold">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Dijalankan
+                        </span>
+                      ) : (
+                        <Button
+                          size="sm"
+                          onClick={() => setPendingConfirmMsg(msg)}
+                        >
+                          Konfirmasi & Jalankan
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <span className="text-[10px] font-mono text-slate-400 mt-1">
+                  {msg.role === 'assistant'
+                    ? msg.source === 'gemini'
+                      ? 'Gemini AI'
+                      : 'Mode Demo Lokal'
+                    : 'Anda'}{' '}
+                  · {formatDateID(msg.timestamp, true)}
+                </span>
+              </div>
+            ))}
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              sendQuestion(input);
+            }}
+            className="p-3 border-t border-slate-200 dark:border-slate-800 flex gap-2"
+          >
+            <input
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="Tanyakan kondisi pesanan, margin produk, atau strategi bisnis..."
+              className="flex-1 px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+            />
+            <Button type="submit" size="sm" disabled={loading}>
+              <Send className="w-3.5 h-3.5" />
+              <span>{loading ? 'Menganalisis...' : 'Kirim'}</span>
+            </Button>
+          </form>
+        </Surface>
+
+        {/* Right Sidebar: Suggested Prompts & Insight Cards */}
+        <div className="lg:col-span-4 space-y-4">
+          <Surface className="p-4 space-y-3">
+            <SectionHeader title="Pertanyaan Cepat" />
+            <div className="space-y-1.5">
+              {SUGGESTED_QUESTIONS.map((q) => (
+                <button
+                  key={q}
+                  type="button"
+                  onClick={() => sendQuestion(q)}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-blue-500/50 transition-colors cursor-pointer"
+                >
+                  {q}
+                </button>
+              ))}
+            </div>
+          </Surface>
+
+          <Surface className="p-4 space-y-2.5 text-xs">
+            <SectionHeader title="Ringkasan Konteks Live" />
+            <div className="flex justify-between">
+              <span className="text-slate-400">Pesanan Belum Diproses</span>
+              <span className="font-mono font-semibold">{unprocessedOrders.length}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Laba Bersih Aktual</span>
+              <span className="font-mono font-semibold text-emerald-500">
+                {formatIDR(metrics.netProfit)}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Supplier Terlambat Terbanyak</span>
+              <span className="font-medium">{slowestSupplier?.name || '-'}</span>
+            </div>
+          </Surface>
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={Boolean(pendingConfirmMsg)}
+        onClose={() => setPendingConfirmMsg(null)}
+        onConfirm={() => {
+          if (pendingConfirmMsg) executeConfirmedAction(pendingConfirmMsg);
+        }}
+        title="Konfirmasi Aksi Asisten AI"
+        message={
+          pendingConfirmMsg?.suggestedAction?.description ||
+          'Konfirmasi untuk mengeksekusi tindakan bisnis ini.'
+        }
+        confirmLabel="Ya, Eksekusi Aksi"
+      />
+    </div>
+  );
+}
