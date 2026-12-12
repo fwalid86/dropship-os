@@ -10,7 +10,9 @@ import {
   Clock,
   Lock,
   MessageCircle,
+  Play,
   RefreshCw,
+  RotateCcw,
   Save,
   ShieldCheck,
   Truck,
@@ -29,8 +31,12 @@ import {
   WaIntentCategory,
 } from '../../types/domain';
 import {
+  buildWizardStageSummary,
   canAdvanceWizardStep,
+  canRerunWizardStep,
+  canResetWizardStep,
   getMaxUnlockedWizardStepIndex,
+  getOrderStageLifecycleControls,
   getStageOperationalControlSpec,
   isWizardStepLocked,
   StageWorkflowStep,
@@ -46,6 +52,7 @@ import {
 import { formatDateID, formatIDR, ORDER_STATUS_META } from '../../utils/formatters';
 import { Button } from '../ui/Primitives';
 import { WhatsAppQuickLaunchContext } from '../communication/WhatsAppQuickModal';
+import { StageLifecycleActionBar } from './StageLifecycleActionBar';
 
 interface OrderStageControlPanelProps {
   order: Order;
@@ -84,6 +91,12 @@ export function OrderStageControlPanel({
   const confirmCustomerPaymentClaim = useAppStore((s) => s.confirmCustomerPaymentClaim);
   const switchOrderSupplier = useAppStore((s) => s.switchOrderSupplier);
   const updateOrderRajaOngkirCheck = useAppStore((s) => s.updateOrderRajaOngkirCheck);
+  const rollbackOrderStage = useAppStore((s) => s.rollbackOrderStage);
+  const cancelOrderStage = useAppStore((s) => s.cancelOrderStage);
+  const resetOrderStageWizard = useAppStore((s) => s.resetOrderStageWizard);
+  const rerunOrderStageWizard = useAppStore((s) => s.rerunOrderStageWizard);
+  const resetWizardStep = useAppStore((s) => s.resetWizardStep);
+  const rerunWizardStep = useAppStore((s) => s.rerunWizardStep);
 
   const [addressDraft, setAddressDraft] = useState(order.shippingAddress || '');
   const [courierDraft, setCourierDraft] = useState(order.shippingProvider || 'JNE Reguler');
@@ -111,6 +124,11 @@ export function OrderStageControlPanel({
         purchaseOrders,
       }),
     [order, inspectedStage, allBusinessOrders, customer, suppliers, products, purchaseOrders]
+  );
+
+  const lifecycle = useMemo(
+    () => getOrderStageLifecycleControls({ order, inspectedStage }),
+    [order, inspectedStage]
   );
 
   const maxUnlockedStepIdx = useMemo(
@@ -172,6 +190,17 @@ export function OrderStageControlPanel({
 
   const linkedPo = purchaseOrders.find((po) =>
     po.items.some((item) => item.orderId === order.id)
+  );
+
+  const stageSummary = useMemo(
+    () =>
+      buildWizardStageSummary({
+        order,
+        spec,
+        supplier,
+        linkedPo,
+      }),
+    [order, spec, supplier, linkedPo]
   );
 
   const isViewingActiveStage = inspectedStage === order.fulfillmentStatus;
@@ -286,6 +315,144 @@ export function OrderStageControlPanel({
       });
     }
   };
+
+  const handleRerunActiveStep = (step: StageWorkflowStep) => {
+    if (
+      step.status === 'done' &&
+      (step.controlType === 'CONFIRM_ORDER_DATA' ||
+        step.controlType === 'INPUT_TRACKING' ||
+        step.controlType === 'CREATE_PO' ||
+        step.controlType === 'CONFIRM_SUPPLIER_PO' ||
+        step.controlType === 'MONITOR_PACKING' ||
+        step.controlType === 'SETTLE_PAYMENT')
+    ) {
+      resetWizardStep(order.id, inspectedStage, step.id, step.controlType);
+      if (step.controlType === 'CONFIRM_ORDER_DATA') {
+        setEditingLogistics(true);
+      } else if (step.controlType === 'INPUT_TRACKING') {
+        setTrackingDraft('');
+      }
+      return;
+    }
+    rerunWizardStep(order.id, inspectedStage, step.id, step.controlType);
+    if (step.controlType === 'WA_BUYER_INVOICE') {
+      handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE');
+    } else if (step.controlType === 'WA_SUPPLIER_STOCK') {
+      handleQuickWaTrigger('SUPPLIER', 'TANYA_STOK');
+    } else if (step.controlType === 'WA_SEND_PO') {
+      handleQuickWaTrigger('SUPPLIER', linkedPo ? 'KIRIM_PO' : 'TANYA_STOK');
+    } else if (step.controlType === 'WA_BUYER_STATUS') {
+      handleQuickWaTrigger('CUSTOMER', 'KIRIM_STATUS_PESANAN');
+    } else if (step.controlType === 'WA_RETENTION') {
+      handleQuickWaTrigger('CUSTOMER', 'KIRIM_STATUS_STOK');
+    } else if (step.controlType === 'EXCEPTION_COORDINATION') {
+      handleQuickWaTrigger('CUSTOMER', 'KIRIM_STATUS_PESANAN');
+    }
+  };
+
+  const renderStageSummaryCard = () => (
+    <div
+      data-testid="wizard-stage-summary"
+      className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-slate-800">
+        <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
+          <ClipboardList className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+          <span>Ringkasan Tahap {stageSummary.stageLabel}</span>
+          {stageSummary.nextStageLabel && (
+            <>
+              <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
+              <span className="text-blue-600 dark:text-blue-400">
+                {stageSummary.nextStageLabel}
+              </span>
+              {stageSummary.nextStageOwnerRole && (
+                <span className="font-mono text-[11px] font-normal text-slate-500">
+                  (PIC: {stageSummary.nextStageOwnerRole})
+                </span>
+              )}
+            </>
+          )}
+        </div>
+        <span
+          className={`font-mono text-[11px] font-semibold ${
+            stageSummary.readyToAdvance
+              ? 'text-emerald-600 dark:text-emerald-400'
+              : 'text-amber-600 dark:text-amber-400'
+          }`}
+        >
+          {stageSummary.completedStepsCount}/{stageSummary.totalActionStepsCount} Langkah Selesai
+        </span>
+      </div>
+
+      {/* Completed & Pending Step Checklist Recap */}
+      <div className="space-y-1.5">
+        {stageSummary.stepSummaries.map((item) => (
+          <div
+            key={item.stepNumber}
+            className="flex items-start justify-between gap-2 text-xs"
+          >
+            <div className="flex items-start gap-2 min-w-0">
+              {item.status === 'done' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+              ) : (
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+              )}
+              <div className="min-w-0">
+                <div className="font-medium text-slate-800 dark:text-slate-100">
+                  {item.stepNumber}. {item.title}
+                </div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                  {item.detail}
+                </div>
+              </div>
+            </div>
+            <span
+              className={`font-mono text-[10px] shrink-0 ${
+                item.status === 'done'
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-amber-600 dark:text-amber-400'
+              }`}
+            >
+              {item.statusLabel}
+            </span>
+          </div>
+        ))}
+      </div>
+
+      {/* Order Snapshot Metrics */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-800">
+        {stageSummary.operationalSnapshot.map((metric) => (
+          <div
+            key={metric.label}
+            className="p-2 rounded-md bg-white dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800"
+          >
+            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+              {metric.label}
+            </div>
+            <div
+              className={`text-[11px] font-medium mt-0.5 leading-snug ${
+                metric.tone === 'good'
+                  ? 'text-emerald-700 dark:text-emerald-300'
+                  : metric.tone === 'warn'
+                    ? 'text-amber-700 dark:text-amber-300'
+                    : 'text-slate-800 dark:text-slate-200'
+              }`}
+            >
+              {metric.value}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Transition Impact Note */}
+      <div className="text-[11px] text-slate-600 dark:text-slate-300 bg-blue-500/5 border border-blue-500/20 rounded-md px-2.5 py-2 leading-relaxed">
+        <span className="font-semibold text-blue-700 dark:text-blue-300">
+          Dampak progress berikutnya:{' '}
+        </span>
+        {stageSummary.transitionImpactNote}
+      </div>
+    </div>
+  );
 
   const renderStepControls = (step: StageWorkflowStep) => {
     if (!isViewingActiveStage) {
@@ -941,6 +1108,23 @@ export function OrderStageControlPanel({
                     <span>Audit Stok Katalog</span>
                   </Button>
                 )}
+                {stockStatus === 'WAITING_SUPPLIER' && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="confirm-supplier-stock-manual-btn"
+                    onClick={() =>
+                      executeVerificationProcess(order.id, 'supplier_stock', {
+                        explicitMethod: 'WA_SUPPLIER_STOCK',
+                        explicitEvidenceRef: `WA-SUP-${order.orderNumber.slice(-4)}`,
+                        explicitSummary: `Stok dikonfirmasi READY dari ${supplier?.name || 'supplier'} oleh operator.`,
+                      })
+                    }
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    <span>Konfirmasi Supplier Ready (Manual)</span>
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant={stockAudit?.autoPassed ? 'ghost' : 'secondary'}
@@ -1271,92 +1455,94 @@ export function OrderStageControlPanel({
         const primaryNext = spec.primaryNextStatus;
         const secondaryNexts = spec.allowedNextStatuses.filter((st) => st !== primaryNext);
 
-        if (!primaryNext && secondaryNexts.length === 0) {
-          return null;
-        }
-
         return (
-          <div className="space-y-1.5 pt-1">
+          <div className="space-y-3 pt-1">
+            {renderStageSummaryCard()}
+
             {step.blockReason && (
               <div className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
                 {step.blockReason}
               </div>
             )}
-            <div className="flex flex-wrap items-center gap-2">
-              {primaryNext && (
-                <Button
-                  size="sm"
-                  disabled={!spec.canAdvancePrimary || safeStepIdx > maxUnlockedStepIdx}
-                  onClick={() => {
-                    if (
-                      primaryNext === 'SHIPPED' &&
-                      linkedPo &&
-                      linkedPo.status !== 'SHIPPED' &&
-                      (order.trackingNumber || trackingDraft.trim())
-                    ) {
-                      updatePurchaseOrderStatus(
-                        linkedPo.id,
-                        'SHIPPED',
-                        linkedPo.totalActualCost,
-                        (order.trackingNumber || trackingDraft).trim(),
-                        courierDraft || order.shippingProvider
-                      );
-                      return;
-                    }
-                    onAdvanceStatus(
-                      order.id,
-                      primaryNext,
-                      `Diproses dari Wizard tahap ${spec.stageLabel}`,
-                      trackingDraft.trim() || undefined
-                    );
-                  }}
-                >
-                  {primaryNext === 'SHIPPED' && <Truck className="w-3.5 h-3.5" />}
-                  <span>Lanjut ke {ORDER_STATUS_META[primaryNext].label}</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </Button>
-              )}
 
-              {secondaryNexts.map((altStatus) => {
-                const isDanger =
-                  altStatus === 'CANCELLED' ||
-                  altStatus === 'REFUNDED' ||
-                  altStatus === 'FAILED DELIVERY';
-                const actionLabel =
-                  altStatus === 'CANCELLED'
-                    ? 'Batalkan Pesanan'
-                    : altStatus === 'FAILED DELIVERY'
-                      ? 'Tandai Gagal Kirim'
-                      : altStatus === 'RETURNED'
-                        ? 'Proses Retur'
-                        : altStatus === 'REFUNDED'
-                          ? 'Proses Refund'
-                          : altStatus === 'DISPUTED'
-                            ? 'Tandai Sengketa'
-                            : `Ubah ke ${ORDER_STATUS_META[altStatus].label}`;
-                return (
+            {(primaryNext || secondaryNexts.length > 0) && (
+              <div className="flex flex-wrap items-center gap-2">
+                {primaryNext && (
                   <Button
-                    key={altStatus}
                     size="sm"
-                    variant="ghost"
-                    className={
-                      isDanger
-                        ? 'border border-rose-500/30 text-rose-500 dark:text-rose-400 hover:bg-rose-500/10'
-                        : 'border border-slate-200 dark:border-slate-700'
-                    }
-                    onClick={() =>
+                    data-testid="wizard-advance-primary-btn"
+                    disabled={!spec.canAdvancePrimary || safeStepIdx > maxUnlockedStepIdx}
+                    onClick={() => {
+                      if (
+                        primaryNext === 'SHIPPED' &&
+                        linkedPo &&
+                        linkedPo.status !== 'SHIPPED' &&
+                        (order.trackingNumber || trackingDraft.trim())
+                      ) {
+                        updatePurchaseOrderStatus(
+                          linkedPo.id,
+                          'SHIPPED',
+                          linkedPo.totalActualCost,
+                          (order.trackingNumber || trackingDraft).trim(),
+                          courierDraft || order.shippingProvider
+                        );
+                        return;
+                      }
                       onAdvanceStatus(
                         order.id,
-                        altStatus,
-                        `Diubah ke ${ORDER_STATUS_META[altStatus].label} dari Wizard tahap ${spec.stageLabel}`
-                      )
-                    }
+                        primaryNext,
+                        `Diproses dari Wizard tahap ${spec.stageLabel}`,
+                        trackingDraft.trim() || undefined
+                      );
+                    }}
                   >
-                    <span>{actionLabel}</span>
+                    {primaryNext === 'SHIPPED' && <Truck className="w-3.5 h-3.5" />}
+                    <span>Lanjut ke {ORDER_STATUS_META[primaryNext].label}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
                   </Button>
-                );
-              })}
-            </div>
+                )}
+
+                {secondaryNexts.map((altStatus) => {
+                  const isDanger =
+                    altStatus === 'CANCELLED' ||
+                    altStatus === 'REFUNDED' ||
+                    altStatus === 'FAILED DELIVERY';
+                  const actionLabel =
+                    altStatus === 'CANCELLED'
+                      ? 'Batalkan Pesanan'
+                      : altStatus === 'FAILED DELIVERY'
+                        ? 'Tandai Gagal Kirim'
+                        : altStatus === 'RETURNED'
+                          ? 'Proses Retur'
+                          : altStatus === 'REFUNDED'
+                            ? 'Proses Refund'
+                            : altStatus === 'DISPUTED'
+                              ? 'Tandai Sengketa'
+                              : `Ubah ke ${ORDER_STATUS_META[altStatus].label}`;
+                  return (
+                    <Button
+                      key={altStatus}
+                      size="sm"
+                      variant="ghost"
+                      className={
+                        isDanger
+                          ? 'border border-rose-500/30 text-rose-500 dark:text-rose-400 hover:bg-rose-500/10'
+                          : 'border border-slate-200 dark:border-slate-700'
+                      }
+                      onClick={() =>
+                        onAdvanceStatus(
+                          order.id,
+                          altStatus,
+                          `Diubah ke ${ORDER_STATUS_META[altStatus].label} dari Wizard tahap ${spec.stageLabel}`
+                        )
+                      }
+                    >
+                      <span>{actionLabel}</span>
+                    </Button>
+                  );
+                })}
+              </div>
+            )}
           </div>
         );
       }
@@ -1410,6 +1596,19 @@ export function OrderStageControlPanel({
           />
         </div>
       </div>
+
+      {/* Per-Stage Progress Rerun / Rollback / Cancel / Wizard Reset Bar */}
+      <StageLifecycleActionBar
+        order={order}
+        inspectedStage={inspectedStage}
+        lifecycle={lifecycle}
+        onRollbackStage={(targetStage, rerun) =>
+          rollbackOrderStage(order.id, targetStage, { rerun })
+        }
+        onRerunStageWizard={(stage) => rerunOrderStageWizard(order.id, stage)}
+        onResetStageWizard={(stage) => resetOrderStageWizard(order.id, stage)}
+        onCancelOrderStage={() => cancelOrderStage(order.id)}
+      />
 
       {/* Clickable Wizard Step Navigation Rail */}
       <div
@@ -1541,11 +1740,59 @@ export function OrderStageControlPanel({
           </p>
 
           {isViewingActiveStage ? (
-            renderStepControls(activeStep)
+            <div className="space-y-2.5">
+              {renderStepControls(activeStep)}
+              {safeStepIdx === totalSteps - 1 &&
+                activeStep.controlType !== 'ADVANCE_STAGE' &&
+                renderStageSummaryCard()}
+              {activeStep.controlType !== 'ADVANCE_STAGE' &&
+                (canResetWizardStep(order, activeStep) ||
+                  canRerunWizardStep(order, activeStep)) && (
+                  <div
+                    data-testid={`step-lifecycle-actions-${activeStep.controlType}`}
+                    className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/70 dark:border-slate-800"
+                  >
+                    {canRerunWizardStep(order, activeStep) && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        data-testid={`rerun-step-${activeStep.controlType}`}
+                        onClick={() => handleRerunActiveStep(activeStep)}
+                      >
+                        <Play className="w-3 h-3 text-blue-500" />
+                        <span>Jalankan Ulang Langkah</span>
+                      </Button>
+                    )}
+                    {canResetWizardStep(order, activeStep) && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        data-testid={`reset-step-${activeStep.controlType}`}
+                        className="text-amber-600 dark:text-amber-400 hover:bg-amber-500/10"
+                        onClick={() =>
+                          resetWizardStep(
+                            order.id,
+                            inspectedStage,
+                            activeStep.id,
+                            activeStep.controlType
+                          )
+                        }
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>Atur Ulang / Batalkan Langkah</span>
+                      </Button>
+                    )}
+                  </div>
+                )}
+            </div>
           ) : (
-            <div className="text-[11px] text-slate-400">
-              Mode pratinjau tahap — pilih node tahap aktif (
-              {ORDER_STATUS_META[order.fulfillmentStatus].label}) pada diagram di atas untuk menjalankan aksi langkah ini.
+            <div className="space-y-2.5">
+              {safeStepIdx === totalSteps - 1 && renderStageSummaryCard()}
+              <div className="text-[11px] text-slate-400">
+                {lifecycle.canRollbackToInspectedStage
+                  ? `Mode pratinjau tahap — gunakan tombol "Atur Ulang ke Tahap ${ORDER_STATUS_META[inspectedStage].label}" atau "Jalankan Ulang Progress dari Tahap Ini" di atas untuk mengaktifkan kembali langkah tahap ini.`
+                  : `Mode pratinjau tahap — pilih node tahap aktif (${ORDER_STATUS_META[order.fulfillmentStatus].label}) pada diagram di atas untuk menjalankan aksi langkah ini.`}
+              </div>
             </div>
           )}
 
@@ -1557,7 +1804,7 @@ export function OrderStageControlPanel({
             >
               <Lock className="w-3 h-3 shrink-0" />
               <span>
-                Selesaikan langkah ini hingga berstatus selesai (done) sebelum lanjut ke langkah berikutnya.
+                Selesaikan langkah ini hingga berstatus selesai (done) sebelum lanjut ke langkah berikutnya — tidak ada langkah yang dapat dilewati.
               </span>
             </div>
           )}
@@ -1599,11 +1846,7 @@ export function OrderStageControlPanel({
                   setActiveStepIdx((i) => Math.min(maxUnlockedStepIdx, totalSteps - 1, i + 1));
                 }}
               >
-                <span>
-                  {activeStep.status === 'optional' && safeStepIdx < totalSteps - 1
-                    ? 'Langkah Berikutnya (Opsional)'
-                    : 'Langkah Berikutnya'}
-                </span>
+                <span>Langkah Berikutnya</span>
                 <ChevronRight className="w-3.5 h-3.5" />
               </Button>
             </div>

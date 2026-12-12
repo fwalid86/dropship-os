@@ -335,6 +335,10 @@ export function executeOrderVerificationProcess(params: {
 
   const workingOrder: Order = {
     ...order,
+    stockCheckStatus:
+      targetKey === 'supplier_stock' && explicitMethod === 'WA_SUPPLIER_STOCK'
+        ? 'STOCK_READY'
+        : order.stockCheckStatus,
     verificationEvidence: { ...(order.verificationEvidence || {}) },
   };
 

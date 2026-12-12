@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   Bot,
   CheckCircle2,
+  FileText,
+  Forward,
   GitBranch,
   MessageSquare,
   Plus,
@@ -18,9 +20,13 @@ import {
   AiAgentDetectedIntent,
   CommunicationChannelId,
   CommunicationPartyType,
+  ConversationAgentWorkflowStage,
+  ConversationMessage,
+  Order,
   WaIntentCategory,
   WhatsAppProviderId,
 } from '../types/domain';
+import { OrderInvoicePreviewModal } from '../components/orders/OrderDetailModal';
 import {
   DEFAULT_AI_CHAT_AGENT_CONFIG,
   isConversationAiActive,
@@ -44,6 +50,7 @@ import {
   formatWaIntentLabel,
 } from '../utils/processFlow';
 import { getRolePermissions } from '../utils/rbac';
+import { ForwardMessageModal } from '../components/communication/ForwardMessageModal';
 import { Button, Modal, Surface } from '../components/ui/Primitives';
 
 interface ProviderHealthItem {
@@ -92,6 +99,7 @@ export function InboxPage() {
   const setSelectedConversationId = useAppStore((s) => s.setSelectedConversationId);
   const replyConversation = useAppStore((s) => s.replyConversation);
   const sendCommunicationMessage = useAppStore((s) => s.sendCommunicationMessage);
+  const forwardConversationMessage = useAppStore((s) => s.forwardConversationMessage);
   const simulateOrIngestInboundMessage = useAppStore((s) => s.simulateOrIngestInboundMessage);
   const syncInboundWebhooks = useAppStore((s) => s.syncInboundWebhooks);
   const startOrOpenPartyConversation = useAppStore((s) => s.startOrOpenPartyConversation);
@@ -158,12 +166,15 @@ export function InboxPage() {
   const [contextOrderId, setContextOrderId] = useState<string>('');
   const [sending, setSending] = useState(false);
   const [simScenario, setSimScenario] = useState<string>('AUTO');
+  const [customInboundText, setCustomInboundText] = useState('');
   const [simulating, setSimulating] = useState(false);
+  const [invoicePreviewOrder, setInvoicePreviewOrder] = useState<Order | null>(null);
 
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [newChatPartyType, setNewChatPartyType] = useState<CommunicationPartyType>('SUPPLIER');
   const [newChatPartyId, setNewChatPartyId] = useState<string>('');
   const [newChatOrderId, setNewChatOrderId] = useState<string>('');
+  const [forwardSourceMessage, setForwardSourceMessage] = useState<ConversationMessage | null>(null);
 
   const [runtimeStatus, setRuntimeStatus] = useState<GatewayRuntimeStatus | null>(null);
   const [checkingConn, setCheckingConn] = useState(false);
@@ -199,13 +210,13 @@ export function InboxPage() {
 
   const activeOrder = useMemo(() => {
     const id = contextOrderId || activeConv?.relatedOrderId;
-    return bizOrders.find((o) => o.id === id) || bizOrders[0];
-  }, [contextOrderId, activeConv, bizOrders]);
+    return id ? bizOrders.find((o) => o.id === id) : undefined;
+  }, [contextOrderId, activeConv?.relatedOrderId, bizOrders]);
+
+  const templateReferenceOrder = activeOrder || bizOrders[0];
 
   useEffect(() => {
-    if (activeConv?.relatedOrderId) {
-      setContextOrderId(activeConv.relatedOrderId);
-    }
+    setContextOrderId(activeConv?.relatedOrderId || '');
     setSelectedIntent(activePartyType === 'SUPPLIER' ? 'TANYA_STOK' : 'KIRIM_STATUS_PESANAN');
   }, [activeConv?.id, activeConv?.relatedOrderId, activePartyType]);
 
@@ -274,7 +285,7 @@ export function InboxPage() {
           buildSupplierStockInquiryMessage({
             businessName,
             supplier: sup,
-            order: activeOrder,
+            order: templateReferenceOrder,
             product: prod,
           })
         );
@@ -284,12 +295,12 @@ export function InboxPage() {
         const base = buildSupplierProcessStatusMessage({
           businessName,
           supplier: sup,
-          order: activeOrder,
+          order: templateReferenceOrder,
           po: linkedPo,
         });
         setReplyText(
           intent === 'MINTA_RESI'
-            ? `${base}\n\nMohon balas dengan nomor resi kurir ${activeOrder?.shippingProvider || ''} apabila paket sudah di-pickup.`
+            ? `${base}\n\nMohon balas dengan nomor resi kurir ${templateReferenceOrder?.shippingProvider || ''} apabila paket sudah di-pickup.`
             : base
         );
         return;
@@ -317,37 +328,37 @@ export function InboxPage() {
         return;
       }
     } else {
-      if (intent === 'KIRIM_INVOICE' && activeOrder) {
+      if (intent === 'KIRIM_INVOICE' && templateReferenceOrder) {
         setReplyText(
           buildBuyerInvoiceMessage({
             businessName,
-            order: activeOrder,
+            order: templateReferenceOrder,
             customer: activeCustomer || undefined,
           })
         );
         return;
       }
-      if (intent === 'KIRIM_STATUS_PESANAN' && activeOrder) {
-        setReplyText(buildBuyerOrderStatusMessage({ businessName, order: activeOrder }));
+      if (intent === 'KIRIM_STATUS_PESANAN' && templateReferenceOrder) {
+        setReplyText(buildBuyerOrderStatusMessage({ businessName, order: templateReferenceOrder }));
         return;
       }
       if (intent === 'KIRIM_STATUS_STOK') {
         const prod =
-          bizProducts.find((p) => p.id === activeOrder?.items[0]?.productId) || bizProducts[0];
+          bizProducts.find((p) => p.id === templateReferenceOrder?.items[0]?.productId) || bizProducts[0];
         setReplyText(
           buildBuyerStockStatusMessage({
             businessName,
             customerName: activeConv.customerName,
             product: prod,
-            order: activeOrder,
+            order: templateReferenceOrder,
           })
         );
         return;
       }
-      if (intent === 'KONFIRMASI_COD' && activeOrder) {
+      if (intent === 'KONFIRMASI_COD' && templateReferenceOrder) {
         setReplyText(
-          `Halo Kak ${activeConv.customerName}, kami dari ${businessName} mengonfirmasi pesanan COD ${activeOrder.orderNumber} senilai ${formatIDR(
-            activeOrder.totalOrderValue
+          `Halo Kak ${activeConv.customerName}, kami dari ${businessName} mengonfirmasi pesanan COD ${templateReferenceOrder.orderNumber} senilai ${formatIDR(
+            templateReferenceOrder.totalOrderValue
           )}. Mohon balas "SIAP TERIMA" beserta patokan rumah ya kak.`
         );
         return;
@@ -398,24 +409,42 @@ export function InboxPage() {
     const isSup = activePartyType === 'SUPPLIER';
     const orderCode = activeOrder?.orderNumber || 'pesanan ini';
     let sampleReply = isSup
-      ? `READY STOK AMAN 20 unit untuk ${orderCode}, siap packing hari ini sebelum jam 15.00 WIB.`
+      ? `READY STOK AMAN 20 unit untuk ${activeConv.agentSession?.productName || orderCode}, siap packing hari ini sebelum jam 15.00 WIB.`
       : `SIAP TERIMA kak, uang tunai sudah disiapkan di rumah (${orderCode}).`;
 
-    if (simScenario === 'CUST_PAYMENT_CLAIM') {
+    if (customInboundText.trim()) {
+      sampleReply = customInboundText.trim();
+    } else if (simScenario === 'CUST_BUY_INQUIRY') {
+      sampleReply = `Kak saya mau beli Tumbler Vakum Stainless 750ml 2 pcs, stoknya ada gak?`;
+    } else if (simScenario === 'CUST_CONFIRM_BUY') {
+      sampleReply = `Iya kak saya mau beli Lampu Meja Minimalis Rechargeable 1 pcs`;
+    } else if (simScenario === 'CUST_COMPLETE_DATA') {
+      sampleReply = `Atas nama ${activeConv.customerName}, Jl. Sudirman No. 25 Jakarta Selatan, kurir JNE Reguler, bayar Transfer Bank BCA`;
+    } else if (simScenario === 'CUST_PAYMENT_CLAIM') {
       sampleReply = `Kak saya sudah transfer pembayaran untuk ${orderCode} ke rekening BCA barusan, mohon dicek & diproses ya.`;
     } else if (simScenario === 'CUST_COD_READY') {
       sampleReply = `SIAP TERIMA kak, nanti kurir kabari saja kalau sudah dekat (${orderCode}).`;
     } else if (simScenario === 'CUST_STATUS_INQUIRY') {
       sampleReply = `Halo kak, pesanan ${orderCode} saya sudah dikirim belum ya? Boleh minta nomor resinya?`;
     } else if (simScenario === 'SUP_STOCK_READY') {
-      sampleReply = `Stok READY aman 25 unit untuk ${orderCode}, siap diproses dan dikirim hari ini.`;
+      sampleReply = `Stok READY aman 25 unit untuk ${activeConv.agentSession?.productName || orderCode}, siap diproses dan dikirim hari ini.`;
     } else if (simScenario === 'SUP_STOCK_EMPTY') {
-      sampleReply = `Maaf kak, untuk ${orderCode} stok sedang KOSONG / habis semua di gudang hari ini.`;
+      sampleReply = `Maaf kak, untuk ${activeConv.agentSession?.productName || orderCode} stok sedang KOSONG / habis semua di gudang hari ini.`;
     } else if (simScenario === 'SUP_STOCK_PARTIAL') {
-      sampleReply = `Stok kurang kak, untuk ${orderCode} saat ini cuma sisa 1 unit saja.`;
+      sampleReply = `Stok kurang kak, untuk ${activeConv.agentSession?.productName || orderCode} saat ini cuma sisa 1 unit saja.`;
     } else if (simScenario === 'SUP_TRACKING') {
       sampleReply = `Sudah di-pickup kurir JNE untuk ${orderCode}, nomor resi JNE8829100234 ya kak.`;
     }
+
+    const isPreOrderFlow =
+      (isSup &&
+        activeConv.agentSession?.stage === 'WAITING_SUPPLIER_STOCK' &&
+        Boolean(activeConv.agentSession?.linkedCustomerConversationId)) ||
+      (!isSup &&
+        (simScenario === 'CUST_BUY_INQUIRY' ||
+          simScenario === 'CUST_CONFIRM_BUY' ||
+          simScenario === 'CUST_COMPLETE_DATA' ||
+          Boolean(customInboundText.trim() && !activeConv.relatedOrderId)));
 
     setSimulating(true);
     try {
@@ -431,10 +460,13 @@ export function InboxPage() {
           activeCustomer?.phone ||
           '628120000000',
         text: sampleReply,
-        orderId: activeOrder?.id,
+        orderId: isPreOrderFlow ? undefined : activeOrder?.id,
         intent: selectedIntent,
         provider: communicationConfig.activeWhatsappProvider,
       });
+      if (customInboundText.trim()) {
+        setCustomInboundText('');
+      }
     } finally {
       setSimulating(false);
     }
@@ -615,6 +647,28 @@ export function InboxPage() {
                   />
                   <span>Ekstrak resi supplier</span>
                 </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={aiAgentConfig.autoCheckSupplierStockOnInquiry !== false}
+                    onChange={(e) =>
+                      updateAiAgentConfig({ autoCheckSupplierStockOnInquiry: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Cek stok supplier otomatis via WA saat tanya produk</span>
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={aiAgentConfig.autoCreateOrderOnConfirm !== false}
+                    onChange={(e) =>
+                      updateAiAgentConfig({ autoCreateOrderOnConfirm: e.target.checked })
+                    }
+                    className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Buat pesanan &amp; invoice otomatis saat konfirmasi</span>
+                </label>
               </div>
             )}
           </Surface>
@@ -779,50 +833,147 @@ export function InboxPage() {
                       </Button>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-slate-100 dark:border-slate-800">
-                      <select
-                        value={simScenario}
-                        onChange={(e) => setSimScenario(e.target.value)}
-                        aria-label="Pilih skenario simulasi chat masuk"
-                        data-testid="sim-inbound-scenario"
-                        className="flex-1 min-w-[200px] px-2.5 py-1.5 text-[11px] rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                      >
-                        <option value="AUTO">
-                          Skenario Otomatis ({activePartyType === 'SUPPLIER' ? 'Supplier Stok Ready' : 'Pembeli SIAP TERIMA COD'})
-                        </option>
-                        {activePartyType === 'CUSTOMER' ? (
-                          <>
-                            <option value="CUST_PAYMENT_CLAIM">
-                              Pembeli: Klaim Sudah Transfer (Butuh Konfirmasi Admin)
-                            </option>
-                            <option value="CUST_COD_READY">Pembeli: Balas SIAP TERIMA COD</option>
-                            <option value="CUST_STATUS_INQUIRY">Pembeli: Tanya Status / Resi</option>
-                          </>
-                        ) : (
-                          <>
-                            <option value="SUP_STOCK_READY">Supplier: Balas Stok READY Aman</option>
-                            <option value="SUP_STOCK_EMPTY">Supplier: Balas Stok KOSONG / Habis</option>
-                            <option value="SUP_STOCK_PARTIAL">Supplier: Balas Stok Kurang / Parsial</option>
-                            <option value="SUP_TRACKING">Supplier: Kirim Nomor Resi JNE</option>
-                          </>
-                        )}
-                      </select>
+                    <div className="space-y-2 pt-1.5 border-t border-slate-100 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={simScenario}
+                          onChange={(e) => setSimScenario(e.target.value)}
+                          aria-label="Pilih skenario simulasi chat masuk"
+                          data-testid="sim-inbound-scenario"
+                          className="flex-1 min-w-[200px] px-2.5 py-1.5 text-[11px] rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                        >
+                          <option value="AUTO">
+                            Skenario Otomatis ({activePartyType === 'SUPPLIER' ? 'Supplier Stok Ready' : 'Pembeli SIAP TERIMA COD'})
+                          </option>
+                          {activePartyType === 'CUSTOMER' ? (
+                            <>
+                              <option value="CUST_BUY_INQUIRY">
+                                Pembeli: Tanya Beli Produk Baru (Auto Cek Stok Supplier)
+                              </option>
+                              <option value="CUST_CONFIRM_BUY">
+                                Pembeli: Konfirmasi Langsung Beli (&quot;Iya kak mau beli...&quot;)
+                              </option>
+                              <option value="CUST_COMPLETE_DATA">
+                                Pembeli: Lengkapi Alamat &amp; Metode Bayar (Buat Invoice)
+                              </option>
+                              <option value="CUST_PAYMENT_CLAIM">
+                                Pembeli: Klaim Sudah Transfer (Butuh Konfirmasi Admin)
+                              </option>
+                              <option value="CUST_COD_READY">Pembeli: Balas SIAP TERIMA COD</option>
+                              <option value="CUST_STATUS_INQUIRY">Pembeli: Tanya Status / Resi</option>
+                            </>
+                          ) : (
+                            <>
+                              <option value="SUP_STOCK_READY">Supplier: Balas Stok READY Aman</option>
+                              <option value="SUP_STOCK_EMPTY">Supplier: Balas Stok KOSONG / Habis</option>
+                              <option value="SUP_STOCK_PARTIAL">Supplier: Balas Stok Kurang / Parsial</option>
+                              <option value="SUP_TRACKING">Supplier: Kirim Nomor Resi JNE</option>
+                            </>
+                          )}
+                        </select>
 
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        data-testid="btn-simulate-inbound"
-                        disabled={simulating}
-                        onClick={() => void handleSimulateInboundReply()}
-                      >
-                        <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
-                        <span>
-                          {simulating
-                            ? 'Memproses...'
-                            : `Simulasikan Balasan ${activePartyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'}`}
-                        </span>
-                      </Button>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          data-testid="btn-simulate-inbound"
+                          disabled={simulating}
+                          onClick={() => void handleSimulateInboundReply()}
+                        >
+                          <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
+                          <span>
+                            {simulating
+                              ? 'Memproses...'
+                              : `Simulasikan Balasan ${activePartyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'}`}
+                          </span>
+                        </Button>
+                      </div>
+
+                      <input
+                        type="text"
+                        value={customInboundText}
+                        onChange={(e) => setCustomInboundText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSimulateInboundReply();
+                          }
+                        }}
+                        data-testid="custom-inbound-input"
+                        placeholder={
+                          activePartyType === 'SUPPLIER'
+                            ? 'Atau ketik balasan kustom supplier (mis. "Ready stok aman 20 pcs")...'
+                            : 'Atau ketik pesan kustom pembeli (mis. "kak saya mau beli Tumbler 2 pcs")...'
+                        }
+                        className="w-full px-2.5 py-1.5 text-[11px] rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
+                      />
                     </div>
+
+                    {activeConv.agentSession && activeConv.agentSession.stage !== 'IDLE' && (
+                      <div
+                        data-testid="agent-session-banner"
+                        className="p-2.5 rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-800/70 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                      >
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="font-semibold text-blue-800 dark:text-blue-200 flex items-center gap-1.5">
+                            <Bot className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              Alur Agen AI:{' '}
+                              {(
+                                {
+                                  IDLE: 'Siap',
+                                  WAITING_SUPPLIER_STOCK: 'Menunggu Jawaban Cek Stok Supplier',
+                                  AWAITING_ORDER_CONFIRMATION: 'Menunggu Konfirmasi Order Pembeli',
+                                  AWAITING_CUSTOMER_DATA_AND_PAYMENT:
+                                    'Stok Ready · Menunggu Alamat & Pembayaran Pembeli',
+                                  ORDER_CREATED: 'Pesanan & Invoice Otomatis Terbuat',
+                                } as Record<ConversationAgentWorkflowStage, string>
+                              )[activeConv.agentSession.stage]}
+                            </span>
+                          </div>
+                          <div className="text-slate-600 dark:text-slate-300">
+                            {activeConv.agentSession.productName && (
+                              <span>
+                                {activeConv.agentSession.productName} ({activeConv.agentSession.quantity || 1}x)
+                              </span>
+                            )}
+                            {activeConv.agentSession.supplierName && (
+                              <span> · Supplier: {activeConv.agentSession.supplierName}</span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {activeConv.agentSession.linkedSupplierConversationId && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              data-testid="jump-linked-supplier-chat"
+                              onClick={() =>
+                                setSelectedConversationId(
+                                  activeConv.agentSession!.linkedSupplierConversationId!
+                                )
+                              }
+                            >
+                              Buka Chat Supplier
+                            </Button>
+                          )}
+                          {activeConv.agentSession.linkedCustomerConversationId && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              data-testid="jump-linked-customer-chat"
+                              onClick={() =>
+                                setSelectedConversationId(
+                                  activeConv.agentSession!.linkedCustomerConversationId!
+                                )
+                              }
+                            >
+                              Buka Chat Pembeli
+                            </Button>
+                          )}
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Messages Thread */}
@@ -846,15 +997,49 @@ export function InboxPage() {
                                 : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
                             }`}
                           >
+                            {m.forwardedFrom && (
+                              <div
+                                className={`mb-1.5 pb-1 border-b text-[10px] font-medium flex items-center gap-1 ${
+                                  m.sender === 'AGENT'
+                                    ? 'border-blue-400/40 text-blue-100'
+                                    : 'border-slate-300/70 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                <Forward className="w-3 h-3 shrink-0" />
+                                <span>
+                                  Diteruskan dari{' '}
+                                  {m.forwardedFrom.sourcePartyType === 'SUPPLIER'
+                                    ? 'Supplier'
+                                    : 'Pembeli'}{' '}
+                                  · {m.forwardedFrom.sourcePartyName}
+                                </span>
+                              </div>
+                            )}
                             {m.text}
                           </div>
-                          <span className="text-[10px] text-slate-400 font-mono mt-1">
-                            {m.senderName}
-                            {m.handledByAi ? ` · Agen AI (${m.aiIntent || 'AUTO'})` : ''}
-                            {m.intent ? ` · ${formatWaIntentLabel(m.intent)}` : ''}
-                            {m.gatewayMessageId ? ` · ${m.gatewayMessageId}` : ''} ·{' '}
-                            {formatDateID(m.timestamp, true)}
-                          </span>
+                          <div
+                            className={`flex flex-wrap items-center gap-2 mt-1 ${
+                              m.sender === 'AGENT' ? 'justify-end' : 'justify-start'
+                            }`}
+                          >
+                            <span className="text-[10px] text-slate-400 font-mono">
+                              {m.senderName}
+                              {m.handledByAi ? ` · Agen AI (${m.aiIntent || 'AUTO'})` : ''}
+                              {m.intent ? ` · ${formatWaIntentLabel(m.intent)}` : ''}
+                              {m.gatewayMessageId ? ` · ${m.gatewayMessageId}` : ''} ·{' '}
+                              {formatDateID(m.timestamp, true)}
+                            </span>
+                            <button
+                              type="button"
+                              data-testid={`forward-msg-${m.id}`}
+                              aria-label={`Teruskan pesan dari ${m.senderName}: ${m.text.slice(0, 32)}`}
+                              onClick={() => setForwardSourceMessage(m)}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 cursor-pointer transition-colors"
+                            >
+                              <Forward className="w-3 h-3" />
+                              <span>Teruskan</span>
+                            </button>
+                          </div>
                         </div>
                       ))
                     )}
@@ -1012,13 +1197,24 @@ export function InboxPage() {
                     <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
                       <div className="font-semibold">Referensi Pesanan</div>
                       <div className="text-slate-700 dark:text-slate-200">
-                        <span className="font-mono">{activeOrder.orderNumber}</span> ·{' '}
-                        {ORDER_STATUS_META[activeOrder.fulfillmentStatus].label}
+                        <span className="font-mono" data-testid="inbox-active-order-number">
+                          {activeOrder.orderNumber}
+                        </span>{' '}
+                        · {ORDER_STATUS_META[activeOrder.fulfillmentStatus].label}
                       </div>
-                      <div className="font-mono text-slate-500">
+                      <div className="font-mono text-slate-500 tabular-nums">
                         {formatIDR(activeOrder.totalOrderValue)}
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          data-testid="inbox-open-invoice-btn"
+                          onClick={() => setInvoicePreviewOrder(activeOrder)}
+                        >
+                          <FileText className="w-3 h-3" />
+                          <span>Lihat Invoice</span>
+                        </Button>
                         <Button
                           size="sm"
                           variant="secondary"
@@ -1035,6 +1231,41 @@ export function InboxPage() {
                           <span>Wizard</span>
                         </Button>
                       </div>
+                    </div>
+                  )}
+
+                  {activeConv.agentSession && activeConv.agentSession.stage !== 'IDLE' && (
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
+                      <div className="font-semibold">Sesi Alur AI Chat</div>
+                      <div className="text-slate-700 dark:text-slate-200 font-medium">
+                        {activeConv.agentSession.productName || '-'} (
+                        {activeConv.agentSession.quantity || 1}x)
+                      </div>
+                      {activeConv.agentSession.supplierName && (
+                        <div className="text-slate-400">
+                          Supplier: {activeConv.agentSession.supplierName}
+                        </div>
+                      )}
+                      <div className="text-slate-400">
+                        Stok Supplier:{' '}
+                        {activeConv.agentSession.stockVerifiedReady
+                          ? 'READY Terkonfirmasi'
+                          : activeConv.agentSession.stockCheckOutcome === 'EMPTY'
+                            ? 'KOSONG'
+                            : activeConv.agentSession.stockCheckOutcome === 'PARTIAL'
+                              ? 'PARSIAL'
+                              : 'Menunggu Cek'}
+                      </div>
+                      {activeConv.agentSession.shippingAddress && (
+                        <div className="text-slate-500 truncate">
+                          Alamat: {activeConv.agentSession.shippingAddress}
+                        </div>
+                      )}
+                      {activeConv.agentSession.paymentMethod && (
+                        <div className="text-slate-500 font-mono">
+                          Bayar: {activeConv.agentSession.paymentMethod}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1082,6 +1313,9 @@ export function InboxPage() {
                   linkedOrder.paymentStatus !== 'PAID';
 
                 const intentLabels: Record<AiAgentDetectedIntent, string> = {
+                  CUSTOMER_PRODUCT_INQUIRY: 'Tanya / Beli Produk Baru (Cek Stok Supplier)',
+                  CUSTOMER_ORDER_CONFIRMATION: 'Konfirmasi Pembelian (Auto Order & Invoice)',
+                  CUSTOMER_ORDER_DETAILS_PROVIDED: 'Kelengkapan Data & Bayar (Buat Invoice)',
                   CUSTOMER_PAYMENT_CONFIRMATION: 'Klaim Pembayaran Pembeli',
                   CUSTOMER_COD_READY: 'Konfirmasi Siap Terima COD',
                   CUSTOMER_ORDER_STATUS: 'Pertanyaan Status / Resi',
@@ -1636,6 +1870,25 @@ export function InboxPage() {
           </div>
         </form>
       </Modal>
+
+      {/* Bidirectional Forward Message Modal */}
+      <ForwardMessageModal
+        open={Boolean(forwardSourceMessage && activeConv)}
+        onClose={() => setForwardSourceMessage(null)}
+        sourceConversation={activeConv}
+        sourceMessage={forwardSourceMessage}
+        suppliers={bizSuppliers}
+        customers={bizCustomers}
+        conversations={bizConvs}
+        orders={bizOrders}
+        onForward={forwardConversationMessage}
+      />
+
+      {/* Order Invoice Preview Modal */}
+      <OrderInvoicePreviewModal
+        order={invoicePreviewOrder}
+        onClose={() => setInvoicePreviewOrder(null)}
+      />
     </div>
   );
 }

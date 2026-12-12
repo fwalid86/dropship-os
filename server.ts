@@ -468,11 +468,24 @@ app.post('/api/ai/agent-process', async (req, res) => {
   }
 
   try {
-    const { text, partyType, partyName, orderContext } = req.body as {
+    const {
+      text,
+      partyType,
+      partyName,
+      orderContext,
+      productsCatalog,
+      customerContext,
+      agentSession,
+      recentMessages,
+    } = req.body as {
       text: string;
       partyType: 'CUSTOMER' | 'SUPPLIER';
       partyName: string;
       orderContext?: Record<string, unknown>;
+      productsCatalog?: Array<Record<string, unknown>>;
+      customerContext?: Record<string, unknown>;
+      agentSession?: Record<string, unknown>;
+      recentMessages?: Array<{ sender: string; text: string }>;
     };
 
     if (!text || typeof text !== 'string') {
@@ -484,16 +497,32 @@ app.post('/api/ai/agent-process', async (req, res) => {
 Tugasmu menganalisis pesan masuk dari ${partyType === 'SUPPLIER' ? 'SUPPLIER' : 'PELANGGAN'} dan menentukan intent serta balasan otomatis dalam Bahasa Indonesia yang sopan, singkat, dan akurat.
 
 ATURAN WAJIB:
-1. Jika PELANGGAN mengirim konfirmasi/bukti pembayaran atau mengaku sudah transfer, pilih intent "CUSTOMER_PAYMENT_CONFIRMATION", set markPaymentClaimPendingAdmin=true, requiresAdminConfirm=true. JANGAN pernah menganggap pembayaran langsung lunas tanpa verifikasi mutasi manual admin — sampaikan di balasan bahwa klaim sudah dicatat dan sedang menunggu konfirmasi manual admin.
-2. Jika SUPPLIER membalas tentang stok:
+1. Jika PELANGGAN mengirim konfirmasi/bukti pembayaran atau mengaku sudah transfer, pilih intent "CUSTOMER_PAYMENT_CONFIRMATION", set markPaymentClaimPendingAdmin=true, requiresAdminConfirm=true. JANGAN pernah menganggap pembayaran langsung lunas tanpa verifikasi mutasi manual admin.
+2. Jika PELANGGAN pertama kali bertanya / ingin membeli produk dari katalog (misal "kak saya mau beli barang b") dan stok belum dicek di sesi ini -> pilih intent "CUSTOMER_PRODUCT_INQUIRY", set shouldCheckSupplierStockFirst=true, isi matchedProductId, requestedQuantity, dan balas bahwa kita akan cek stok dulu ke supplier/gudang.
+3. Jika PELANGGAN mengonfirmasi pesanan ("iya kak saya mau beli barang A" setelah diskusi / data lengkap tersedia, atau saat stage AWAITING_CUSTOMER_DATA_AND_PAYMENT pembeli mengirim alamat lengkap + kurir + metode pembayaran):
+   - Jika alamat pengiriman & metode pembayaran lengkap -> pilih "CUSTOMER_ORDER_CONFIRMATION" atau "CUSTOMER_ORDER_DETAILS_PROVIDED", set shouldCreateOrderAndInvoice=true, isi extractedShippingAddress, extractedShippingProvider, extractedPaymentMethod, dan konfirmasi akan dibuatkan pesanan & invoice.
+   - Jika data belum lengkap -> minta kelengkapan alamat pengiriman, kurir, dan metode bayar (TRANSFER_BANK / QRIS_EWALLET / VIRTUAL_ACCOUNT / COD).
+4. Jika SUPPLIER membalas tentang stok:
    - Jika stok siap/tersedia -> "SUPPLIER_STOCK_READY", supplierStockOutcome="READY"
    - Jika stok habis/kosong/tidak ready -> "SUPPLIER_STOCK_EMPTY", supplierStockOutcome="EMPTY", requiresAdminConfirm=true
    - Jika stok kurang / hanya sebagian -> "SUPPLIER_STOCK_PARTIAL", supplierStockOutcome="PARTIAL", requiresAdminConfirm=true
-3. Jika SUPPLIER mengirim nomor resi -> "SUPPLIER_TRACKING_NUMBER" dan isi extractedTrackingNumber.
-4. Jika PELANGGAN menyatakan siap COD ("siap terima") -> "CUSTOMER_COD_READY" dan markCodReady=true.
+5. Jika SUPPLIER mengirim nomor resi -> "SUPPLIER_TRACKING_NUMBER" dan isi extractedTrackingNumber.
+6. Jika PELANGGAN menyatakan siap COD ("siap terima") -> "CUSTOMER_COD_READY" dan markCodReady=true.
+
+KONTEKS SESI SAAT INI:
+${JSON.stringify(agentSession || {}, null, 2)}
 
 KONTEKS PESANAN:
-${JSON.stringify(orderContext || {}, null, 2)}`;
+${JSON.stringify(orderContext || {}, null, 2)}
+
+KONTEKS PELANGGAN:
+${JSON.stringify(customerContext || {}, null, 2)}
+
+KATALOG PRODUK AKTIF (Ringkas):
+${JSON.stringify((productsCatalog || []).slice(0, 15), null, 2)}
+
+RIWAYAT CHAT TERAKHIR:
+${JSON.stringify((recentMessages || []).slice(-6), null, 2)}`;
 
     const response = await ai.models.generateContent({
       model: 'gemini-4-hydrogen',
@@ -514,6 +543,14 @@ ${JSON.stringify(orderContext || {}, null, 2)}`;
             extractedTrackingNumber: { type: Type.STRING },
             markPoConfirmed: { type: Type.BOOLEAN },
             requiresAdminConfirm: { type: Type.BOOLEAN },
+            shouldCheckSupplierStockFirst: { type: Type.BOOLEAN },
+            shouldCreateOrderAndInvoice: { type: Type.BOOLEAN },
+            matchedProductId: { type: Type.STRING },
+            requestedQuantity: { type: Type.NUMBER },
+            extractedRecipientName: { type: Type.STRING },
+            extractedShippingAddress: { type: Type.STRING },
+            extractedShippingProvider: { type: Type.STRING },
+            extractedPaymentMethod: { type: Type.STRING },
             suggestedAutoReply: { type: Type.STRING },
           },
           required: [

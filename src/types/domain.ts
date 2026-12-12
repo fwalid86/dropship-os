@@ -481,6 +481,9 @@ export interface ContentCalendarItem {
 }
 
 export type AiAgentDetectedIntent =
+  | 'CUSTOMER_PRODUCT_INQUIRY'
+  | 'CUSTOMER_ORDER_CONFIRMATION'
+  | 'CUSTOMER_ORDER_DETAILS_PROVIDED'
   | 'CUSTOMER_PAYMENT_CONFIRMATION'
   | 'CUSTOMER_COD_READY'
   | 'CUSTOMER_ORDER_STATUS'
@@ -493,6 +496,37 @@ export type AiAgentDetectedIntent =
   | 'SUPPLIER_PO_CONFIRMED'
   | 'GENERAL';
 
+export type ConversationAgentWorkflowStage =
+  | 'IDLE'
+  | 'WAITING_SUPPLIER_STOCK'
+  | 'AWAITING_ORDER_CONFIRMATION'
+  | 'AWAITING_CUSTOMER_DATA_AND_PAYMENT'
+  | 'ORDER_CREATED';
+
+export interface ConversationAgentSession {
+  stage: ConversationAgentWorkflowStage;
+  inquiryId?: string;
+  linkedSupplierConversationId?: string;
+  linkedCustomerConversationId?: string;
+  productId?: string;
+  productName?: string;
+  variantId?: string;
+  variantName?: string;
+  supplierId?: string;
+  supplierName?: string;
+  quantity?: number;
+  stockVerifiedReady?: boolean;
+  stockCheckOutcome?: 'NONE' | 'READY' | 'EMPTY' | 'PARTIAL';
+  stockAvailableQty?: number;
+  customerAgreedToOrder?: boolean;
+  recipientName?: string;
+  shippingAddress?: string;
+  shippingProvider?: string;
+  paymentMethod?: OrderPaymentMethod;
+  missingFields?: string[];
+  updatedAt: string;
+}
+
 export interface AiChatAgentConfig {
   enabled: boolean;
   autoReplyCustomer: boolean;
@@ -501,6 +535,8 @@ export interface AiChatAgentConfig {
   autoParseSupplierStock: boolean;
   autoApplyCodConfirm: boolean;
   autoExtractTrackingNumber: boolean;
+  autoCheckSupplierStockOnInquiry?: boolean;
+  autoCreateOrderOnConfirm?: boolean;
   preferredEngine: 'AUTO' | 'GEMINI_AI' | 'RULE_ENGINE';
   disabledConversationIds: string[];
 }
@@ -576,6 +612,7 @@ export interface Conversation {
   relatedOrderId?: string;
   relatedOrderNumber?: string;
   relatedPoId?: string;
+  agentSession?: ConversationAgentSession;
   lastMessageAt: string;
   messages: ConversationMessage[];
 }

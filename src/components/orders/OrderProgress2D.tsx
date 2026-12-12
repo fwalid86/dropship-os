@@ -541,7 +541,14 @@ export function OrderProgress2D({
                 <button
                   key={ex.status}
                   type="button"
-                  onClick={() => setFocusedStage(isSelected ? 'ALL_ACTIVE' : ex.status)}
+                  onClick={() => {
+                    const nextStage = isSelected ? 'ALL_ACTIVE' : ex.status;
+                    setFocusedStage(nextStage);
+                    if (nextStage !== 'ALL_ACTIVE') {
+                      const firstInEx = orders.find((o) => o.fulfillmentStatus === nextStage);
+                      if (firstInEx) onSelectOrder(firstInEx.id);
+                    }
+                  }}
                   className={`px-2.5 py-1 rounded-md border text-xs cursor-pointer transition-colors ${
                     isSelected
                       ? 'bg-red-500/15 border-red-500 text-red-600 dark:text-red-400 font-semibold'
