@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, MessageCircle, Send } from 'lucide-react';
 import { useAppStore } from '../../stores/useAppStore';
+import { requestConfirm } from '../../stores/useConfirmStore';
 import {
   CommunicationPartyType,
   Customer,
@@ -232,31 +233,41 @@ export function WhatsAppQuickModal({
     order?.paymentMethod === 'COD' &&
     intent === 'KONFIRMASI_COD';
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!messageText.trim() || !phone.trim()) return;
-    setSending(true);
-    try {
-      await sendCommunicationMessage({
-        partyType: context.partyType,
-        partyId: context.partyId,
-        partyName: context.partyName,
-        phone,
-        intent,
-        text: messageText.trim(),
-        channel: 'whatsapp',
-        provider,
-        orderId: context.orderId,
-        poId: context.poId,
-        templateName: cloudPreview?.templateName,
-        templateVariables: cloudPreview?.variables,
-        markWaVerification:
-          markVerifiedAfterSend && canMarkCodConfirm ? 'COD_CONFIRM' : undefined,
-      });
-      onClose();
-    } finally {
-      setSending(false);
-    }
+    const trimmedText = messageText.trim();
+    const trimmedPhone = phone.trim();
+    if (!trimmedText || !trimmedPhone) return;
+    const providerLabel = provider === 'fonnte' ? 'Fonnte WA Gateway' : 'WhatsApp Cloud API';
+    requestConfirm({
+      title: `Kirim Pesan WhatsApp ke ${context.partyName}?`,
+      message: `Pesan akan dikirim ke nomor ${trimmedPhone} melalui ${providerLabel} dan dicatat ke log komunikasi.`,
+      confirmLabel: 'Ya, Kirim Pesan',
+      onConfirm: async () => {
+        setSending(true);
+        try {
+          await sendCommunicationMessage({
+            partyType: context.partyType,
+            partyId: context.partyId,
+            partyName: context.partyName,
+            phone: trimmedPhone,
+            intent,
+            text: trimmedText,
+            channel: 'whatsapp',
+            provider,
+            orderId: context.orderId,
+            poId: context.poId,
+            templateName: cloudPreview?.templateName,
+            templateVariables: cloudPreview?.variables,
+            markWaVerification:
+              markVerifiedAfterSend && canMarkCodConfirm ? 'COD_CONFIRM' : undefined,
+          });
+          onClose();
+        } finally {
+          setSending(false);
+        }
+      },
+    });
   };
 
   return (

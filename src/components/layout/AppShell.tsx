@@ -34,6 +34,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../stores/useAppStore';
+import { requestConfirm } from '../../stores/useConfirmStore';
 import { NavPage, TeamRole } from '../../types/domain';
 import { calculateLevelFromXp } from '../../utils/businessLogic';
 import { formatDateID } from '../../utils/formatters';
@@ -352,8 +353,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                           key={biz.id}
                           type="button"
                           onClick={() => {
-                            setActiveBusinessId(biz.id);
+                            if (biz.id === activeBusinessId) {
+                              setBizMenuOpen(false);
+                              return;
+                            }
                             setBizMenuOpen(false);
+                            requestConfirm({
+                              title: `Beralih ke Unit "${biz.name}"?`,
+                              message: `Tampilan pesanan, produk, keuangan, dan laporan akan dialihkan ke unit bisnis ${biz.name}.`,
+                              confirmLabel: 'Ya, Beralih Unit',
+                              onConfirm: () => setActiveBusinessId(biz.id),
+                            });
                           }}
                           className={`w-full text-left px-2.5 py-2 rounded-lg text-xs transition-colors cursor-pointer ${
                             biz.id === activeBusinessId
@@ -391,7 +401,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
             <select
               value={activeRole}
-              onChange={(e) => switchActiveRole(e.target.value as TeamRole)}
+              onChange={(e) => {
+                const nextRole = e.target.value as TeamRole;
+                if (nextRole === activeRole) return;
+                requestConfirm({
+                  title: `Ubah Peran ke ${nextRole}?`,
+                  message: `Hak akses antarmuka dan otorisasi tindakan akan berubah mengikuti peran ${nextRole}.`,
+                  confirmLabel: 'Ya, Ubah Peran',
+                  onConfirm: () => switchActiveRole(nextRole),
+                });
+              }}
               aria-label="Peran operator aktif"
               data-testid="topbar-role-select"
               className="hidden xl:block px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
@@ -487,7 +506,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     <span className="text-xs font-semibold">Notifikasi Operasional</span>
                     <button
                       type="button"
-                      onClick={markAllNotificationsRead}
+                      onClick={() => {
+                        if (unreadNotifs === 0) return;
+                        requestConfirm({
+                          title: 'Tandai Semua Notifikasi Dibaca?',
+                          message: `Sebanyak ${unreadNotifs} notifikasi operasional belum dibaca akan ditandai sudah dibaca.`,
+                          confirmLabel: 'Ya, Tandai Dibaca',
+                          onConfirm: () => markAllNotificationsRead(),
+                        });
+                      }}
                       className="text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                     >
                       Tandai semua dibaca

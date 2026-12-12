@@ -7,6 +7,7 @@ import {
   UserPlus,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import { Customer } from '../types/domain';
 import { calculateCustomerLtv } from '../utils/businessLogic';
 import { formatDateID, formatIDR } from '../utils/formatters';
@@ -81,7 +82,7 @@ export function CustomersPage() {
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !phone.trim()) return;
-    addCustomer({
+    const customerPayload = {
       name: name.trim(),
       phone: phone.trim(),
       whatsapp: phone.replace(/[^0-9]/g, ''),
@@ -104,12 +105,20 @@ export function CustomersPage() {
       ],
       notes: [],
       followUpDate: null,
+    };
+    requestConfirm({
+      title: 'Tambah Pelanggan Baru',
+      message: `Simpan data pelanggan "${customerPayload.name}" (${customerPayload.phone}) ke direktori CRM?`,
+      confirmLabel: 'Ya, Simpan Pelanggan',
+      onConfirm: () => {
+        addCustomer(customerPayload);
+        setFormOpen(false);
+        setName('');
+        setPhone('');
+        setEmail('');
+        setStreet('');
+      },
     });
-    setFormOpen(false);
-    setName('');
-    setPhone('');
-    setEmail('');
-    setStreet('');
   };
 
   if (activeCustomer) {
@@ -243,8 +252,19 @@ export function CustomersPage() {
                   size="sm"
                   onClick={() => {
                     if (!noteInput.trim()) return;
-                    addCustomerNote(activeCustomer.id, noteInput.trim(), noteType);
-                    setNoteInput('');
+                    const custId = activeCustomer.id;
+                    const custName = activeCustomer.name;
+                    const noteText = noteInput.trim();
+                    const typeSelected = noteType;
+                    requestConfirm({
+                      title: 'Simpan Catatan Pelanggan',
+                      message: `Tambahkan catatan ${formatCustomerNoteTypeLabel(typeSelected)} ke profil ${custName}?`,
+                      confirmLabel: 'Ya, Simpan Catatan',
+                      onConfirm: () => {
+                        addCustomerNote(custId, noteText, typeSelected);
+                        setNoteInput('');
+                      },
+                    });
                   }}
                 >
                   Simpan

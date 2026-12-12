@@ -11,6 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import { Product } from '../types/domain';
 import { calculateUnitEconomics } from '../utils/businessLogic';
 import { productBelongsToHub } from '../utils/hubFilter';
@@ -249,12 +250,22 @@ export function ProductsPage() {
       status,
     };
 
-    if (editingProduct) {
-      updateProduct(editingProduct.id, payload);
-    } else {
-      addProduct(payload);
-    }
-    setFormOpen(false);
+    const targetEditing = editingProduct;
+    requestConfirm({
+      title: targetEditing ? 'Simpan Perubahan Produk' : 'Tambah Produk Baru',
+      message: targetEditing
+        ? `Simpan perubahan data produk "${payload.name}" (${payload.sku}) dengan harga jual ${formatIDR(payload.sellingPrice)}?`
+        : `Tambahkan produk baru "${payload.name}" (${payload.sku}) ke katalog aktif?`,
+      confirmLabel: targetEditing ? 'Ya, Simpan Perubahan' : 'Ya, Tambah Produk',
+      onConfirm: () => {
+        if (targetEditing) {
+          updateProduct(targetEditing.id, payload);
+        } else {
+          addProduct(payload);
+        }
+        setFormOpen(false);
+      },
+    });
   };
 
   const handleExportCsv = () => {
@@ -283,11 +294,12 @@ export function ProductsPage() {
 
   const handleImportCsv = () => {
     const lines = csvText.split('\n').map((l) => l.trim()).filter(Boolean);
-    let count = 0;
-    for (const line of lines) {
-      const [cSku, cName, cCat, cSell, cCost] = line.split(',').map((s) => s.trim());
-      if (cSku && cName) {
-        addProduct({
+    const defaultSupplierId = bizSuppliers[0]?.id || suppliers[0]?.id || 'sup-1';
+    const itemsToImport = lines
+      .map((line) => {
+        const [cSku, cName, cCat, cSell, cCost] = line.split(',').map((s) => s.trim());
+        if (!cSku || !cName) return null;
+        return {
           sku: cSku,
           name: cName,
           description: 'Produk impor dari CSV',
@@ -307,7 +319,7 @@ export function ProductsPage() {
           ],
           supplierLinks: [
             {
-              supplierId: bizSuppliers[0]?.id || suppliers[0]?.id || 'sup-1',
+              supplierId: defaultSupplierId,
               supplierSku: `${cSku}-S1`,
               purchasePrice: Number(cCost) || 60000,
               stockAvailable: 30,
@@ -322,13 +334,32 @@ export function ProductsPage() {
           estimatedMarketplaceFeePercent: 6.5,
           estimatedShippingSubsidy: 5000,
           estimatedAdCostPerUnit: 10000,
-          status: 'ACTIVE',
-        });
-        count++;
-      }
+          status: 'ACTIVE' as const,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+
+    if (itemsToImport.length === 0) {
+      pushToast({
+        title: 'Tidak ada baris CSV produk valid',
+        description: 'Gunakan format: SKU,NamaProduk,Kategori,HargaJual,ModalSupplier',
+        variant: 'warning',
+      });
+      return;
     }
-    setImportOpen(false);
-    pushToast({ title: `${count} Produk Diimpor`, variant: 'success' });
+
+    requestConfirm({
+      title: `Impor ${itemsToImport.length} Produk CSV`,
+      message: `Tambahkan ${itemsToImport.length} produk dari data CSV ke katalog aktif?`,
+      confirmLabel: `Ya, Impor ${itemsToImport.length} Produk`,
+      onConfirm: () => {
+        for (const item of itemsToImport) {
+          addProduct(item);
+        }
+        setImportOpen(false);
+        pushToast({ title: `${itemsToImport.length} Produk Diimpor`, variant: 'success' });
+      },
+    });
   };
 
   return (

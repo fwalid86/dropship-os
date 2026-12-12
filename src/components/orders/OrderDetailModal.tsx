@@ -13,6 +13,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { useAppStore } from '../../stores/useAppStore';
+import { requestConfirm } from '../../stores/useConfirmStore';
 import {
   Order,
   OrderRajaOngkirCheck,
@@ -285,20 +286,29 @@ export function OrderDetailModal() {
 
   const applyRajaOngkirRate = (rate: RajaOngkirServiceRate, applyToShipping: boolean) => {
     if (!activeOrder) return;
-    const check: OrderRajaOngkirCheck = {
-      originCityId: originCity.cityId,
-      originCityName: originCity.cityName,
-      destinationCityId: destinationCity.cityId,
-      destinationCityName: destinationCity.cityName,
-      weightGrams: orderWeightGrams,
-      courierCode: rate.courierCode,
-      serviceName: rate.service,
-      estimatedCost: rate.cost,
-      etd: rate.etd,
-      mode: ongkirMode,
-      checkedAt: new Date().toISOString(),
-    };
-    updateOrderRajaOngkirCheck(activeOrder.id, check, applyToShipping);
+    const targetOrderId = activeOrder.id;
+    const targetOrderNumber = activeOrder.orderNumber;
+    requestConfirm({
+      title: 'Terapkan Tarif Ongkir ke Pesanan',
+      message: `Terapkan tarif ${rate.courierName} ${rate.service} sebesar ${formatIDR(rate.cost)} pada pesanan ${targetOrderNumber}?`,
+      confirmLabel: 'Ya, Terapkan Tarif',
+      onConfirm: () => {
+        const check: OrderRajaOngkirCheck = {
+          originCityId: originCity.cityId,
+          originCityName: originCity.cityName,
+          destinationCityId: destinationCity.cityId,
+          destinationCityName: destinationCity.cityName,
+          weightGrams: orderWeightGrams,
+          courierCode: rate.courierCode,
+          serviceName: rate.service,
+          estimatedCost: rate.cost,
+          etd: rate.etd,
+          mode: ongkirMode,
+          checkedAt: new Date().toISOString(),
+        };
+        updateOrderRajaOngkirCheck(targetOrderId, check, applyToShipping);
+      },
+    });
   };
 
   const totalCogs = activeOrder
@@ -405,11 +415,17 @@ export function OrderDetailModal() {
                     <Button
                       size="sm"
                       onClick={() =>
-                        confirmCustomerPaymentClaim(
-                          activeOrder.id,
-                          true,
-                          'Mutasi pembayaran pelanggan disahkan manual oleh Admin dari Detail Pesanan.'
-                        )
+                        requestConfirm({
+                          title: 'Sahkan Pembayaran Lunas',
+                          message: `Sahkan mutasi pembayaran pesanan ${activeOrder.orderNumber} (${formatIDR(activeOrder.totalOrderValue)}) sebagai LUNAS?`,
+                          confirmLabel: 'Ya, Sahkan Lunas',
+                          onConfirm: () =>
+                            confirmCustomerPaymentClaim(
+                              activeOrder.id,
+                              true,
+                              'Mutasi pembayaran pelanggan disahkan manual oleh Admin dari Detail Pesanan.'
+                            ),
+                        })
                       }
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
@@ -419,11 +435,18 @@ export function OrderDetailModal() {
                       size="sm"
                       variant="danger"
                       onClick={() =>
-                        confirmCustomerPaymentClaim(
-                          activeOrder.id,
-                          false,
-                          'Mutasi tidak ditemukan oleh Admin.'
-                        )
+                        requestConfirm({
+                          title: 'Tolak Klaim Pembayaran',
+                          message: `Tolak klaim pembayaran pelanggan untuk pesanan ${activeOrder.orderNumber}?`,
+                          confirmLabel: 'Ya, Tolak Klaim',
+                          danger: true,
+                          onConfirm: () =>
+                            confirmCustomerPaymentClaim(
+                              activeOrder.id,
+                              false,
+                              'Mutasi tidak ditemukan oleh Admin.'
+                            ),
+                        })
                       }
                     >
                       <span>Tolak Klaim</span>
@@ -496,7 +519,14 @@ export function OrderDetailModal() {
                     <button
                       type="button"
                       disabled={trackingWaybill}
-                      onClick={handleTrackWaybill}
+                      onClick={() =>
+                        requestConfirm({
+                          title: 'Lacak & Sinkronkan Status Resi',
+                          message: `Lacak resi ${activeOrder.trackingNumber} dan perbarui status pengiriman pesanan ${activeOrder.orderNumber} jika ada pembaruan kurir?`,
+                          confirmLabel: 'Ya, Lacak Resi',
+                          onConfirm: () => void handleTrackWaybill(),
+                        })
+                      }
                       data-testid="detail-track-waybill-btn"
                       className="text-blue-600 dark:text-blue-400 hover:underline font-sans font-medium inline-flex items-center gap-1 cursor-pointer"
                     >
@@ -683,7 +713,15 @@ export function OrderDetailModal() {
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => updateOrderNotes(activeOrder.id, noteDraft)}
+                    onClick={() => {
+                      const nextNote = noteDraft;
+                      requestConfirm({
+                        title: 'Simpan Catatan Internal',
+                        message: `Simpan pembaruan catatan internal untuk pesanan ${activeOrder.orderNumber}?`,
+                        confirmLabel: 'Ya, Simpan Catatan',
+                        onConfirm: () => updateOrderNotes(activeOrder.id, nextNote),
+                      });
+                    }}
                   >
                     Simpan
                   </Button>
@@ -794,14 +832,25 @@ export function OrderDetailModal() {
                     variant="danger"
                     data-testid="submit-rts-loss-btn"
                     onClick={() => {
-                      const ok = recordOrderRtsReturn(activeOrder.id, {
+                      const payload = {
                         outcome: rtsOutcome,
                         returnShippingFee: rtsReturnShippingFee,
                         damagedCogsLoss: rtsDamagedCogsLoss,
                         refundAmount: rtsRefundAmount,
                         note: rtsNote,
+                      };
+                      const totalLoss =
+                        payload.returnShippingFee + payload.damagedCogsLoss + payload.refundAmount;
+                      requestConfirm({
+                        title: 'Catat Beban RTS ke Laba Rugi',
+                        message: `Catat beban RTS/retur sebesar ${formatIDR(totalLoss)} dan ubah status pesanan ${activeOrder.orderNumber} ke ${ORDER_STATUS_META[payload.outcome].label}?`,
+                        confirmLabel: 'Ya, Catat Beban RTS',
+                        danger: true,
+                        onConfirm: () => {
+                          const ok = recordOrderRtsReturn(activeOrder.id, payload);
+                          if (ok) setRtsOpen(false);
+                        },
                       });
-                      if (ok) setRtsOpen(false);
                     }}
                   >
                     Catat Beban RTS ke Laba Rugi

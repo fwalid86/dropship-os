@@ -4,6 +4,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { AlertTriangle, GitFork, Plus, RefreshCw, ShieldAlert, Trash2, Truck } from 'lucide-react';
 import { useAppStore } from '../../stores/useAppStore';
+import { requestConfirm } from '../../stores/useConfirmStore';
 import {
   CreateOrderLineInput,
   OrderRajaOngkirCheck,
@@ -328,7 +329,17 @@ export function CreateOrderModal() {
   };
 
   const handleRemoveCartRow = (index: number) => {
-    setCartItems((prev) => (prev.length > 1 ? prev.filter((_, idx) => idx !== index) : prev));
+    if (cartItems.length <= 1) return;
+    const prod = bizProducts.find((p) => p.id === cartItems[index]?.productId) || defaultProduct;
+    requestConfirm({
+      title: 'Hapus Baris Produk',
+      message: `Hapus ${prod?.name || `baris #${index + 1}`} dari daftar item pesanan?`,
+      confirmLabel: 'Hapus Baris',
+      danger: true,
+      onConfirm: () => {
+        setCartItems((prev) => (prev.length > 1 ? prev.filter((_, idx) => idx !== index) : prev));
+      },
+    });
   };
 
   const onSubmit = (data: OrderFormValues) => {
@@ -336,26 +347,35 @@ export function CreateOrderModal() {
       pushToast({ title: 'Tambahkan minimal 1 SKU produk', variant: 'warning' });
       return;
     }
-    const created = createOrder({
-      customerId: data.customerId,
-      channelId: data.channelId,
-      items: cartItems,
-      discount: data.discount,
-      shippingFeeCharged: data.shippingFeeCharged,
-      shippingProvider: data.shippingProvider,
-      paymentStatus: data.paymentStatus,
-      paymentMethod: data.paymentMethod,
-      notes: data.notes,
-      rajaongkirCheck: selectedRajaOngkirCheck,
+    const itemsSnapshot = cartItems.map((item) => ({ ...item }));
+    const totalLabel = preview ? formatIDR(preview.total) : '';
+    requestConfirm({
+      title: 'Konfirmasi Buat Pesanan Baru',
+      message: `Simpan pesanan baru untuk ${selectedCustomer?.name || 'pelanggan'} (${itemsSnapshot.length} SKU${totalLabel ? ` · Total ${totalLabel}` : ''})?`,
+      confirmLabel: 'Ya, Simpan Pesanan',
+      onConfirm: () => {
+        const created = createOrder({
+          customerId: data.customerId,
+          channelId: data.channelId,
+          items: itemsSnapshot,
+          discount: data.discount,
+          shippingFeeCharged: data.shippingFeeCharged,
+          shippingProvider: data.shippingProvider,
+          paymentStatus: data.paymentStatus,
+          paymentMethod: data.paymentMethod,
+          notes: data.notes,
+          rajaongkirCheck: selectedRajaOngkirCheck,
+        });
+        if (created) {
+          reset();
+          setCartItems([buildDefaultLine(0)]);
+          setOngkirRates([]);
+          setSelectedRajaOngkirCheck(undefined);
+          setOpen(false);
+          setActivePage('orders');
+        }
+      },
     });
-    if (created) {
-      reset();
-      setCartItems([buildDefaultLine(0)]);
-      setOngkirRates([]);
-      setSelectedRajaOngkirCheck(undefined);
-      setOpen(false);
-      setActivePage('orders');
-    }
   };
 
   return (

@@ -375,14 +375,22 @@ interface AppStore extends DropshipStateData, AppUiState {
 }
 
 function upgradeHydratedOrder(order: Order): Order {
+  const normalizedFulfillmentStatus: OrderStatus =
+    order.fulfillmentStatus === 'NEW' ? 'VERIFICATION' : order.fulfillmentStatus;
+  const normalizedHistory = order.statusHistory.map((h) => ({
+    ...h,
+    fromStatus: h.fromStatus === 'NEW' ? ('VERIFICATION' as OrderStatus) : h.fromStatus,
+    toStatus: h.toStatus === 'NEW' ? ('VERIFICATION' as OrderStatus) : h.toStatus,
+  }));
+
   const isBeyondVerification =
-    order.fulfillmentStatus === 'VERIFIED' ||
-    order.fulfillmentStatus === 'WAITING FOR SUPPLIER' ||
-    order.fulfillmentStatus === 'SUPPLIER PROCESSING' ||
-    order.fulfillmentStatus === 'READY TO SHIP' ||
-    order.fulfillmentStatus === 'SHIPPED' ||
-    order.fulfillmentStatus === 'DELIVERED' ||
-    order.fulfillmentStatus === 'COMPLETED';
+    normalizedFulfillmentStatus === 'VERIFIED' ||
+    normalizedFulfillmentStatus === 'WAITING FOR SUPPLIER' ||
+    normalizedFulfillmentStatus === 'SUPPLIER PROCESSING' ||
+    normalizedFulfillmentStatus === 'READY TO SHIP' ||
+    normalizedFulfillmentStatus === 'SHIPPED' ||
+    normalizedFulfillmentStatus === 'DELIVERED' ||
+    normalizedFulfillmentStatus === 'COMPLETED';
 
   let evidence: OrderVerificationEvidence | undefined = order.verificationEvidence;
 
@@ -440,6 +448,8 @@ function upgradeHydratedOrder(order: Order): Order {
 
   return {
     ...order,
+    fulfillmentStatus: normalizedFulfillmentStatus,
+    statusHistory: normalizedHistory,
     verificationEvidence: evidence,
     verificationChecklist: deriveChecklistFromEvidenceMap(evidence),
     operationalLogs: order.operationalLogs || [],
@@ -1231,7 +1241,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
             : channel.type === 'WhatsApp' || channel.type === 'Manual Sales'
               ? 'QRIS_EWALLET'
               : 'MARKETPLACE_ESCROW'),
-      fulfillmentStatus: 'NEW',
+      fulfillmentStatus: 'VERIFICATION',
       shippingProvider: input.shippingProvider,
       trackingNumber: '',
       rajaongkirCheck: input.rajaongkirCheck,
@@ -1244,7 +1254,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         {
           id: `osh-${Date.now()}`,
           fromStatus: null,
-          toStatus: 'NEW',
+          toStatus: 'VERIFICATION',
           changedBy: state.activeOperatorName || state.player.ownerName,
           note:
             distinctSuppliers.size > 1
@@ -2067,16 +2077,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
           patch.advanceToVerified &&
           (o.fulfillmentStatus === 'NEW' || o.fulfillmentStatus === 'VERIFICATION')
         ) {
-          if (o.fulfillmentStatus === 'NEW') {
-            nextHistory.push({
-              id: `osh-${Date.now()}-v1`,
-              fromStatus: 'NEW',
-              toStatus: 'VERIFICATION',
-              changedBy: s.player.ownerName,
-              note: 'Proses verifikasi pembayaran selesai',
-              timestamp: now,
-            });
-          }
           nextStatus = 'VERIFIED';
           nextHistory.push({
             id: `osh-${Date.now()}-v2`,
@@ -5222,11 +5222,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         let nextStockQty = o.stockCheckAvailableQty;
         let nextStockSummary = o.stockCheckSummary;
 
-        if (stage === 'NEW') {
-          nextResets['step-new-data'] = nowIso;
-          delete nextResets['step-new-wa-buyer'];
-          delete nextResets['step-new-wa-supplier'];
-        } else if (stage === 'VERIFICATION') {
+        if (stage === 'NEW' || stage === 'VERIFICATION') {
           nextEvidence = {};
           nextChecklist = deriveChecklistFromEvidenceMap({});
           nextCodAt = undefined;

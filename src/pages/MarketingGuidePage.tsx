@@ -14,6 +14,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import { formatIDR } from '../utils/formatters';
 import {
   calculateChecklistProgress,
@@ -153,11 +154,19 @@ export function MarketingGuidePage() {
   };
 
   const resetChecklist = () => {
-    setChecklistMap({});
-    pushToast({
-      title: 'Checklist Direset',
-      description: 'Seluruh progres eksekusi panduan dikembalikan ke awal.',
-      variant: 'info',
+    requestConfirm({
+      title: 'Reset Progres Checklist Panduan',
+      message: 'Yakin ingin mereset seluruh progres checklist eksekusi panduan pemasaran ke awal?',
+      confirmLabel: 'Ya, Reset Checklist',
+      danger: true,
+      onConfirm: () => {
+        setChecklistMap({});
+        pushToast({
+          title: 'Checklist Direset',
+          description: 'Seluruh progres eksekusi panduan dikembalikan ke awal.',
+          variant: 'info',
+        });
+      },
     });
   };
 
@@ -182,25 +191,33 @@ export function MarketingGuidePage() {
     const prod = selectedTemplateProduct;
     const platform =
       channel.includes('Shopee') || channel.includes('Tokopedia')
-        ? 'Shopee Video'
+        ? ('Shopee Video' as const)
         : channel.includes('WhatsApp')
-          ? 'WhatsApp Broadcast'
-          : 'TikTok';
+          ? ('WhatsApp Broadcast' as const)
+          : ('TikTok' as const);
 
     const contentType = tplTitle.toLowerCase().includes('naskah')
-      ? 'VIDEO_SCRIPT'
+      ? ('VIDEO_SCRIPT' as const)
       : tplTitle.toLowerCase().includes('deskripsi')
-        ? 'DESCRIPTION'
-        : 'CAPTION';
+        ? ('DESCRIPTION' as const)
+        : ('CAPTION' as const);
 
-    addContentItem({
-      title: `${tplTitle.split('(')[0].trim()} — ${prod?.name || 'Produk Fokus'}`,
+    const itemTitle = `${tplTitle.split('(')[0].trim()} — ${prod?.name || 'Produk Fokus'}`;
+    const payload = {
+      title: itemTitle,
       platform,
       productId: prod?.id || bizProducts[0]?.id || 'prod-1',
       contentType,
       scheduledDate: new Date(Date.now() + 86400_000).toISOString().slice(0, 10),
-      status: 'DRAFTED',
+      status: 'DRAFTED' as const,
       copyText: renderedCopy,
+    };
+
+    requestConfirm({
+      title: 'Simpan Template ke Kalender Konten',
+      message: `Tambahkan "${itemTitle}" (${platform}) ke kalender konten?`,
+      confirmLabel: 'Ya, Simpan ke Kalender',
+      onConfirm: () => addContentItem(payload),
     });
   };
 

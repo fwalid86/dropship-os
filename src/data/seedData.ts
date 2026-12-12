@@ -849,19 +849,17 @@ export function createSeedData(): DropshipStateData {
   for (let i = 0; i < 45; i++) {
     const daysAgo = Math.floor((i / 45) * 29);
     const status =
-      i < 4
-        ? 'NEW'
-        : i < 6
-          ? 'VERIFICATION'
-          : i < 8
-            ? 'WAITING FOR SUPPLIER'
-            : i < 10
-              ? 'SUPPLIER PROCESSING'
-              : i < 12
-                ? 'READY TO SHIP'
-                : i < 16
-                  ? 'SHIPPED'
-                  : olderStatusesCycle[i - 16];
+      i < 6
+        ? 'VERIFICATION'
+        : i < 8
+          ? 'WAITING FOR SUPPLIER'
+          : i < 10
+            ? 'SUPPLIER PROCESSING'
+            : i < 12
+              ? 'READY TO SHIP'
+              : i < 16
+                ? 'SHIPPED'
+                : olderStatusesCycle[i - 16];
     const cust = customers[i % customers.length];
     const prod = products[i % 16];
     const variant = prod.variants[i % prod.variants.length];
@@ -936,17 +934,17 @@ export function createSeedData(): DropshipStateData {
       {
         id: `osh-${i}-1`,
         fromStatus: null,
-        toStatus: 'NEW',
+        toStatus: 'VERIFICATION',
         changedBy: 'Sistem / Channel Sync',
-        note: `Pesanan masuk via ${effectiveChannel.channelName}`,
+        note: `Pesanan masuk via ${effectiveChannel.channelName} ke antrean Verifikasi`,
         timestamp: orderDate,
       },
     ];
 
-    if (status !== 'NEW') {
+    if (status !== 'VERIFICATION') {
       history.push({
         id: `osh-${i}-2`,
-        fromStatus: 'NEW',
+        fromStatus: 'VERIFICATION',
         toStatus: status,
         changedBy: 'Rina (Admin Order)',
         note: `Pembaruan status ke ${status}`,

@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useId } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -10,6 +10,8 @@ import {
 import { useAppStore } from '../../stores/useAppStore';
 import { OrderStatus } from '../../types/domain';
 import { ORDER_STATUS_META } from '../../utils/formatters';
+
+const openModalStack: string[] = [];
 
 interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
@@ -107,6 +109,7 @@ export function Modal({
   subtitle,
   children,
   maxWidth = 'max-w-2xl',
+  zIndexClass = 'z-50',
 }: {
   open: boolean;
   onClose: () => void;
@@ -114,34 +117,50 @@ export function Modal({
   subtitle?: string;
   children: React.ReactNode;
   maxWidth?: string;
+  zIndexClass?: string;
 }) {
+  const modalId = useId();
+  const titleId = useId();
+
   useEffect(() => {
     if (!open) return;
+    openModalStack.push(modalId);
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && openModalStack[openModalStack.length - 1] === modalId) {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      const idx = openModalStack.lastIndexOf(modalId);
+      if (idx >= 0) openModalStack.splice(idx, 1);
+    };
+  }, [open, onClose, modalId]);
 
   if (!open) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70"
+      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-3 sm:p-4 bg-slate-950/70`}
       role="dialog"
       aria-modal="true"
-      aria-labelledby="modal-title"
-      onClick={onClose}
+      aria-labelledby={titleId}
+      onClick={(e) => {
+        e.stopPropagation();
+        onClose();
+      }}
     >
       <div
-        className={`w-full ${maxWidth} bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl max-h-[90vh] flex flex-col`}
+        className={`w-full ${maxWidth} bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl max-h-[92vh] flex flex-col`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start justify-between gap-4 px-5 py-4 border-b border-slate-200 dark:border-slate-800">
-          <div>
+        <div className="flex items-start justify-between gap-4 px-4 sm:px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
+          <div className="min-w-0">
             <h3
-              id="modal-title"
+              id={titleId}
               className="text-base font-semibold text-slate-900 dark:text-slate-100"
             >
               {title}
@@ -154,12 +173,12 @@ export function Modal({
             type="button"
             onClick={onClose}
             aria-label="Tutup dialog"
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-5 overflow-y-auto flex-1">{children}</div>
+        <div className="p-4 sm:p-5 overflow-y-auto flex-1">{children}</div>
       </div>
     </div>
   );
@@ -172,6 +191,7 @@ export function ConfirmDialog({
   title,
   message,
   confirmLabel = 'Konfirmasi',
+  cancelLabel = 'Batal',
   danger = false,
 }: {
   open: boolean;
@@ -180,21 +200,35 @@ export function ConfirmDialog({
   title: string;
   message: string;
   confirmLabel?: string;
+  cancelLabel?: string;
   danger?: boolean;
 }) {
   return (
-    <Modal open={open} onClose={onClose} title={title} maxWidth="max-w-md">
-      <div className="space-y-4">
+    <Modal
+      open={open}
+      onClose={onClose}
+      title={title}
+      maxWidth="max-w-md"
+      zIndexClass="z-[70]"
+    >
+      <div className="space-y-4" data-testid="confirm-dialog">
         <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">{message}</p>
         <div className="flex items-center justify-end gap-2 pt-2">
-          <Button variant="secondary" onClick={onClose}>
-            Batal
+          <Button
+            type="button"
+            variant="secondary"
+            data-testid="confirm-dialog-cancel"
+            onClick={onClose}
+          >
+            {cancelLabel}
           </Button>
           <Button
+            type="button"
             variant={danger ? 'danger' : 'primary'}
+            data-testid="confirm-dialog-confirm"
             onClick={() => {
-              onConfirm();
               onClose();
+              onConfirm();
             }}
           >
             {confirmLabel}

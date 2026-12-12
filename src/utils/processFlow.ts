@@ -326,11 +326,13 @@ export function buildDailyWorkflowStages(
   orders: Order[],
   purchaseOrders: PurchaseOrder[]
 ): DailyWorkflowStageSummary[] {
-  const incomingOrders = orders.filter((o) => o.fulfillmentStatus === 'NEW');
+  const incomingOrders = orders.filter(
+    (o) => o.fulfillmentStatus === 'VERIFICATION' || o.fulfillmentStatus === 'NEW'
+  );
   const validationOrders = orders.filter(
     (o) =>
-      o.fulfillmentStatus === 'VERIFICATION' ||
-      (o.fulfillmentStatus === 'NEW' && needsPaymentOrCodVerification(o))
+      (o.fulfillmentStatus === 'VERIFICATION' || o.fulfillmentStatus === 'NEW') &&
+      needsPaymentOrCodVerification(o)
   );
   const readyForPoOrders = orders.filter(
     (o) =>
@@ -358,8 +360,8 @@ export function buildDailyWorkflowStages(
     {
       stepNumber: 1,
       key: 'incoming',
-      title: 'Pesanan Masuk',
-      subtitle: 'Catat & cek kelengkapan data pesanan baru',
+      title: 'Pesanan Masuk & Verifikasi',
+      subtitle: 'Audit data, alamat, stok supplier & margin awal',
       targetPage: 'orders',
       ctaLabel: 'Buka Daftar Pesanan',
       count: incomingOrders.length,
@@ -472,26 +474,16 @@ export interface OrderNextGuidance {
 export function getOrderNextGuidance(order: Order, hasLinkedPo: boolean): OrderNextGuidance {
   switch (order.fulfillmentStatus) {
     case 'NEW':
-      return {
-        stepNumber: 2,
-        stepLabel: 'Langkah Berikutnya: Cek Pembayaran & Risiko',
-        title:
-          order.paymentMethod === 'COD'
-            ? 'Periksa risiko COD dan konfirmasi ke pembeli'
-            : 'Periksa pembayaran masuk & kelengkapan alamat',
-        description:
-          'Pesanan baru tidak disarankan langsung dipesan ke supplier sebelum lolos tahap Cek Bayar & COD.',
-        actionLabel: 'Lanjut ke Cek Bayar & COD',
-        targetPage: 'payment-validation',
-        tone: 'warning',
-      };
     case 'VERIFICATION':
       return {
-        stepNumber: 2,
-        stepLabel: 'Sedang di Tahap Cek Bayar & COD',
-        title: 'Selesaikan verifikasi agar siap pesan ke supplier',
+        stepNumber: 1,
+        stepLabel: 'Tahap 1: Verifikasi Pesanan & Cek Bayar',
+        title:
+          order.paymentMethod === 'COD'
+            ? 'Verifikasi risiko COD, stok supplier, alamat & margin'
+            : 'Selesaikan audit 5 poin verifikasi agar siap pesan ke supplier',
         description:
-          'Cek mutasi/escrow atau skor risiko COD lalu setujui untuk membuka akses pembuatan PO.',
+          'Jalankan validasi pembayaran/COD, cek duplikat, alamat, stok supplier, dan margin sebelum menerbitkan PO.',
         actionLabel: 'Selesaikan di Cek Bayar & COD',
         targetPage: 'payment-validation',
         tone: 'warning',
@@ -584,24 +576,23 @@ export function getOrderNextGuidance(order: Order, hasLinkedPo: boolean): OrderN
 }
 
 export const ORDER_CORE_FILTER_GROUPS: {
-  id: 'ALL' | 'INCOMING' | 'VALIDATION' | 'PO_READY' | 'PROCESSING' | 'SHIPPED' | 'DONE' | 'ISSUE';
+  id: 'ALL' | 'VALIDATION' | 'PO_READY' | 'PROCESSING' | 'SHIPPED' | 'DONE' | 'ISSUE';
   label: string;
   statuses: OrderStatus[] | null;
 }[] = [
   { id: 'ALL', label: 'Semua', statuses: null },
-  { id: 'INCOMING', label: '1. Baru Masuk', statuses: ['NEW'] },
-  { id: 'VALIDATION', label: '2. Cek Bayar & COD', statuses: ['VERIFICATION'] },
+  { id: 'VALIDATION', label: '1. Verifikasi & Cek Bayar', statuses: ['VERIFICATION'] },
   {
     id: 'PO_READY',
-    label: '3. Siap PO Supplier',
+    label: '2. Siap PO Supplier',
     statuses: ['VERIFIED', 'WAITING FOR SUPPLIER'],
   },
   {
     id: 'PROCESSING',
-    label: '4. Dikemas & Siap Kirim',
+    label: '3. Dikemas & Siap Kirim',
     statuses: ['SUPPLIER PROCESSING', 'READY TO SHIP'],
   },
-  { id: 'SHIPPED', label: '5. Dikirim', statuses: ['SHIPPED'] },
+  { id: 'SHIPPED', label: '4. Dikirim', statuses: ['SHIPPED'] },
   { id: 'DONE', label: 'Selesai', statuses: ['DELIVERED', 'COMPLETED'] },
   {
     id: 'ISSUE',

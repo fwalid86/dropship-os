@@ -14,6 +14,7 @@ import {
   getDefaultForwardTargetPartyType,
 } from '../../utils/chatForwarding';
 import { ORDER_STATUS_META } from '../../utils/formatters';
+import { requestConfirm } from '../../stores/useConfirmStore';
 import { Button, Modal } from '../ui/Primitives';
 
 interface ForwardMessageModalProps {
@@ -157,29 +158,40 @@ export function ForwardMessageModal({
 
   const selectedCandidate = candidates.find((c) => c.partyId === targetPartyId) || candidates[0];
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!sourceConversation || !sourceMessage || !selectedCandidate || !editedText.trim()) return;
-    setSubmitting(true);
-    try {
-      const res = await onForward({
-        sourceConversationId: sourceConversation.id,
-        sourceMessageId: sourceMessage.id,
-        targetPartyType,
-        targetPartyId: selectedCandidate.partyId,
-        targetConversationId: selectedCandidate.existingConversationId,
-        editedText: editedText.trim(),
-        operatorNote: operatorNote.trim() || undefined,
-        includeOriginHeader,
-        orderId: selectedOrder?.id,
-        openTargetConversation,
-      });
-      if (res.ok) {
-        onClose();
-      }
-    } finally {
-      setSubmitting(false);
-    }
+    const payload = {
+      sourceConversationId: sourceConversation.id,
+      sourceMessageId: sourceMessage.id,
+      targetPartyType,
+      targetPartyId: selectedCandidate.partyId,
+      targetConversationId: selectedCandidate.existingConversationId,
+      editedText: editedText.trim(),
+      operatorNote: operatorNote.trim() || undefined,
+      includeOriginHeader,
+      orderId: selectedOrder?.id,
+      openTargetConversation,
+    };
+    const targetLabel = `${selectedCandidate.displayName} (${
+      targetPartyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'
+    })`;
+    requestConfirm({
+      title: 'Teruskan Pesan Sekarang?',
+      message: `Pesan akan dikirim dan dicatat ke ruang chat ${targetLabel}.`,
+      confirmLabel: 'Ya, Teruskan Pesan',
+      onConfirm: async () => {
+        setSubmitting(true);
+        try {
+          const res = await onForward(payload);
+          if (res.ok) {
+            onClose();
+          }
+        } finally {
+          setSubmitting(false);
+        }
+      },
+    });
   };
 
   return (

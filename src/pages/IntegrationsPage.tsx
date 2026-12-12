@@ -14,6 +14,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import { RajaOngkirServiceRate } from '../types/domain';
 import { DEFAULT_AI_CHAT_AGENT_CONFIG } from '../utils/aiChatAgent';
 import { DEFAULT_COMMUNICATION_CONFIG } from '../utils/communicationTemplates';
@@ -638,9 +639,16 @@ export function IntegrationsPage() {
                       ? 'primary'
                       : 'secondary'
                   }
-                  onClick={() =>
-                    updateCommunicationConfig({ activeWhatsappProvider: 'fonnte' })
-                  }
+                  onClick={() => {
+                    if (communicationConfig.activeWhatsappProvider === 'fonnte') return;
+                    requestConfirm({
+                      title: 'Aktifkan Fonnte WA Gateway?',
+                      message: 'Pengiriman WhatsApp operasional akan dialihkan ke Fonnte WA Gateway.',
+                      confirmLabel: 'Ya, Aktifkan Fonnte',
+                      onConfirm: () =>
+                        updateCommunicationConfig({ activeWhatsappProvider: 'fonnte' }),
+                    });
+                  }}
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>
@@ -686,9 +694,16 @@ export function IntegrationsPage() {
                       ? 'primary'
                       : 'secondary'
                   }
-                  onClick={() =>
-                    updateCommunicationConfig({ activeWhatsappProvider: 'whatsapp_cloud_api' })
-                  }
+                  onClick={() => {
+                    if (communicationConfig.activeWhatsappProvider === 'whatsapp_cloud_api') return;
+                    requestConfirm({
+                      title: 'Aktifkan WhatsApp Business Cloud API?',
+                      message: 'Pengiriman WhatsApp operasional akan diarahkan ke Meta Cloud API.',
+                      confirmLabel: 'Ya, Aktifkan WA Cloud API',
+                      onConfirm: () =>
+                        updateCommunicationConfig({ activeWhatsappProvider: 'whatsapp_cloud_api' }),
+                    });
+                  }}
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>
@@ -925,7 +940,18 @@ export function IntegrationsPage() {
                     size="sm"
                     variant={aiAgentConfig.enabled ? 'primary' : 'secondary'}
                     data-testid="toggle-ai-global-integrations"
-                    onClick={() => toggleAiAgentGlobal(!aiAgentConfig.enabled)}
+                    onClick={() => {
+                      const nextEnabled = !aiAgentConfig.enabled;
+                      requestConfirm({
+                        title: nextEnabled ? 'Aktifkan Agen AI Chat?' : 'Nonaktifkan Agen AI Chat?',
+                        message: nextEnabled
+                          ? 'Agen AI Chat akan aktif memproses pesan masuk pembeli & supplier.'
+                          : 'Agen AI Chat akan dinonaktifkan di seluruh percakapan.',
+                        confirmLabel: nextEnabled ? 'Ya, Aktifkan AI' : 'Ya, Nonaktifkan AI',
+                        danger: !nextEnabled,
+                        onConfirm: () => toggleAiAgentGlobal(nextEnabled),
+                      });
+                    }}
                   >
                     <Bot className="w-3.5 h-3.5" />
                     <span>{aiAgentConfig.enabled ? 'Aktif (ON)' : 'Nonaktif (OFF)'}</span>
@@ -937,9 +963,15 @@ export function IntegrationsPage() {
                     <input
                       type="checkbox"
                       checked={aiAgentConfig.autoReplyCustomer}
-                      onChange={(e) =>
-                        updateAiAgentConfig({ autoReplyCustomer: e.target.checked })
-                      }
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        requestConfirm({
+                          title: 'Ubah Aturan Balas Otomatis Pembeli?',
+                          message: `Balas otomatis chat pembeli akan ${next ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                          confirmLabel: 'Ya, Simpan Aturan',
+                          onConfirm: () => updateAiAgentConfig({ autoReplyCustomer: next }),
+                        });
+                      }}
                       className="w-4 h-4 rounded border-slate-300 text-blue-600"
                     />
                     <span>Balas otomatis chat pembeli (klaim bayar, COD, cek resi)</span>
@@ -948,9 +980,15 @@ export function IntegrationsPage() {
                     <input
                       type="checkbox"
                       checked={aiAgentConfig.autoProcessPaymentClaim}
-                      onChange={(e) =>
-                        updateAiAgentConfig({ autoProcessPaymentClaim: e.target.checked })
-                      }
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        requestConfirm({
+                          title: 'Ubah Aturan Deteksi Klaim Transfer?',
+                          message: `Deteksi klaim transfer pembeli ke antrean Cek Admin akan ${next ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                          confirmLabel: 'Ya, Simpan Aturan',
+                          onConfirm: () => updateAiAgentConfig({ autoProcessPaymentClaim: next }),
+                        });
+                      }}
                       className="w-4 h-4 rounded border-slate-300 text-blue-600"
                     />
                     <span>Tandai klaim transfer pembeli &rarr; Menunggu Konfirmasi Admin</span>
@@ -959,9 +997,15 @@ export function IntegrationsPage() {
                     <input
                       type="checkbox"
                       checked={aiAgentConfig.autoParseSupplierStock}
-                      onChange={(e) =>
-                        updateAiAgentConfig({ autoParseSupplierStock: e.target.checked })
-                      }
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        requestConfirm({
+                          title: 'Ubah Aturan Deteksi Stok Supplier?',
+                          message: `Deteksi otomatis balasan stok supplier akan ${next ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                          confirmLabel: 'Ya, Simpan Aturan',
+                          onConfirm: () => updateAiAgentConfig({ autoParseSupplierStock: next }),
+                        });
+                      }}
                       className="w-4 h-4 rounded border-slate-300 text-blue-600"
                     />
                     <span>Deteksi otomatis balasan stok supplier (Ready / Kosong / Parsial)</span>
@@ -970,9 +1014,15 @@ export function IntegrationsPage() {
                     <input
                       type="checkbox"
                       checked={aiAgentConfig.autoExtractTrackingNumber}
-                      onChange={(e) =>
-                        updateAiAgentConfig({ autoExtractTrackingNumber: e.target.checked })
-                      }
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        requestConfirm({
+                          title: 'Ubah Aturan Ekstrak Resi Otomatis?',
+                          message: `Ekstraksi otomatis nomor resi dari WA supplier akan ${next ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                          confirmLabel: 'Ya, Simpan Aturan',
+                          onConfirm: () => updateAiAgentConfig({ autoExtractTrackingNumber: next }),
+                        });
+                      }}
                       className="w-4 h-4 rounded border-slate-300 text-blue-600"
                     />
                     <span>Ekstrak otomatis nomor resi dari balasan WA supplier</span>

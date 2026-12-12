@@ -12,6 +12,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import { DropshipStateData } from '../types/domain';
 import { DEFAULT_COMMUNICATION_CONFIG } from '../utils/communicationTemplates';
 import { validateAndParseBackupJson } from '../utils/backupSchema';
@@ -66,11 +67,23 @@ export function SettingsPage() {
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    updateBusinessSettings({
-      name: bizName.trim(),
-      city: bizCity.trim(),
-      taxRatePercent: Number(taxRate),
-      defaultAdAllocationPercent: Number(adAlloc),
+    const nextName = bizName.trim();
+    const nextCity = bizCity.trim();
+    const nextTax = Number(taxRate);
+    const nextAd = Number(adAlloc);
+    if (!nextName || !nextCity) return;
+    requestConfirm({
+      title: 'Simpan Profil Bisnis?',
+      message: `Perubahan profil "${nextName}" (${nextCity}, pajak ${nextTax}%, alokasi iklan ${nextAd}%) akan langsung diperbarui.`,
+      confirmLabel: 'Ya, Simpan Profil',
+      onConfirm: () => {
+        updateBusinessSettings({
+          name: nextName,
+          city: nextCity,
+          taxRatePercent: nextTax,
+          defaultAdAllocationPercent: nextAd,
+        });
+      },
     });
   };
 
@@ -133,12 +146,20 @@ export function SettingsPage() {
     }
   };
 
-  const handleGoogleSignOut = async () => {
-    await signOutFirebase();
-    pushToast({
-      title: 'Keluar dari Akun Cloud',
-      description: 'Aplikasi kembali berjalan menggunakan penyimpanan lokal browser.',
-      variant: 'info',
+  const handleGoogleSignOut = () => {
+    requestConfirm({
+      title: 'Keluar dari Akun Cloud?',
+      message: 'Sinkronisasi Cloud Firestore akan dihentikan sementara dan aplikasi kembali memakai penyimpanan lokal browser.',
+      confirmLabel: 'Ya, Keluar Cloud',
+      danger: true,
+      onConfirm: async () => {
+        await signOutFirebase();
+        pushToast({
+          title: 'Keluar dari Akun Cloud',
+          description: 'Aplikasi kembali berjalan menggunakan penyimpanan lokal browser.',
+          variant: 'info',
+        });
+      },
     });
   };
 
@@ -247,7 +268,14 @@ export function SettingsPage() {
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={() => setActiveBusinessId(biz.id)}
+                      onClick={() =>
+                        requestConfirm({
+                          title: `Aktifkan Unit "${biz.name}"?`,
+                          message: `Konteks aktif aplikasi akan dialihkan ke unit bisnis ${biz.name} (${biz.city}).`,
+                          confirmLabel: 'Ya, Aktifkan Unit',
+                          onConfirm: () => setActiveBusinessId(biz.id),
+                        })
+                      }
                       aria-label={`Aktifkan unit ${biz.name}`}
                     >
                       Aktifkan Unit

@@ -16,6 +16,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import {
   AiAgentDetectedIntent,
   CommunicationChannelId,
@@ -366,50 +367,71 @@ export function InboxPage() {
     }
   };
 
-  const handleSend = async (e: React.FormEvent) => {
+  const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeConv || !replyText.trim()) return;
-    if (activeConv.channel !== 'WhatsApp') {
-      replyConversation(activeConv.id, replyText.trim());
-      setReplyText('');
-      return;
-    }
+    const conv = activeConv;
+    const partyType = activePartyType;
+    const text = replyText.trim();
+    const phone =
+      conv.phone ||
+      activeSupplier?.whatsapp ||
+      activeCustomer?.whatsapp ||
+      activeCustomer?.phone ||
+      '';
+    const orderId = activeOrder?.id;
+    const intent = selectedIntent;
+    const provider = communicationConfig.activeWhatsappProvider;
 
-    setSending(true);
-    try {
-      await sendCommunicationMessage({
-        partyType: activePartyType,
-        partyId:
-          activePartyType === 'SUPPLIER'
-            ? activeConv.supplierId || activeConv.id
-            : activeConv.customerId || activeConv.id,
-        partyName: activeConv.customerName,
-        phone:
-          activeConv.phone ||
-          activeSupplier?.whatsapp ||
-          activeCustomer?.whatsapp ||
-          activeCustomer?.phone ||
-          '',
-        intent: selectedIntent,
-        text: replyText.trim(),
-        channel: 'whatsapp',
-        provider: communicationConfig.activeWhatsappProvider,
-        conversationId: activeConv.id,
-        orderId: activeOrder?.id,
-        poId: activeConv.relatedPoId,
-      });
-      setReplyText('');
-    } finally {
-      setSending(false);
-    }
+    requestConfirm({
+      title: `Kirim Pesan ke ${conv.customerName}?`,
+      message:
+        conv.channel !== 'WhatsApp'
+          ? `Balasan akan dikirim via ${conv.channel} dan disimpan ke riwayat percakapan.`
+          : `Pesan WhatsApp akan dikirim ke ${conv.customerName} melalui ${
+              provider === 'fonnte' ? 'Fonnte WA Gateway' : 'WA Cloud API'
+            }.`,
+      confirmLabel: 'Ya, Kirim Pesan',
+      onConfirm: async () => {
+        if (conv.channel !== 'WhatsApp') {
+          replyConversation(conv.id, text);
+          setReplyText('');
+          return;
+        }
+        setSending(true);
+        try {
+          await sendCommunicationMessage({
+            partyType,
+            partyId:
+              partyType === 'SUPPLIER'
+                ? conv.supplierId || conv.id
+                : conv.customerId || conv.id,
+            partyName: conv.customerName,
+            phone,
+            intent,
+            text,
+            channel: 'whatsapp',
+            provider,
+            conversationId: conv.id,
+            orderId,
+            poId: conv.relatedPoId,
+          });
+          setReplyText('');
+        } finally {
+          setSending(false);
+        }
+      },
+    });
   };
 
-  const handleSimulateInboundReply = async () => {
+  const handleSimulateInboundReply = () => {
     if (!activeConv) return;
-    const isSup = activePartyType === 'SUPPLIER';
+    const conv = activeConv;
+    const partyType = activePartyType;
+    const isSup = partyType === 'SUPPLIER';
     const orderCode = activeOrder?.orderNumber || 'pesanan ini';
     let sampleReply = isSup
-      ? `READY STOK AMAN 20 unit untuk ${activeConv.agentSession?.productName || orderCode}, siap packing hari ini sebelum jam 15.00 WIB.`
+      ? `READY STOK AMAN 20 unit untuk ${conv.agentSession?.productName || orderCode}, siap packing hari ini sebelum jam 15.00 WIB.`
       : `SIAP TERIMA kak, uang tunai sudah disiapkan di rumah (${orderCode}).`;
 
     if (customInboundText.trim()) {
@@ -419,7 +441,7 @@ export function InboxPage() {
     } else if (simScenario === 'CUST_CONFIRM_BUY') {
       sampleReply = `Iya kak saya mau beli Lampu Meja Minimalis Rechargeable 1 pcs`;
     } else if (simScenario === 'CUST_COMPLETE_DATA') {
-      sampleReply = `Atas nama ${activeConv.customerName}, Jl. Sudirman No. 25 Jakarta Selatan, kurir JNE Reguler, bayar Transfer Bank BCA`;
+      sampleReply = `Atas nama ${conv.customerName}, Jl. Sudirman No. 25 Jakarta Selatan, kurir JNE Reguler, bayar Transfer Bank BCA`;
     } else if (simScenario === 'CUST_PAYMENT_CLAIM') {
       sampleReply = `Kak saya sudah transfer pembayaran untuk ${orderCode} ke rekening BCA barusan, mohon dicek & diproses ya.`;
     } else if (simScenario === 'CUST_COD_READY') {
@@ -427,49 +449,59 @@ export function InboxPage() {
     } else if (simScenario === 'CUST_STATUS_INQUIRY') {
       sampleReply = `Halo kak, pesanan ${orderCode} saya sudah dikirim belum ya? Boleh minta nomor resinya?`;
     } else if (simScenario === 'SUP_STOCK_READY') {
-      sampleReply = `Stok READY aman 25 unit untuk ${activeConv.agentSession?.productName || orderCode}, siap diproses dan dikirim hari ini.`;
+      sampleReply = `Stok READY aman 25 unit untuk ${conv.agentSession?.productName || orderCode}, siap diproses dan dikirim hari ini.`;
     } else if (simScenario === 'SUP_STOCK_EMPTY') {
-      sampleReply = `Maaf kak, untuk ${activeConv.agentSession?.productName || orderCode} stok sedang KOSONG / habis semua di gudang hari ini.`;
+      sampleReply = `Maaf kak, untuk ${conv.agentSession?.productName || orderCode} stok sedang KOSONG / habis semua di gudang hari ini.`;
     } else if (simScenario === 'SUP_STOCK_PARTIAL') {
-      sampleReply = `Stok kurang kak, untuk ${activeConv.agentSession?.productName || orderCode} saat ini cuma sisa 1 unit saja.`;
+      sampleReply = `Stok kurang kak, untuk ${conv.agentSession?.productName || orderCode} saat ini cuma sisa 1 unit saja.`;
     } else if (simScenario === 'SUP_TRACKING') {
       sampleReply = `Sudah di-pickup kurir JNE untuk ${orderCode}, nomor resi JNE8829100234 ya kak.`;
     }
 
     const isPreOrderFlow =
       (isSup &&
-        activeConv.agentSession?.stage === 'WAITING_SUPPLIER_STOCK' &&
-        Boolean(activeConv.agentSession?.linkedCustomerConversationId)) ||
+        conv.agentSession?.stage === 'WAITING_SUPPLIER_STOCK' &&
+        Boolean(conv.agentSession?.linkedCustomerConversationId)) ||
       (!isSup &&
         (simScenario === 'CUST_BUY_INQUIRY' ||
           simScenario === 'CUST_CONFIRM_BUY' ||
           simScenario === 'CUST_COMPLETE_DATA' ||
-          Boolean(customInboundText.trim() && !activeConv.relatedOrderId)));
+          Boolean(customInboundText.trim() && !conv.relatedOrderId)));
 
-    setSimulating(true);
-    try {
-      await simulateOrIngestInboundMessage({
-        partyType: activePartyType,
-        partyId: isSup ? activeConv.supplierId : activeConv.customerId,
-        conversationId: activeConv.id,
-        senderName: activeConv.customerName,
-        phone:
-          activeConv.phone ||
-          activeSupplier?.whatsapp ||
-          activeCustomer?.whatsapp ||
-          activeCustomer?.phone ||
-          '628120000000',
-        text: sampleReply,
-        orderId: isPreOrderFlow ? undefined : activeOrder?.id,
-        intent: selectedIntent,
-        provider: communicationConfig.activeWhatsappProvider,
-      });
-      if (customInboundText.trim()) {
-        setCustomInboundText('');
-      }
-    } finally {
-      setSimulating(false);
-    }
+    const payload = {
+      partyType,
+      partyId: isSup ? conv.supplierId : conv.customerId,
+      conversationId: conv.id,
+      senderName: conv.customerName,
+      phone:
+        conv.phone ||
+        activeSupplier?.whatsapp ||
+        activeCustomer?.whatsapp ||
+        activeCustomer?.phone ||
+        '628120000000',
+      text: sampleReply,
+      orderId: isPreOrderFlow ? undefined : activeOrder?.id,
+      intent: selectedIntent,
+      provider: communicationConfig.activeWhatsappProvider,
+    };
+    const shouldClearCustom = Boolean(customInboundText.trim());
+
+    requestConfirm({
+      title: `Simulasikan Balasan ${isSup ? 'Supplier' : 'Pembeli'}?`,
+      message: `Pesan simulasi "${sampleReply.slice(0, 90)}${sampleReply.length > 90 ? '...' : ''}" akan diproses dan memicu pembaruan status Agen AI / pesanan terkait.`,
+      confirmLabel: 'Ya, Proses Simulasi',
+      onConfirm: async () => {
+        setSimulating(true);
+        try {
+          await simulateOrIngestInboundMessage(payload);
+          if (shouldClearCustom) {
+            setCustomInboundText('');
+          }
+        } finally {
+          setSimulating(false);
+        }
+      },
+    });
   };
 
   const handleStartNewChat = (e: React.FormEvent) => {
@@ -478,12 +510,21 @@ export function InboxPage() {
       newChatPartyId ||
       (newChatPartyType === 'SUPPLIER' ? bizSuppliers[0]?.id : bizCustomers[0]?.id);
     if (!targetId) return;
-    startOrOpenPartyConversation({
-      partyType: newChatPartyType,
-      partyId: targetId,
-      orderId: newChatOrderId || undefined,
+    const partyType = newChatPartyType;
+    const orderId = newChatOrderId || undefined;
+    requestConfirm({
+      title: 'Buka Ruang Percakapan Baru?',
+      message: `Percakapan WhatsApp baru dengan ${partyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'} terpilih akan dibuat atau dibuka ke daftar kotak masuk.`,
+      confirmLabel: 'Ya, Buka Chat',
+      onConfirm: () => {
+        startOrOpenPartyConversation({
+          partyType,
+          partyId: targetId,
+          orderId,
+        });
+        setNewChatOpen(false);
+      },
     });
-    setNewChatOpen(false);
   };
 
   const activeProviderLabel =
@@ -586,7 +627,18 @@ export function InboxPage() {
                   size="sm"
                   variant={aiAgentConfig.enabled ? 'primary' : 'secondary'}
                   data-testid="toggle-ai-global-inbox"
-                  onClick={() => toggleAiAgentGlobal(!aiAgentConfig.enabled)}
+                  onClick={() => {
+                    const nextEnabled = !aiAgentConfig.enabled;
+                    requestConfirm({
+                      title: nextEnabled ? 'Aktifkan Agen AI Chat Global?' : 'Nonaktifkan Agen AI Chat Global?',
+                      message: nextEnabled
+                        ? 'Agen AI akan memproses pesan masuk pembeli & supplier sesuai aturan aktif.'
+                        : 'Balasan otomatis & deteksi intent Agen AI di seluruh percakapan akan dihentikan.',
+                      confirmLabel: nextEnabled ? 'Ya, Aktifkan AI' : 'Ya, Nonaktifkan AI',
+                      danger: !nextEnabled,
+                      onConfirm: () => toggleAiAgentGlobal(nextEnabled),
+                    });
+                  }}
                 >
                   <Bot className="w-3.5 h-3.5" />
                   <span>{aiAgentConfig.enabled ? 'Agen AI: ON' : 'Agen AI: OFF'}</span>
@@ -607,9 +659,15 @@ export function InboxPage() {
                   <input
                     type="checkbox"
                     checked={aiAgentConfig.autoReplyCustomer}
-                    onChange={(e) =>
-                      updateAiAgentConfig({ autoReplyCustomer: e.target.checked })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      requestConfirm({
+                        title: 'Ubah Aturan Balas Otomatis Pembeli?',
+                        message: `Balas otomatis chat pembeli akan ${next ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                        confirmLabel: 'Ya, Simpan Aturan',
+                        onConfirm: () => updateAiAgentConfig({ autoReplyCustomer: next }),
+                      });
+                    }}
                     className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
                   />
                   <span>Balas otomatis pembeli</span>
@@ -618,9 +676,15 @@ export function InboxPage() {
                   <input
                     type="checkbox"
                     checked={aiAgentConfig.autoProcessPaymentClaim}
-                    onChange={(e) =>
-                      updateAiAgentConfig({ autoProcessPaymentClaim: e.target.checked })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      requestConfirm({
+                        title: 'Ubah Aturan Deteksi Klaim Bayar?',
+                        message: `Deteksi klaim transfer pembeli akan ${next ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                        confirmLabel: 'Ya, Simpan Aturan',
+                        onConfirm: () => updateAiAgentConfig({ autoProcessPaymentClaim: next }),
+                      });
+                    }}
                     className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
                   />
                   <span>Deteksi klaim bayar (Cek Admin)</span>
@@ -629,9 +693,15 @@ export function InboxPage() {
                   <input
                     type="checkbox"
                     checked={aiAgentConfig.autoParseSupplierStock}
-                    onChange={(e) =>
-                      updateAiAgentConfig({ autoParseSupplierStock: e.target.checked })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      requestConfirm({
+                        title: 'Ubah Aturan Deteksi Stok Supplier?',
+                        message: `Deteksi otomatis balasan stok supplier akan ${next ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                        confirmLabel: 'Ya, Simpan Aturan',
+                        onConfirm: () => updateAiAgentConfig({ autoParseSupplierStock: next }),
+                      });
+                    }}
                     className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
                   />
                   <span>Deteksi stok supplier</span>
@@ -640,9 +710,15 @@ export function InboxPage() {
                   <input
                     type="checkbox"
                     checked={aiAgentConfig.autoExtractTrackingNumber}
-                    onChange={(e) =>
-                      updateAiAgentConfig({ autoExtractTrackingNumber: e.target.checked })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      requestConfirm({
+                        title: 'Ubah Aturan Ekstrak Resi?',
+                        message: `Ekstraksi otomatis nomor resi dari WA supplier akan ${next ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                        confirmLabel: 'Ya, Simpan Aturan',
+                        onConfirm: () => updateAiAgentConfig({ autoExtractTrackingNumber: next }),
+                      });
+                    }}
                     className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
                   />
                   <span>Ekstrak resi supplier</span>
@@ -651,9 +727,16 @@ export function InboxPage() {
                   <input
                     type="checkbox"
                     checked={aiAgentConfig.autoCheckSupplierStockOnInquiry !== false}
-                    onChange={(e) =>
-                      updateAiAgentConfig({ autoCheckSupplierStockOnInquiry: e.target.checked })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      requestConfirm({
+                        title: 'Ubah Aturan Cek Stok Otomatis?',
+                        message: `Cek stok supplier otomatis via WA saat pembeli bertanya produk akan ${next ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                        confirmLabel: 'Ya, Simpan Aturan',
+                        onConfirm: () =>
+                          updateAiAgentConfig({ autoCheckSupplierStockOnInquiry: next }),
+                      });
+                    }}
                     className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
                   />
                   <span>Cek stok supplier otomatis via WA saat tanya produk</span>
@@ -662,9 +745,15 @@ export function InboxPage() {
                   <input
                     type="checkbox"
                     checked={aiAgentConfig.autoCreateOrderOnConfirm !== false}
-                    onChange={(e) =>
-                      updateAiAgentConfig({ autoCreateOrderOnConfirm: e.target.checked })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      requestConfirm({
+                        title: 'Ubah Aturan Buat Pesanan Otomatis?',
+                        message: `Pembuatan pesanan & invoice otomatis saat pembeli konfirmasi akan ${next ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                        confirmLabel: 'Ya, Simpan Aturan',
+                        onConfirm: () => updateAiAgentConfig({ autoCreateOrderOnConfirm: next }),
+                      });
+                    }}
                     className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
                   />
                   <span>Buat pesanan &amp; invoice otomatis saat konfirmasi</span>
@@ -709,13 +798,20 @@ export function InboxPage() {
               <Button
                 size="sm"
                 variant="ghost"
-                onClick={async () => {
-                  const synced = await syncInboundWebhooks();
-                  pushToast({
-                    title: synced > 0 ? `${synced} Pesan Masuk Disinkronkan` : 'Belum Ada Webhook Baru',
-                    variant: 'info',
-                  });
-                }}
+                onClick={() =>
+                  requestConfirm({
+                    title: 'Tarik & Sinkronkan Webhook Masuk?',
+                    message: 'Pesan webhook masuk terbaru dari gateway akan ditarik ke kotak masuk dan diproses Agen AI jika aktif.',
+                    confirmLabel: 'Ya, Tarik Webhook',
+                    onConfirm: async () => {
+                      const synced = await syncInboundWebhooks();
+                      pushToast({
+                        title: synced > 0 ? `${synced} Pesan Masuk Disinkronkan` : 'Belum Ada Webhook Baru',
+                        variant: 'info',
+                      });
+                    },
+                  })
+                }
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>Tarik Webhook Masuk</span>
@@ -820,7 +916,20 @@ export function InboxPage() {
                         variant={isConversationAiActive(aiAgentConfig, activeConv.id) ? 'secondary' : 'ghost'}
                         data-testid="toggle-ai-conv"
                         disabled={!aiAgentConfig.enabled}
-                        onClick={() => toggleConversationAi(activeConv.id)}
+                        onClick={() => {
+                          const convId = activeConv.id;
+                          const currentlyActive = isConversationAiActive(aiAgentConfig, convId);
+                          requestConfirm({
+                            title: currentlyActive
+                              ? `Matikan AI untuk Chat ${activeConv.customerName}?`
+                              : `Aktifkan AI untuk Chat ${activeConv.customerName}?`,
+                            message: currentlyActive
+                              ? 'Percakapan ini akan ditangani secara manual tanpa balasan otomatis AI.'
+                              : 'Agen AI akan kembali aktif merespons pesan masuk pada percakapan ini.',
+                            confirmLabel: currentlyActive ? 'Ya, Matikan AI Chat' : 'Ya, Aktifkan AI Chat',
+                            onConfirm: () => toggleConversationAi(convId),
+                          });
+                        }}
                       >
                         <Bot className="w-3.5 h-3.5 text-blue-500" />
                         <span>
@@ -1125,11 +1234,17 @@ export function InboxPage() {
                     <label className="block text-[11px] text-slate-400 mb-1">Prioritas</label>
                     <select
                       value={activeConv.priority}
-                      onChange={(e) =>
-                        updateConversationMeta(activeConv.id, {
-                          priority: e.target.value as 'LOW' | 'MEDIUM' | 'HIGH',
-                        })
-                      }
+                      onChange={(e) => {
+                        const convId = activeConv.id;
+                        const nextPriority = e.target.value as 'LOW' | 'MEDIUM' | 'HIGH';
+                        if (nextPriority === activeConv.priority) return;
+                        requestConfirm({
+                          title: 'Ubah Prioritas Percakapan?',
+                          message: `Prioritas chat ${activeConv.customerName} akan diubah menjadi ${formatPriorityLabel(nextPriority)}.`,
+                          confirmLabel: 'Ya, Ubah Prioritas',
+                          onConfirm: () => updateConversationMeta(convId, { priority: nextPriority }),
+                        });
+                      }}
                       className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                     >
                       <option value="LOW">Rendah</option>
@@ -1141,9 +1256,18 @@ export function InboxPage() {
                     <label className="block text-[11px] text-slate-400 mb-1">Penanggung Jawab</label>
                     <select
                       value={activeConv.assignedTo}
-                      onChange={(e) =>
-                        updateConversationMeta(activeConv.id, { assignedTo: e.target.value })
-                      }
+                      onChange={(e) => {
+                        const convId = activeConv.id;
+                        const nextAssignee = e.target.value;
+                        if (nextAssignee === activeConv.assignedTo) return;
+                        requestConfirm({
+                          title: 'Ubah Penanggung Jawab Chat?',
+                          message: `Penanggung jawab chat ${activeConv.customerName} akan dialihkan ke ${nextAssignee}.`,
+                          confirmLabel: 'Ya, Alihkan PIC',
+                          onConfirm: () =>
+                            updateConversationMeta(convId, { assignedTo: nextAssignee }),
+                        });
+                      }}
                       className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                     >
                       {teamMembers.map((tm) => (
@@ -1157,11 +1281,18 @@ export function InboxPage() {
                     <label className="block text-[11px] text-slate-400 mb-1">Status Follow-Up</label>
                     <select
                       value={activeConv.followUpStatus}
-                      onChange={(e) =>
-                        updateConversationMeta(activeConv.id, {
-                          followUpStatus: e.target.value as 'OPEN' | 'WAITING_CUSTOMER' | 'RESOLVED',
-                        })
-                      }
+                      onChange={(e) => {
+                        const convId = activeConv.id;
+                        const nextFollowUp = e.target.value as 'OPEN' | 'WAITING_CUSTOMER' | 'RESOLVED';
+                        if (nextFollowUp === activeConv.followUpStatus) return;
+                        requestConfirm({
+                          title: 'Ubah Status Follow-Up?',
+                          message: `Status tindak lanjut percakapan ${activeConv.customerName} akan diperbarui.`,
+                          confirmLabel: 'Ya, Ubah Status',
+                          onConfirm: () =>
+                            updateConversationMeta(convId, { followUpStatus: nextFollowUp }),
+                        });
+                      }}
                       className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                     >
                       <option value="OPEN">Perlu Dibalas</option>
@@ -1290,7 +1421,18 @@ export function InboxPage() {
             <Button
               size="sm"
               variant={aiAgentConfig.enabled ? 'primary' : 'secondary'}
-              onClick={() => toggleAiAgentGlobal(!aiAgentConfig.enabled)}
+              onClick={() => {
+                const nextEnabled = !aiAgentConfig.enabled;
+                requestConfirm({
+                  title: nextEnabled ? 'Aktifkan Agen AI Chat Global?' : 'Nonaktifkan Agen AI Chat Global?',
+                  message: nextEnabled
+                    ? 'Agen AI akan memproses pesan masuk pembeli & supplier sesuai aturan aktif.'
+                    : 'Balasan otomatis & deteksi intent Agen AI di seluruh percakapan akan dihentikan.',
+                  confirmLabel: nextEnabled ? 'Ya, Aktifkan AI' : 'Ya, Nonaktifkan AI',
+                  danger: !nextEnabled,
+                  onConfirm: () => toggleAiAgentGlobal(nextEnabled),
+                });
+              }}
             >
               <Bot className="w-3.5 h-3.5" />
               <span>{aiAgentConfig.enabled ? 'Agen AI Aktif' : 'Agen AI Nonaktif'}</span>
@@ -1359,11 +1501,17 @@ export function InboxPage() {
                                 disabled={!perms.canConfirmPaymentClaim}
                                 data-testid={`ai-log-confirm-${linkedOrder.orderNumber}`}
                                 onClick={() =>
-                                  confirmCustomerPaymentClaim(
-                                    linkedOrder.id,
-                                    true,
-                                    'Mutasi pembayaran disahkan Admin melalui Log Agen AI.'
-                                  )
+                                  requestConfirm({
+                                    title: `Sahkan Lunas ${linkedOrder.orderNumber}?`,
+                                    message: `Klaim pembayaran senilai ${formatIDR(linkedOrder.totalOrderValue)} atas nama ${linkedOrder.customerName} akan disahkan lunas dan dicatat ke mutasi keuangan.`,
+                                    confirmLabel: 'Ya, Sahkan Lunas',
+                                    onConfirm: () =>
+                                      confirmCustomerPaymentClaim(
+                                        linkedOrder.id,
+                                        true,
+                                        'Mutasi pembayaran disahkan Admin melalui Log Agen AI.'
+                                      ),
+                                  })
                                 }
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1378,11 +1526,18 @@ export function InboxPage() {
                                   size="sm"
                                   variant="danger"
                                   onClick={() =>
-                                    confirmCustomerPaymentClaim(
-                                      linkedOrder.id,
-                                      false,
-                                      'Klaim pembayaran ditolak Admin.'
-                                    )
+                                    requestConfirm({
+                                      title: `Tolak Klaim Pembayaran ${linkedOrder.orderNumber}?`,
+                                      message: `Klaim transfer untuk pesanan ${linkedOrder.orderNumber} akan ditolak dan ditandai belum terverifikasi.`,
+                                      confirmLabel: 'Ya, Tolak Klaim',
+                                      danger: true,
+                                      onConfirm: () =>
+                                        confirmCustomerPaymentClaim(
+                                          linkedOrder.id,
+                                          false,
+                                          'Klaim pembayaran ditolak Admin.'
+                                        ),
+                                    })
                                   }
                                 >
                                   <span>Tolak Klaim</span>
@@ -1448,13 +1603,20 @@ export function InboxPage() {
             <Button
               size="sm"
               variant="secondary"
-              onClick={async () => {
-                const count = await syncInboundWebhooks();
-                pushToast({
-                  title: count > 0 ? `${count} Balasan Webhook Ditarik` : 'Semua Webhook Sudah Terbaru',
-                  variant: 'info',
-                });
-              }}
+              onClick={() =>
+                requestConfirm({
+                  title: 'Sinkronkan Webhook Masuk?',
+                  message: 'Webhook pesan masuk terbaru akan ditarik ke riwayat komunikasi dan diproses bila relevan.',
+                  confirmLabel: 'Ya, Sinkronkan',
+                  onConfirm: async () => {
+                    const count = await syncInboundWebhooks();
+                    pushToast({
+                      title: count > 0 ? `${count} Balasan Webhook Ditarik` : 'Semua Webhook Sudah Terbaru',
+                      variant: 'info',
+                    });
+                  },
+                })
+              }
             >
               <RefreshCw className="w-3.5 h-3.5" />
               <span>Sinkronkan Webhook</span>
@@ -1530,9 +1692,16 @@ export function InboxPage() {
                     type="radio"
                     name="wa-provider"
                     checked={communicationConfig.activeWhatsappProvider === 'fonnte'}
-                    onChange={() =>
-                      updateCommunicationConfig({ activeWhatsappProvider: 'fonnte' })
-                    }
+                    onChange={() => {
+                      if (communicationConfig.activeWhatsappProvider === 'fonnte') return;
+                      requestConfirm({
+                        title: 'Ganti Provider ke Fonnte WA Gateway?',
+                        message: 'Semua pengiriman pesan WhatsApp berikutnya akan dialihkan ke Fonnte WA Gateway.',
+                        confirmLabel: 'Ya, Aktifkan Fonnte',
+                        onConfirm: () =>
+                          updateCommunicationConfig({ activeWhatsappProvider: 'fonnte' }),
+                      });
+                    }}
                     className="mt-0.5"
                   />
                   <div>
@@ -1550,9 +1719,18 @@ export function InboxPage() {
                     type="radio"
                     name="wa-provider"
                     checked={communicationConfig.activeWhatsappProvider === 'whatsapp_cloud_api'}
-                    onChange={() =>
-                      updateCommunicationConfig({ activeWhatsappProvider: 'whatsapp_cloud_api' })
-                    }
+                    onChange={() => {
+                      if (communicationConfig.activeWhatsappProvider === 'whatsapp_cloud_api') return;
+                      requestConfirm({
+                        title: 'Ganti Provider ke WhatsApp Business Cloud API?',
+                        message: 'Semua pengiriman pesan WhatsApp berikutnya akan diarahkan ke Meta Cloud API.',
+                        confirmLabel: 'Ya, Aktifkan WA Cloud API',
+                        onConfirm: () =>
+                          updateCommunicationConfig({
+                            activeWhatsappProvider: 'whatsapp_cloud_api',
+                          }),
+                      });
+                    }}
                     className="mt-0.5"
                   />
                   <div>
@@ -1574,11 +1752,16 @@ export function InboxPage() {
                   <input
                     type="checkbox"
                     checked={communicationConfig.autoNotifyBuyerOnShipped}
-                    onChange={(e) =>
-                      updateCommunicationConfig({
-                        autoNotifyBuyerOnShipped: e.target.checked,
-                      })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      requestConfirm({
+                        title: 'Ubah Pengaturan Notifikasi Resi?',
+                        message: `Persiapan notifikasi WA otomatis saat resi terbit akan ${next ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                        confirmLabel: 'Ya, Simpan Pengaturan',
+                        onConfirm: () =>
+                          updateCommunicationConfig({ autoNotifyBuyerOnShipped: next }),
+                      });
+                    }}
                     className="w-4 h-4 rounded border-slate-300 text-blue-600"
                   />
                   <span>Siapkan notifikasi WhatsApp otomatis saat resi pengiriman diterbitkan</span>
@@ -1587,11 +1770,16 @@ export function InboxPage() {
                   <input
                     type="checkbox"
                     checked={communicationConfig.autoNotifyBuyerOnOrderCreated}
-                    onChange={(e) =>
-                      updateCommunicationConfig({
-                        autoNotifyBuyerOnOrderCreated: e.target.checked,
-                      })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      requestConfirm({
+                        title: 'Ubah Pengaturan Invoice Awal?',
+                        message: `Persiapan kirim invoice awal ke pembeli saat pesanan masuk akan ${next ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                        confirmLabel: 'Ya, Simpan Pengaturan',
+                        onConfirm: () =>
+                          updateCommunicationConfig({ autoNotifyBuyerOnOrderCreated: next }),
+                      });
+                    }}
                     className="w-4 h-4 rounded border-slate-300 text-blue-600"
                   />
                   <span>Siapkan kirim invoice awal ke pembeli saat pesanan baru masuk</span>
@@ -1600,11 +1788,16 @@ export function InboxPage() {
                   <input
                     type="checkbox"
                     checked={communicationConfig.autoNotifySupplierOnPoCreated}
-                    onChange={(e) =>
-                      updateCommunicationConfig({
-                        autoNotifySupplierOnPoCreated: e.target.checked,
-                      })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      requestConfirm({
+                        title: 'Ubah Pengaturan Template PO Supplier?',
+                        message: `Template kirim PO & label dropship ke WhatsApp Supplier akan ${next ? 'diaktifkan' : 'dinonaktifkan'}.`,
+                        confirmLabel: 'Ya, Simpan Pengaturan',
+                        onConfirm: () =>
+                          updateCommunicationConfig({ autoNotifySupplierOnPoCreated: next }),
+                      });
+                    }}
                     className="w-4 h-4 rounded border-slate-300 text-blue-600"
                   />
                   <span>Aktifkan template kirim PO & label dropship ke WhatsApp Supplier</span>

@@ -49,38 +49,10 @@ export function OrderProgressModal() {
             ? `${activeOrder.channelType} · ${activeOrder.customerName} · ${formatDateID(activeOrder.orderDate, true)}`
             : undefined
         }
-        maxWidth="max-w-4xl"
+        maxWidth="max-w-5xl"
       >
         {activeOrder && (
-          <div className="space-y-4" data-testid="order-progress-modal">
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                Pantau progres 9 tahap pesanan dan jalankan kontrol operasional langkah demi langkah pada Wizard.
-              </span>
-              <div className="flex items-center gap-2 shrink-0">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => setInvoiceOpen(true)}
-                >
-                  <FileText className="w-3.5 h-3.5" />
-                  <span>Invoice</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  data-testid="open-detail-from-progress"
-                  onClick={() => {
-                    const id = activeOrder.id;
-                    setSelectedProgressOrderId(null);
-                    setSelectedOrderId(id);
-                  }}
-                >
-                  <span>Lihat Detail Pesanan</span>
-                </Button>
-              </div>
-            </div>
-
+          <div className="space-y-3" data-testid="order-progress-modal">
             <SingleOrderProgress2D
               order={activeOrder}
               suppliers={bizSuppliers}
@@ -93,6 +65,30 @@ export function OrderProgressModal() {
               }}
               onOpenInvoice={() => setInvoiceOpen(true)}
               onLaunchWa={(ctx) => setWaModalCtx(ctx)}
+              headerActions={
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setInvoiceOpen(true)}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>Invoice</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="open-detail-from-progress"
+                    onClick={() => {
+                      const id = activeOrder.id;
+                      setSelectedProgressOrderId(null);
+                      setSelectedOrderId(id);
+                    }}
+                  >
+                    <span>Lihat Detail Pesanan</span>
+                  </Button>
+                </div>
+              }
             />
           </div>
         )}

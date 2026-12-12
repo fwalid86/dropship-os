@@ -144,12 +144,12 @@ const products: Product[] = [
   },
 ];
 
-test('auto-releases paid prepaid gateway order from NEW to VERIFIED', () => {
+test('auto-releases paid prepaid gateway order from VERIFICATION to VERIFIED', () => {
   const customer = makeCustomer();
   const order = makeOrder({
     paymentMethod: 'QRIS_EWALLET',
     paymentStatus: 'PAID',
-    fulfillmentStatus: 'NEW',
+    fulfillmentStatus: 'VERIFICATION',
   });
 
   const decision = evaluateSingleOrderAutomation({
@@ -163,7 +163,7 @@ test('auto-releases paid prepaid gateway order from NEW to VERIFIED', () => {
 
   assert.ok(decision);
   assert.equal(decision.actionKind, 'AUTO_PREPAID_RELEASE');
-  assert.equal(decision.intermediateStatus, 'VERIFICATION');
+  assert.equal(decision.intermediateStatus, undefined);
   assert.equal(decision.nextStatus, 'VERIFIED');
   assert.equal(decision.markChecks.includes('payment'), true);
 });

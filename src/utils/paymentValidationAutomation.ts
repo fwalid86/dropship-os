@@ -330,10 +330,6 @@ export function evaluateSingleOrderAutomation(params: {
       orderId: order.id,
       orderNumber: order.orderNumber,
       actionKind: 'AUTO_PREPAID_RELEASE',
-      intermediateStatus:
-        order.fulfillmentStatus === 'NEW' && targetStatus === 'VERIFIED'
-          ? 'VERIFICATION'
-          : undefined,
       nextStatus: targetStatus,
       markChecks: Array.from(new Set<VerificationCheckKey>([...passingKeys, 'payment'])),
       setCodVerified: false,
@@ -371,10 +367,6 @@ export function evaluateSingleOrderAutomation(params: {
       orderId: order.id,
       orderNumber: order.orderNumber,
       actionKind: 'AUTO_COD_LOW_APPROVE',
-      intermediateStatus:
-        order.fulfillmentStatus === 'NEW' && targetStatus === 'VERIFIED'
-          ? 'VERIFICATION'
-          : undefined,
       nextStatus: targetStatus,
       markChecks: nextChecks,
       setCodVerified: true,

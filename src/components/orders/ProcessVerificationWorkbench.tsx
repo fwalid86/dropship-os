@@ -35,6 +35,7 @@ import {
   VERIFICATION_PROCESS_LIST,
   VerificationProcessKey,
 } from '../../utils/paymentValidationAutomation';
+import { requestConfirm } from '../../stores/useConfirmStore';
 import { Button, EmptyState, OrderStatusText, Surface } from '../ui/Primitives';
 
 interface ProcessVerificationWorkbenchProps {
@@ -272,7 +273,14 @@ export function ProcessVerificationWorkbench({
               size="sm"
               variant={eligibleAutoDecisions.length > 0 ? 'primary' : 'secondary'}
               disabled={eligibleAutoDecisions.length === 0}
-              onClick={() => onRunProcessAutomation(activeProcessMeta.key)}
+              onClick={() =>
+                requestConfirm({
+                  title: 'Jalankan Otomasi Verifikasi',
+                  message: `Jalankan otomasi tahap "${activeProcessMeta.shortLabel}" pada ${eligibleAutoDecisions.length} pesanan yang memenuhi syarat?`,
+                  confirmLabel: 'Ya, Jalankan Otomasi',
+                  onConfirm: () => onRunProcessAutomation(activeProcessMeta.key),
+                })
+              }
             >
               <Bot className="w-3.5 h-3.5" />
               <span>
@@ -378,13 +386,19 @@ export function ProcessVerificationWorkbench({
                           <Button
                             size="sm"
                             onClick={() =>
-                              onUpdatePaymentValidation(order.id, {
-                                paymentStatus: 'PAID',
-                                paymentReference:
-                                  order.paymentReference || `GW-${order.orderNumber.slice(-4)}`,
-                                markPaymentCheckDone: true,
-                                advanceToVerified: true,
-                                note: `Verifikasi Gateway ${PAYMENT_METHOD_META[ev.paymentMethod].shortLabel} terkonfirmasi otomatis -> Rilis Terverifikasi`,
+                              requestConfirm({
+                                title: 'Verifikasi Gateway & Rilis PO',
+                                message: `Konfirmasi pembayaran gateway pesanan ${order.orderNumber} sudah valid dan rilis pesanan ke antrean PO supplier?`,
+                                confirmLabel: 'Ya, Rilis PO',
+                                onConfirm: () =>
+                                  onUpdatePaymentValidation(order.id, {
+                                    paymentStatus: 'PAID',
+                                    paymentReference:
+                                      order.paymentReference || `GW-${order.orderNumber.slice(-4)}`,
+                                    markPaymentCheckDone: true,
+                                    advanceToVerified: true,
+                                    note: `Verifikasi Gateway ${PAYMENT_METHOD_META[ev.paymentMethod].shortLabel} terkonfirmasi otomatis -> Rilis Terverifikasi`,
+                                  }),
                               })
                             }
                           >
@@ -395,12 +409,18 @@ export function ProcessVerificationWorkbench({
                           <Button
                             size="sm"
                             onClick={() =>
-                              onUpdatePaymentValidation(order.id, {
-                                paymentStatus: 'PAID',
-                                paymentReference: `SYNC-GW-${order.orderNumber.slice(-4)}`,
-                                markPaymentCheckDone: true,
-                                advanceToVerified: true,
-                                note: 'Sinkronisasi gateway berhasil -> Status berubah menjadi PAID',
+                              requestConfirm({
+                                title: 'Konfirmasi Status Lunas',
+                                message: `Tandai pembayaran gateway pesanan ${order.orderNumber} sebagai LUNAS dan rilis ke tahap Terverifikasi?`,
+                                confirmLabel: 'Ya, Konfirmasi Lunas',
+                                onConfirm: () =>
+                                  onUpdatePaymentValidation(order.id, {
+                                    paymentStatus: 'PAID',
+                                    paymentReference: `SYNC-GW-${order.orderNumber.slice(-4)}`,
+                                    markPaymentCheckDone: true,
+                                    advanceToVerified: true,
+                                    note: 'Sinkronisasi gateway berhasil -> Status berubah menjadi PAID',
+                                  }),
                               })
                             }
                           >
@@ -532,11 +552,18 @@ export function ProcessVerificationWorkbench({
                             size="sm"
                             variant="danger"
                             onClick={() =>
-                              onAdvanceOrderStatus(
-                                order.id,
-                                'CANCELLED',
-                                'Transfer belum masuk / bukti tidak valid setelah pemeriksaan mutasi'
-                              )
+                              requestConfirm({
+                                title: 'Tolak & Batalkan Pesanan',
+                                message: `Tolak bukti pembayaran dan batalkan pesanan ${order.orderNumber}?`,
+                                confirmLabel: 'Ya, Tolak & Batalkan',
+                                danger: true,
+                                onConfirm: () =>
+                                  onAdvanceOrderStatus(
+                                    order.id,
+                                    'CANCELLED',
+                                    'Transfer belum masuk / bukti tidak valid setelah pemeriksaan mutasi'
+                                  ),
+                              })
                             }
                           >
                             <XCircle className="w-3.5 h-3.5" />
@@ -560,13 +587,20 @@ export function ProcessVerificationWorkbench({
                               const refCode =
                                 mutDraft.reference.trim() ||
                                 `${mutDraft.bankAccount.split(' ')[0]}-${order.orderNumber.slice(-4)}`;
-                              onUpdatePaymentValidation(order.id, {
-                                paymentStatus: 'PAID',
-                                paymentMethod: 'TRANSFER_BANK',
-                                paymentReference: refCode,
-                                markPaymentCheckDone: true,
-                                advanceToVerified: true,
-                                note: `Mutasi ${mutDraft.bankAccount} cocok (${refCode}) -> Rilis Terverifikasi`,
+                              const bankAcc = mutDraft.bankAccount;
+                              requestConfirm({
+                                title: 'Cocokkan Mutasi & Rilis Pesanan',
+                                message: `Konfirmasi mutasi ${bankAcc} (${refCode}) untuk pesanan ${order.orderNumber} sudah masuk dan rilis ke PO?`,
+                                confirmLabel: 'Ya, Sahkan Mutasi',
+                                onConfirm: () =>
+                                  onUpdatePaymentValidation(order.id, {
+                                    paymentStatus: 'PAID',
+                                    paymentMethod: 'TRANSFER_BANK',
+                                    paymentReference: refCode,
+                                    markPaymentCheckDone: true,
+                                    advanceToVerified: true,
+                                    note: `Mutasi ${bankAcc} cocok (${refCode}) -> Rilis Terverifikasi`,
+                                  }),
                               });
                             }}
                           >
@@ -626,11 +660,17 @@ export function ProcessVerificationWorkbench({
                         <Button
                           size="sm"
                           onClick={() =>
-                            onUpdatePaymentValidation(order.id, {
-                              codVerified: true,
-                              markPaymentCheckDone: true,
-                              advanceToVerified: true,
-                              note: `Auto-Approve COD Risiko Rendah (${ev.riskScore}/100) + WA pengingat dikirim`,
+                            requestConfirm({
+                              title: 'Setujui COD Risiko Rendah',
+                              message: `Setujui pengiriman COD pesanan ${order.orderNumber} (Skor ${ev.riskScore}/100) dan rilis ke tahap Terverifikasi?`,
+                              confirmLabel: 'Ya, Setujui COD',
+                              onConfirm: () =>
+                                onUpdatePaymentValidation(order.id, {
+                                  codVerified: true,
+                                  markPaymentCheckDone: true,
+                                  advanceToVerified: true,
+                                  note: `Auto-Approve COD Risiko Rendah (${ev.riskScore}/100) + WA pengingat dikirim`,
+                                }),
                             })
                           }
                         >
@@ -735,11 +775,18 @@ export function ProcessVerificationWorkbench({
                           size="sm"
                           variant="danger"
                           onClick={() =>
-                            onAdvanceOrderStatus(
-                              order.id,
-                              'CANCELLED',
-                              'Pembeli COD Risiko Sedang tidak merespons konfirmasi WA dalam batas SLA'
-                            )
+                            requestConfirm({
+                              title: 'Batalkan COD (No-Respon)',
+                              message: `Batalkan pesanan ${order.orderNumber} karena pembeli COD Risiko Sedang tidak merespons konfirmasi WhatsApp?`,
+                              confirmLabel: 'Ya, Batalkan Pesanan',
+                              danger: true,
+                              onConfirm: () =>
+                                onAdvanceOrderStatus(
+                                  order.id,
+                                  'CANCELLED',
+                                  'Pembeli COD Risiko Sedang tidak merespons konfirmasi WA dalam batas SLA'
+                                ),
+                            })
                           }
                         >
                           <span>No-Respon (&gt;12 Jam) · Batalkan</span>
@@ -755,14 +802,21 @@ export function ProcessVerificationWorkbench({
                               }));
                               return;
                             }
-                            onUpdatePaymentValidation(order.id, {
-                              codVerified: true,
-                              markPaymentCheckDone: true,
-                              advanceToVerified: true,
-                              shippingAddressNote: medDraft.landmarkNote,
-                              note: medDraft.landmarkNote.trim()
-                                ? `WA terkonfirmasi SIAP TERIMA + patokan: ${medDraft.landmarkNote.trim()}`
-                                : 'WA dua arah terkonfirmasi (SIAP TERIMA & patokan jelas)',
+                            const landmark = medDraft.landmarkNote;
+                            requestConfirm({
+                              title: 'Loloskan COD Risiko Sedang',
+                              message: `Konfirmasi pembeli pesanan ${order.orderNumber} sudah siap terima dan rilis pesanan ke antrean PO?`,
+                              confirmLabel: 'Ya, Loloskan COD',
+                              onConfirm: () =>
+                                onUpdatePaymentValidation(order.id, {
+                                  codVerified: true,
+                                  markPaymentCheckDone: true,
+                                  advanceToVerified: true,
+                                  shippingAddressNote: landmark,
+                                  note: landmark.trim()
+                                    ? `WA terkonfirmasi SIAP TERIMA + patokan: ${landmark.trim()}`
+                                    : 'WA dua arah terkonfirmasi (SIAP TERIMA & patokan jelas)',
+                                }),
                             });
                           }}
                         >
@@ -856,11 +910,18 @@ export function ProcessVerificationWorkbench({
                           size="sm"
                           variant="danger"
                           onClick={() =>
-                            onAdvanceOrderStatus(
-                              order.id,
-                              'CANCELLED',
-                              'COD Risiko Tinggi dibatalkan aman karena pembeli menolak DP / transfer'
-                            )
+                            requestConfirm({
+                              title: 'Batalkan COD Risiko Tinggi',
+                              message: `Batalkan aman pesanan COD Risiko Tinggi ${order.orderNumber} karena pembeli menolak DP atau transfer?`,
+                              confirmLabel: 'Ya, Batalkan Aman',
+                              danger: true,
+                              onConfirm: () =>
+                                onAdvanceOrderStatus(
+                                  order.id,
+                                  'CANCELLED',
+                                  'COD Risiko Tinggi dibatalkan aman karena pembeli menolak DP / transfer'
+                                ),
+                            })
                           }
                         >
                           <span>Batalkan Aman (0 Rugi)</span>
@@ -869,13 +930,19 @@ export function ProcessVerificationWorkbench({
                           size="sm"
                           variant="secondary"
                           onClick={() =>
-                            onUpdatePaymentValidation(order.id, {
-                              paymentStatus: 'PAID',
-                              paymentMethod: 'QRIS_EWALLET',
-                              paymentReference: `SWITCH-QRIS-${order.orderNumber.slice(-4)}`,
-                              markPaymentCheckDone: true,
-                              advanceToVerified: true,
-                              note: 'Berhasil dialihkan dari COD Risiko Tinggi ke lunas QRIS',
+                            requestConfirm({
+                              title: 'Alihkan ke Pembayaran Non-COD',
+                              message: `Alihkan pesanan ${order.orderNumber} menjadi Lunas Non-COD (QRIS) dan rilis ke PO?`,
+                              confirmLabel: 'Ya, Alihkan & Rilis',
+                              onConfirm: () =>
+                                onUpdatePaymentValidation(order.id, {
+                                  paymentStatus: 'PAID',
+                                  paymentMethod: 'QRIS_EWALLET',
+                                  paymentReference: `SWITCH-QRIS-${order.orderNumber.slice(-4)}`,
+                                  markPaymentCheckDone: true,
+                                  advanceToVerified: true,
+                                  note: 'Berhasil dialihkan dari COD Risiko Tinggi ke lunas QRIS',
+                                }),
                             })
                           }
                         >
@@ -883,16 +950,23 @@ export function ProcessVerificationWorkbench({
                         </Button>
                         <Button
                           size="sm"
-                          onClick={() =>
-                            onUpdatePaymentValidation(order.id, {
-                              paymentStatus: 'PARTIAL',
-                              downPaymentAmount: dpValue,
-                              codVerified: true,
-                              markPaymentCheckDone: true,
-                              advanceToVerified: true,
-                              note: `DP keamanan COD ${formatIDR(dpValue)} masuk -> Lolos verifikasi`,
-                            })
-                          }
+                          onClick={() => {
+                            const dpAmount = dpValue;
+                            requestConfirm({
+                              title: 'Catat DP Keamanan & Rilis PO',
+                              message: `Catat DP keamanan sebesar ${formatIDR(dpAmount)} untuk pesanan ${order.orderNumber} dan rilis ke PO?`,
+                              confirmLabel: 'Ya, Catat DP & Rilis',
+                              onConfirm: () =>
+                                onUpdatePaymentValidation(order.id, {
+                                  paymentStatus: 'PARTIAL',
+                                  downPaymentAmount: dpAmount,
+                                  codVerified: true,
+                                  markPaymentCheckDone: true,
+                                  advanceToVerified: true,
+                                  note: `DP keamanan COD ${formatIDR(dpAmount)} masuk -> Lolos verifikasi`,
+                                }),
+                            });
+                          }}
                         >
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           <span>Catat DP & Rilis PO</span>
@@ -938,11 +1012,18 @@ export function ProcessVerificationWorkbench({
                           size="sm"
                           variant="danger"
                           onClick={() =>
-                            onAdvanceOrderStatus(
-                              order.id,
-                              'CANCELLED',
-                              `Order expired melewati batas tahan pembayaran (${ageHours} jam)`
-                            )
+                            requestConfirm({
+                              title: 'Batalkan Order Expired',
+                              message: `Batalkan aman pesanan ${order.orderNumber} karena pembayaran telah melewati batas tahan (${ageHours} jam)?`,
+                              confirmLabel: 'Ya, Batalkan Order',
+                              danger: true,
+                              onConfirm: () =>
+                                onAdvanceOrderStatus(
+                                  order.id,
+                                  'CANCELLED',
+                                  `Order expired melewati batas tahan pembayaran (${ageHours} jam)`
+                                ),
+                            })
                           }
                         >
                           <span>Batalkan Aman (Expired)</span>
@@ -950,11 +1031,17 @@ export function ProcessVerificationWorkbench({
                         <Button
                           size="sm"
                           onClick={() =>
-                            onUpdatePaymentValidation(order.id, {
-                              paymentStatus: 'PAID',
-                              markPaymentCheckDone: true,
-                              advanceToVerified: true,
-                              note: 'Pembayaran susulan terkonfirmasi sebelum kadaluarsa',
+                            requestConfirm({
+                              title: 'Konfirmasi Pembayaran Susulan Lunas',
+                              message: `Tandai pesanan ${order.orderNumber} sudah lunas dan rilis ke antrean PO?`,
+                              confirmLabel: 'Ya, Konfirmasi Lunas',
+                              onConfirm: () =>
+                                onUpdatePaymentValidation(order.id, {
+                                  paymentStatus: 'PAID',
+                                  markPaymentCheckDone: true,
+                                  advanceToVerified: true,
+                                  note: 'Pembayaran susulan terkonfirmasi sebelum kadaluarsa',
+                                }),
                             })
                           }
                         >
@@ -1002,11 +1089,18 @@ export function ProcessVerificationWorkbench({
                             size="sm"
                             variant="danger"
                             onClick={() =>
-                              onAdvanceOrderStatus(
-                                order.id,
-                                'FAILED DELIVERY',
-                                'Kurir melaporkan penerima tidak di tempat / menolak paket COD'
-                              )
+                              requestConfirm({
+                                title: 'Laporkan Gagal Kirim / RTS',
+                                message: `Ubah status pesanan ${order.orderNumber} menjadi Gagal Kirim (RTS)?`,
+                                confirmLabel: 'Ya, Laporkan RTS',
+                                danger: true,
+                                onConfirm: () =>
+                                  onAdvanceOrderStatus(
+                                    order.id,
+                                    'FAILED DELIVERY',
+                                    'Kurir melaporkan penerima tidak di tempat / menolak paket COD'
+                                  ),
+                              })
                             }
                           >
                             <span>Laporkan Gagal Kirim / RTS</span>
@@ -1017,11 +1111,18 @@ export function ProcessVerificationWorkbench({
                             size="sm"
                             variant="danger"
                             onClick={() =>
-                              onAdvanceOrderStatus(
-                                order.id,
-                                'RETURNED',
-                                'Paket COD kembali ke gudang supplier (RTS final)'
-                              )
+                              requestConfirm({
+                                title: 'Tandai Paket Retur (RTS)',
+                                message: `Ubah status pesanan ${order.orderNumber} menjadi Diretur ke gudang supplier?`,
+                                confirmLabel: 'Ya, Tandai Retur',
+                                danger: true,
+                                onConfirm: () =>
+                                  onAdvanceOrderStatus(
+                                    order.id,
+                                    'RETURNED',
+                                    'Paket COD kembali ke gudang supplier (RTS final)'
+                                  ),
+                              })
                             }
                           >
                             <span>Tandai Paket Retur (RTS)</span>
@@ -1032,13 +1133,19 @@ export function ProcessVerificationWorkbench({
                             <Button
                               size="sm"
                               onClick={() =>
-                                onUpdatePaymentValidation(order.id, {
-                                  paymentStatus: 'PAID',
-                                  paymentReference: `REMIT-${order.trackingNumber || order.orderNumber.slice(-4)}`,
-                                  markPaymentCheckDone: true,
-                                  note: `Settlement COD cair dari ${order.shippingProvider} sebesar ${formatIDR(
-                                    order.totalOrderValue - ev.estimatedCodFee
-                                  )}`,
+                                requestConfirm({
+                                  title: 'Catat Dana COD Cair (Settled)',
+                                  message: `Konfirmasi pencairan dana COD pesanan ${order.orderNumber} sebesar ${formatIDR(order.totalOrderValue - ev.estimatedCodFee)} sudah diterima?`,
+                                  confirmLabel: 'Ya, Catat Lunas',
+                                  onConfirm: () =>
+                                    onUpdatePaymentValidation(order.id, {
+                                      paymentStatus: 'PAID',
+                                      paymentReference: `REMIT-${order.trackingNumber || order.orderNumber.slice(-4)}`,
+                                      markPaymentCheckDone: true,
+                                      note: `Settlement COD cair dari ${order.shippingProvider} sebesar ${formatIDR(
+                                        order.totalOrderValue - ev.estimatedCodFee
+                                      )}`,
+                                    }),
                                 })
                               }
                             >

@@ -72,7 +72,6 @@ export function calculateUnitEconomics(params: {
 }
 
 export const ORDER_WORKFLOW_SEQUENCE: OrderStatus[] = [
-  'NEW',
   'VERIFICATION',
   'VERIFIED',
   'WAITING FOR SUPPLIER',
@@ -92,26 +91,27 @@ const EXTRA_STATES: OrderStatus[] = [
 ];
 
 export function getNextAllowedStatuses(current: OrderStatus): OrderStatus[] {
-  const idx = ORDER_WORKFLOW_SEQUENCE.indexOf(current);
+  const effective: OrderStatus = current === 'NEW' ? 'VERIFICATION' : current;
+  const idx = ORDER_WORKFLOW_SEQUENCE.indexOf(effective);
   const allowed: OrderStatus[] = [];
 
   if (idx >= 0 && idx < ORDER_WORKFLOW_SEQUENCE.length - 1) {
     allowed.push(ORDER_WORKFLOW_SEQUENCE[idx + 1]);
   }
 
-  if (current === 'NEW' || current === 'VERIFICATION' || current === 'VERIFIED' || current === 'WAITING FOR SUPPLIER') {
+  if (effective === 'VERIFICATION' || effective === 'VERIFIED' || effective === 'WAITING FOR SUPPLIER') {
     allowed.push('CANCELLED');
   }
-  if (current === 'SHIPPED') {
+  if (effective === 'SHIPPED') {
     allowed.push('FAILED DELIVERY');
   }
-  if (current === 'DELIVERED' || current === 'FAILED DELIVERY') {
+  if (effective === 'DELIVERED' || effective === 'FAILED DELIVERY') {
     allowed.push('RETURNED', 'DISPUTED');
   }
-  if (current === 'RETURNED' || current === 'DISPUTED' || current === 'CANCELLED') {
+  if (effective === 'RETURNED' || effective === 'DISPUTED' || effective === 'CANCELLED') {
     allowed.push('REFUNDED');
   }
-  if (current === 'FAILED DELIVERY') {
+  if (effective === 'FAILED DELIVERY') {
     allowed.push('SHIPPED');
   }
 
@@ -140,29 +140,33 @@ export function resolveLastSequentialStage(
   current: OrderStatus,
   statusHistory?: Order['statusHistory']
 ): OrderStatus {
-  if (ORDER_WORKFLOW_SEQUENCE.includes(current)) {
-    return current;
+  const effective: OrderStatus = current === 'NEW' ? 'VERIFICATION' : current;
+  if (ORDER_WORKFLOW_SEQUENCE.includes(effective)) {
+    return effective;
   }
   if (statusHistory && statusHistory.length > 0) {
     for (let i = statusHistory.length - 1; i >= 0; i -= 1) {
       const h = statusHistory[i];
-      if (ORDER_WORKFLOW_SEQUENCE.includes(h.toStatus)) return h.toStatus;
-      if (h.fromStatus && ORDER_WORKFLOW_SEQUENCE.includes(h.fromStatus)) return h.fromStatus;
+      const toStatus = h.toStatus === 'NEW' ? 'VERIFICATION' : h.toStatus;
+      if (ORDER_WORKFLOW_SEQUENCE.includes(toStatus)) return toStatus;
+      const fromStatus = h.fromStatus === 'NEW' ? 'VERIFICATION' : h.fromStatus;
+      if (fromStatus && ORDER_WORKFLOW_SEQUENCE.includes(fromStatus)) return fromStatus;
     }
   }
-  if (current === 'FAILED DELIVERY') return 'SHIPPED';
-  if (current === 'RETURNED' || current === 'DISPUTED') return 'DELIVERED';
-  return 'NEW';
+  if (effective === 'FAILED DELIVERY') return 'SHIPPED';
+  if (effective === 'RETURNED' || effective === 'DISPUTED') return 'DELIVERED';
+  return 'VERIFICATION';
 }
 
 export function getAllowedRollbackStages(
   current: OrderStatus,
   statusHistory?: Order['statusHistory']
 ): OrderStatus[] {
-  if (isTerminalLockedOrderStatus(current)) {
+  const effective: OrderStatus = current === 'NEW' ? 'VERIFICATION' : current;
+  if (isTerminalLockedOrderStatus(effective)) {
     return [];
   }
-  const seqIdx = ORDER_WORKFLOW_SEQUENCE.indexOf(current);
+  const seqIdx = ORDER_WORKFLOW_SEQUENCE.indexOf(effective);
   if (seqIdx > 0) {
     return ORDER_WORKFLOW_SEQUENCE.slice(0, seqIdx);
   }
@@ -170,7 +174,7 @@ export function getAllowedRollbackStages(
     return [];
   }
   // Non-terminal exception states (FAILED DELIVERY, RETURNED, DISPUTED)
-  const anchor = resolveLastSequentialStage(current, statusHistory);
+  const anchor = resolveLastSequentialStage(effective, statusHistory);
   const anchorIdx = Math.max(0, ORDER_WORKFLOW_SEQUENCE.indexOf(anchor));
   return ORDER_WORKFLOW_SEQUENCE.slice(0, anchorIdx + 1);
 }
@@ -461,13 +465,16 @@ export function getOrderStageOwnerRole(
 
 export function calculateOrderProgressSummary(order: Order): OrderProgressSummary {
   const totalSteps = ORDER_WORKFLOW_SEQUENCE.length;
-  const directIdx = ORDER_WORKFLOW_SEQUENCE.indexOf(order.fulfillmentStatus);
+  const normalizedStatus: OrderStatus =
+    order.fulfillmentStatus === 'NEW' ? 'VERIFICATION' : order.fulfillmentStatus;
+  const directIdx = ORDER_WORKFLOW_SEQUENCE.indexOf(normalizedStatus);
   const isException = directIdx === -1;
 
   // Map latest history entry per sequential status
   const historyMap = new Map<OrderStatus, Order['statusHistory'][number]>();
   for (const h of order.statusHistory) {
-    historyMap.set(h.toStatus, h);
+    const normalizedTo: OrderStatus = h.toStatus === 'NEW' ? 'VERIFICATION' : h.toStatus;
+    historyMap.set(normalizedTo, h);
   }
 
   let reachedIdx = directIdx;
@@ -475,12 +482,14 @@ export function calculateOrderProgressSummary(order: Order): OrderProgressSummar
     // Infer highest sequential stage reached before branching to exception
     reachedIdx = 0;
     for (const h of order.statusHistory) {
-      const seqIdx = ORDER_WORKFLOW_SEQUENCE.indexOf(h.toStatus);
+      const normalizedTo: OrderStatus = h.toStatus === 'NEW' ? 'VERIFICATION' : h.toStatus;
+      const seqIdx = ORDER_WORKFLOW_SEQUENCE.indexOf(normalizedTo);
       if (seqIdx > reachedIdx) {
         reachedIdx = seqIdx;
       }
       if (h.fromStatus) {
-        const fromIdx = ORDER_WORKFLOW_SEQUENCE.indexOf(h.fromStatus);
+        const normalizedFrom: OrderStatus = h.fromStatus === 'NEW' ? 'VERIFICATION' : h.fromStatus;
+        const fromIdx = ORDER_WORKFLOW_SEQUENCE.indexOf(normalizedFrom);
         if (fromIdx > reachedIdx) {
           reachedIdx = fromIdx;
         }
@@ -548,7 +557,9 @@ export function calculateOverallOrderPipeline(orders: Order[]): OverallOrderPipe
   for (const st of EXTRA_STATES) stageMap.set(st, []);
 
   for (const ord of orders) {
-    const bucket = stageMap.get(ord.fulfillmentStatus);
+    const normalizedStatus: OrderStatus =
+      ord.fulfillmentStatus === 'NEW' ? 'VERIFICATION' : ord.fulfillmentStatus;
+    const bucket = stageMap.get(normalizedStatus);
     if (bucket) bucket.push(ord);
   }
 
@@ -582,7 +593,7 @@ export function calculateOverallOrderPipeline(orders: Order[]): OverallOrderPipe
     totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
 
   const attentionCount =
-    (stageMap.get('NEW')?.length || 0) +
+    (stageMap.get('VERIFICATION')?.length || 0) +
     (stageMap.get('WAITING FOR SUPPLIER')?.length || 0) +
     (stageMap.get('FAILED DELIVERY')?.length || 0) +
     (stageMap.get('DISPUTED')?.length || 0);

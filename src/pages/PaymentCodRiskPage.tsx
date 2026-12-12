@@ -17,6 +17,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import {
   ChannelType,
   Customer,
@@ -481,9 +482,15 @@ export function PaymentCodRiskPage() {
               <input
                 type="checkbox"
                 checked={paymentAutomation.enabledOnOrderCreate}
-                onChange={(e) =>
-                  updatePaymentAutomationConfig({ enabledOnOrderCreate: e.target.checked })
-                }
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  requestConfirm({
+                    title: 'Ubah Aturan Otomasi Order Masuk',
+                    message: `${next ? 'Aktifkan' : 'Nonaktifkan'} evaluasi pembayaran & COD otomatis saat pesanan masuk?`,
+                    confirmLabel: next ? 'Ya, Aktifkan' : 'Ya, Nonaktifkan',
+                    onConfirm: () => updatePaymentAutomationConfig({ enabledOnOrderCreate: next }),
+                  });
+                }}
                 className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
               />
               <span>Otomatis Saat Order Masuk</span>
@@ -499,7 +506,14 @@ export function PaymentCodRiskPage() {
             </Button>
             <Button
               size="sm"
-              onClick={() => runPaymentAutomationBatch()}
+              onClick={() =>
+                requestConfirm({
+                  title: 'Jalankan Otomasi Validasi Pembayaran',
+                  message: `Proses ${plannedAutomationCount} pesanan secara otomatis sesuai aturan pengecekan pembayaran & risiko COD aktif?`,
+                  confirmLabel: `Ya, Jalankan (${plannedAutomationCount})`,
+                  onConfirm: () => runPaymentAutomationBatch(),
+                })
+              }
               disabled={plannedAutomationCount === 0}
             >
               <Play className="w-3.5 h-3.5" />
@@ -514,9 +528,15 @@ export function PaymentCodRiskPage() {
               <input
                 type="checkbox"
                 checked={paymentAutomation.autoVerifyPaidPrepaid}
-                onChange={(e) =>
-                  updatePaymentAutomationConfig({ autoVerifyPaidPrepaid: e.target.checked })
-                }
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  requestConfirm({
+                    title: 'Ubah Aturan Loloskan Otomatis Prepaid',
+                    message: `${next ? 'Aktifkan' : 'Nonaktifkan'} pelolosan otomatis pesanan Escrow / VA / QRIS lunas?`,
+                    confirmLabel: next ? 'Ya, Aktifkan' : 'Ya, Nonaktifkan',
+                    onConfirm: () => updatePaymentAutomationConfig({ autoVerifyPaidPrepaid: next }),
+                  });
+                }}
                 className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
               />
               <span className="text-slate-700 dark:text-slate-300">
@@ -527,9 +547,15 @@ export function PaymentCodRiskPage() {
               <input
                 type="checkbox"
                 checked={paymentAutomation.autoApproveLowRiskCod}
-                onChange={(e) =>
-                  updatePaymentAutomationConfig({ autoApproveLowRiskCod: e.target.checked })
-                }
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  requestConfirm({
+                    title: 'Ubah Aturan Persetujuan COD Rendah',
+                    message: `${next ? 'Aktifkan' : 'Nonaktifkan'} persetujuan otomatis pesanan COD risiko rendah (0–29)?`,
+                    confirmLabel: next ? 'Ya, Aktifkan' : 'Ya, Nonaktifkan',
+                    onConfirm: () => updatePaymentAutomationConfig({ autoApproveLowRiskCod: next }),
+                  });
+                }}
                 className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
               />
               <span className="text-slate-700 dark:text-slate-300">
@@ -540,9 +566,15 @@ export function PaymentCodRiskPage() {
               <input
                 type="checkbox"
                 checked={paymentAutomation.autoHoldHighRiskCod}
-                onChange={(e) =>
-                  updatePaymentAutomationConfig({ autoHoldHighRiskCod: e.target.checked })
-                }
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  requestConfirm({
+                    title: 'Ubah Aturan Penahanan COD Tinggi',
+                    message: `${next ? 'Aktifkan' : 'Nonaktifkan'} penahanan otomatis pesanan COD risiko tinggi (≥ 60)?`,
+                    confirmLabel: next ? 'Ya, Aktifkan' : 'Ya, Nonaktifkan',
+                    onConfirm: () => updatePaymentAutomationConfig({ autoHoldHighRiskCod: next }),
+                  });
+                }}
                 className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
               />
               <span className="text-slate-700 dark:text-slate-300">
@@ -553,9 +585,16 @@ export function PaymentCodRiskPage() {
               <input
                 type="checkbox"
                 checked={paymentAutomation.autoCancelExpiredHold24h}
-                onChange={(e) =>
-                  updatePaymentAutomationConfig({ autoCancelExpiredHold24h: e.target.checked })
-                }
+                onChange={(e) => {
+                  const next = e.target.checked;
+                  requestConfirm({
+                    title: 'Ubah Aturan Pembatalan Otomatis > 24 Jam',
+                    message: `${next ? 'Aktifkan' : 'Nonaktifkan'} pembatalan aman otomatis untuk order belum bayar lebih dari 24 jam?`,
+                    confirmLabel: next ? 'Ya, Aktifkan' : 'Ya, Nonaktifkan',
+                    danger: next,
+                    onConfirm: () => updatePaymentAutomationConfig({ autoCancelExpiredHold24h: next }),
+                  });
+                }}
                 className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
               />
               <span className="text-slate-700 dark:text-slate-300">
@@ -1021,11 +1060,17 @@ export function PaymentCodRiskPage() {
                                     disabled={!perms.canConfirmPaymentClaim}
                                     data-testid={`payment-confirm-claim-${o.orderNumber}`}
                                     onClick={() =>
-                                      confirmCustomerPaymentClaim(
-                                        o.id,
-                                        true,
-                                        'Mutasi klaim pembeli disahkan Admin dari antrean Cek Bayar.'
-                                      )
+                                      requestConfirm({
+                                        title: 'Sahkan Klaim Pembayaran Lunas',
+                                        message: `Sahkan pembayaran pesanan ${o.orderNumber} (${o.customerName}) senilai ${formatIDR(o.totalOrderValue)} sebagai Lunas?`,
+                                        confirmLabel: 'Ya, Sahkan Lunas',
+                                        onConfirm: () =>
+                                          confirmCustomerPaymentClaim(
+                                            o.id,
+                                            true,
+                                            'Mutasi klaim pembeli disahkan Admin dari antrean Cek Bayar.'
+                                          ),
+                                      })
                                     }
                                   >
                                     {perms.canConfirmPaymentClaim ? (
@@ -1503,12 +1548,18 @@ export function PaymentCodRiskPage() {
                     <Button
                       size="sm"
                       onClick={() => {
-                        confirmCustomerPaymentClaim(
-                          auditOrder.id,
-                          true,
-                          paymentRefDraft.trim() || 'Mutasi disahkan manual oleh Admin.'
-                        );
-                        setAuditOrderId(null);
+                        const orderId = auditOrder.id;
+                        const orderNum = auditOrder.orderNumber;
+                        const note = paymentRefDraft.trim() || 'Mutasi disahkan manual oleh Admin.';
+                        requestConfirm({
+                          title: 'Sahkan Pembayaran Lunas',
+                          message: `Sahkan pembayaran klaim pembeli untuk pesanan ${orderNum} senilai ${formatIDR(auditOrder.totalOrderValue)}?`,
+                          confirmLabel: 'Ya, Sahkan Lunas',
+                          onConfirm: () => {
+                            confirmCustomerPaymentClaim(orderId, true, note);
+                            setAuditOrderId(null);
+                          },
+                        });
                       }}
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1518,12 +1569,19 @@ export function PaymentCodRiskPage() {
                       size="sm"
                       variant="danger"
                       onClick={() => {
-                        confirmCustomerPaymentClaim(
-                          auditOrder.id,
-                          false,
-                          paymentRefDraft.trim() || 'Dana transfer belum masuk ke rekening.'
-                        );
-                        setAuditOrderId(null);
+                        const orderId = auditOrder.id;
+                        const orderNum = auditOrder.orderNumber;
+                        const note = paymentRefDraft.trim() || 'Dana transfer belum masuk ke rekening.';
+                        requestConfirm({
+                          title: 'Tolak Klaim Pembayaran',
+                          message: `Tolak klaim pembayaran pada pesanan ${orderNum}? Pesanan akan tetap ditahan.`,
+                          confirmLabel: 'Ya, Tolak Klaim',
+                          danger: true,
+                          onConfirm: () => {
+                            confirmCustomerPaymentClaim(orderId, false, note);
+                            setAuditOrderId(null);
+                          },
+                        });
                       }}
                     >
                       <span>Tolak Klaim</span>
@@ -1676,20 +1734,29 @@ export function PaymentCodRiskPage() {
                       size="sm"
                       disabled={!perms.canConfirmPaymentClaim}
                       onClick={() => {
-                        updateOrderPaymentValidation(auditOrder.id, {
-                          paymentStatus: 'PAID',
-                          paymentMethod:
-                            auditEval.paymentMethod === 'COD'
-                              ? 'TRANSFER_BANK'
-                              : auditEval.paymentMethod,
-                          paymentReference: paymentRefDraft.trim() || 'MUTASI-TERVERIFIKASI',
-                          markPaymentCheckDone: true,
-                          note:
-                            auditEval.paymentMethod === 'COD'
-                              ? `Order COD dialihkan ke Lunas (${paymentRefDraft.trim() || 'Transfer/QRIS'})`
-                              : `Mutasi pembayaran lunas terverifikasi (${paymentRefDraft.trim() || 'Bank'})`,
+                        const orderId = auditOrder.id;
+                        const orderNum = auditOrder.orderNumber;
+                        const isCod = auditEval.paymentMethod === 'COD';
+                        const refText = paymentRefDraft.trim();
+                        requestConfirm({
+                          title: isCod ? 'Alihkan COD ke Lunas' : 'Konfirmasi Pembayaran Lunas',
+                          message: isCod
+                            ? `Alihkan pesanan COD ${orderNum} ke Transfer Lunas dan tandai verifikasi bayar selesai?`
+                            : `Konfirmasi pembayaran pesanan ${orderNum} sudah masuk dan Lunas?`,
+                          confirmLabel: 'Ya, Sahkan Lunas',
+                          onConfirm: () => {
+                            updateOrderPaymentValidation(orderId, {
+                              paymentStatus: 'PAID',
+                              paymentMethod: isCod ? 'TRANSFER_BANK' : auditEval.paymentMethod,
+                              paymentReference: refText || 'MUTASI-TERVERIFIKASI',
+                              markPaymentCheckDone: true,
+                              note: isCod
+                                ? `Order COD dialihkan ke Lunas (${refText || 'Transfer/QRIS'})`
+                                : `Mutasi pembayaran lunas terverifikasi (${refText || 'Bank'})`,
+                            });
+                            setAuditOrderId(null);
+                          },
                         });
-                        setAuditOrderId(null);
                       }}
                     >
                       <Wallet className="w-3.5 h-3.5" />
@@ -1708,14 +1775,24 @@ export function PaymentCodRiskPage() {
                       size="sm"
                       variant="secondary"
                       onClick={() => {
-                        updateOrderPaymentValidation(auditOrder.id, {
-                          codVerified: true,
-                          markPaymentCheckDone: true,
-                          note:
-                            paymentRefDraft.trim() ||
-                            'Konfirmasi WA kesiapan tunai & patokan alamat disetujui.',
+                        const orderId = auditOrder.id;
+                        const orderNum = auditOrder.orderNumber;
+                        const noteText =
+                          paymentRefDraft.trim() ||
+                          'Konfirmasi WA kesiapan tunai & patokan alamat disetujui.';
+                        requestConfirm({
+                          title: 'Setujui Pesanan COD',
+                          message: `Setujui validasi COD untuk pesanan ${orderNum} (${auditOrder.customerName}) agar dapat diteruskan ke PO supplier?`,
+                          confirmLabel: 'Ya, Setujui COD',
+                          onConfirm: () => {
+                            updateOrderPaymentValidation(orderId, {
+                              codVerified: true,
+                              markPaymentCheckDone: true,
+                              note: noteText,
+                            });
+                            setAuditOrderId(null);
+                          },
                         });
-                        setAuditOrderId(null);
                       }}
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1728,14 +1805,24 @@ export function PaymentCodRiskPage() {
                       size="sm"
                       variant="secondary"
                       onClick={() => {
-                        updateOrderPaymentValidation(auditOrder.id, {
-                          paymentStatus: 'PARTIAL',
-                          downPaymentAmount: dpDraft,
-                          codVerified: true,
-                          markPaymentCheckDone: true,
-                          note: `DP keamanan COD diterima ${formatIDR(dpDraft)}`,
+                        const orderId = auditOrder.id;
+                        const orderNum = auditOrder.orderNumber;
+                        const dpValue = dpDraft;
+                        requestConfirm({
+                          title: 'Catat DP Keamanan COD',
+                          message: `Catat pembayaran DP sebesar ${formatIDR(dpValue)} dan setujui pesanan COD ${orderNum}?`,
+                          confirmLabel: 'Ya, Catat DP',
+                          onConfirm: () => {
+                            updateOrderPaymentValidation(orderId, {
+                              paymentStatus: 'PARTIAL',
+                              downPaymentAmount: dpValue,
+                              codVerified: true,
+                              markPaymentCheckDone: true,
+                              note: `DP keamanan COD diterima ${formatIDR(dpValue)}`,
+                            });
+                            setAuditOrderId(null);
+                          },
                         });
-                        setAuditOrderId(null);
                       }}
                     >
                       <span>Catat DP {formatIDR(dpDraft)}</span>
@@ -1750,12 +1837,22 @@ export function PaymentCodRiskPage() {
                       size="sm"
                       variant="danger"
                       onClick={() => {
-                        advanceOrderStatus(
-                          auditOrder.id,
-                          'CANCELLED',
-                          'Dibatalkan aman pada tahap validasi pembayaran / mitigasi risiko COD'
-                        );
-                        setAuditOrderId(null);
+                        const orderId = auditOrder.id;
+                        const orderNum = auditOrder.orderNumber;
+                        requestConfirm({
+                          title: 'Batalkan Aman Pesanan',
+                          message: `Yakin ingin membatalkan pesanan ${orderNum} (${auditOrder.customerName}) pada tahap validasi pembayaran / COD?`,
+                          confirmLabel: 'Ya, Batalkan Pesanan',
+                          danger: true,
+                          onConfirm: () => {
+                            advanceOrderStatus(
+                              orderId,
+                              'CANCELLED',
+                              'Dibatalkan aman pada tahap validasi pembayaran / mitigasi risiko COD'
+                            );
+                            setAuditOrderId(null);
+                          },
+                        });
                       }}
                     >
                       <span>Batalkan Aman</span>

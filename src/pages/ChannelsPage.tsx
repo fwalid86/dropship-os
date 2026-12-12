@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Settings2, Store } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import { SalesChannel } from '../types/domain';
 import { formatDateID, formatIDR } from '../utils/formatters';
 import { formatChannelConnectionLabel } from '../utils/processFlow';
@@ -44,12 +45,24 @@ export function ChannelsPage() {
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing) return;
-    updateChannel(editing.id, {
-      storeName: storeName.trim(),
-      commissionPercent: Number(commissionPct),
-      adminFeeFlat: Number(adminFee),
+    const channelId = editing.id;
+    const channelTitle = editing.channelName;
+    const nextStoreName = storeName.trim();
+    const nextCommission = Number(commissionPct);
+    const nextAdminFee = Number(adminFee);
+    requestConfirm({
+      title: 'Simpan Pengaturan Kanal',
+      message: `Perbarui pengaturan "${channelTitle}" (${nextStoreName}, komisi ${nextCommission}%, biaya admin ${formatIDR(nextAdminFee)})?`,
+      confirmLabel: 'Ya, Simpan Pengaturan',
+      onConfirm: () => {
+        updateChannel(channelId, {
+          storeName: nextStoreName,
+          commissionPercent: nextCommission,
+          adminFeeFlat: nextAdminFee,
+        });
+        setEditing(null);
+      },
     });
-    setEditing(null);
   };
 
   return (

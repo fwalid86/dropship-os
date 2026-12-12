@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useAppStore } from '../../stores/useAppStore';
+import { requestConfirm } from '../../stores/useConfirmStore';
 import {
   BusinessUnitValidationErrors,
   validateBusinessUnitInput,
@@ -48,11 +49,18 @@ export function CreateBusinessModal() {
       return;
     }
 
-    const created = addBusiness(payload);
-    if (created) {
-      resetForm();
-      setOpen(false);
-    }
+    requestConfirm({
+      title: `Buat Unit Bisnis "${payload.name.trim()}"?`,
+      message: `Unit bisnis baru di ${payload.city.trim()} beserta kanal penjualan default akan dibuat dan langsung diaktifkan.`,
+      confirmLabel: 'Ya, Buat & Aktifkan Unit',
+      onConfirm: () => {
+        const created = addBusiness(payload);
+        if (created) {
+          resetForm();
+          setOpen(false);
+        }
+      },
+    });
   };
 
   return (

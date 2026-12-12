@@ -7,6 +7,7 @@ import { CreateOrderModal } from './components/orders/CreateOrderModal';
 import { OrderDetailModal } from './components/orders/OrderDetailModal';
 import { OrderProgressModal } from './components/orders/OrderProgressModal';
 import { ShippingLabelModal } from './components/orders/ShippingLabelModal';
+import { GlobalConfirmDialog } from './components/ui/GlobalConfirmDialog';
 import { ToastContainer } from './components/ui/Primitives';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import { AchievementsPage } from './pages/AchievementsPage';
@@ -386,6 +387,7 @@ export default function App() {
       <OrderProgressModal />
       <ShippingLabelModal />
       <CreateBusinessModal />
+      <GlobalConfirmDialog />
       <ToastContainer />
     </AppShell>
   );

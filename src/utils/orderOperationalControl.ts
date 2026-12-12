@@ -18,15 +18,27 @@ import {
   getOrderStageOwnerRole,
   getPreviousSequentialStage,
   isTerminalLockedOrderStatus,
+  ORDER_WORKFLOW_SEQUENCE,
+  resolveLastSequentialStage,
 } from './businessLogic';
-import { formatIDR, ORDER_STATUS_META } from './formatters';
+import { formatDateID, formatIDR, ORDER_STATUS_META } from './formatters';
 import {
   COD_RISK_LEVEL_META,
   evaluateOrderPaymentCodRisk,
   PAYMENT_METHOD_META,
   PaymentAndCodRiskEvaluation,
 } from './paymentCodRisk';
-import { formatPaymentStatusLabel, formatPoStatusLabel } from './processFlow';
+import { getDeterministicUniqueCode } from './paymentValidationAutomation';
+import {
+  formatCustomerSegmentLabel,
+  formatPaymentStatusLabel,
+  formatPoStatusLabel,
+} from './processFlow';
+import {
+  calculateOrderWeightGrams,
+  evaluateShippingFeeMarginGap,
+  findRajaOngkirCity,
+} from './rajaongkir';
 import {
   countCompletedVerificationChecks,
   evaluateOrderVerificationChecks,
@@ -72,6 +84,23 @@ export type StageStepControlType =
   | 'EXCEPTION_COORDINATION'
   | 'ADVANCE_STAGE';
 
+export interface WizardStepDetailRow {
+  label: string;
+  value: string;
+  tone?: 'neutral' | 'good' | 'warn' | 'danger';
+  mono?: boolean;
+}
+
+export interface WizardStepProcessResult {
+  headline: string;
+  executedBy?: string;
+  executedAt?: string;
+  evidenceRef?: string;
+  rows: WizardStepDetailRow[];
+  formulaSummary?: string;
+  note?: string;
+}
+
 export interface StageWorkflowStep {
   id: string;
   stepNumber: number;
@@ -82,6 +111,7 @@ export interface StageWorkflowStep {
   controlType: StageStepControlType;
   requiredForNextStage: boolean;
   blockReason?: string | null;
+  processResult?: WizardStepProcessResult;
 }
 
 export interface StageOperationalControlSpec {
@@ -168,6 +198,9 @@ export function canResetWizardStep(order: Order, step: StageWorkflowStep): boole
 export function canRerunWizardStep(order: Order, step: StageWorkflowStep): boolean {
   if (step.controlType === 'ADVANCE_STAGE') return false;
   if (step.status === 'done') return true;
+  if (step.status === 'blocked' && getVerificationKeyForStepControl(step.controlType) !== null) {
+    return true;
+  }
   if (Boolean(order.wizardStepResets?.[step.id])) return true;
   if (getVerificationKeyForStepControl(step.controlType) !== null) return true;
   return false;
@@ -189,19 +222,17 @@ export function getOrderStageLifecycleControls(params: {
   inspectedStage: OrderStatus;
 }): OrderStageLifecycleControls {
   const { order, inspectedStage } = params;
-  const isViewingActiveStage = inspectedStage === order.fulfillmentStatus;
-  const isTerminalLocked = isTerminalLockedOrderStatus(order.fulfillmentStatus);
-  const allowedRollbackStages = getAllowedRollbackStages(
-    order.fulfillmentStatus,
-    order.statusHistory
-  );
-  const previousStage = getPreviousSequentialStage(
-    order.fulfillmentStatus,
-    order.statusHistory
-  );
+  const activeStage: OrderStatus =
+    order.fulfillmentStatus === 'NEW' ? 'VERIFICATION' : order.fulfillmentStatus;
+  const normalizedInspected: OrderStatus =
+    inspectedStage === 'NEW' ? 'VERIFICATION' : inspectedStage;
+  const isViewingActiveStage = normalizedInspected === activeStage;
+  const isTerminalLocked = isTerminalLockedOrderStatus(activeStage);
+  const allowedRollbackStages = getAllowedRollbackStages(activeStage, order.statusHistory);
+  const previousStage = getPreviousSequentialStage(activeStage, order.statusHistory);
   const canRollbackToInspectedStage =
     !isViewingActiveStage &&
-    canRollbackOrderToStage(order.fulfillmentStatus, inspectedStage, order.statusHistory);
+    canRollbackOrderToStage(activeStage, normalizedInspected, order.statusHistory);
 
   return {
     isViewingActiveStage,
@@ -211,7 +242,7 @@ export function getOrderStageLifecycleControls(params: {
     canRollbackToInspectedStage,
     canRerunInspectedStage: isViewingActiveStage || canRollbackToInspectedStage,
     canResetActiveStageWizard: isViewingActiveStage,
-    canCancelOrder: canCancelOrderAtStage(order.fulfillmentStatus),
+    canCancelOrder: canCancelOrderAtStage(activeStage),
   };
 }
 
@@ -241,7 +272,8 @@ export function getStageOperationalControlSpec(params: {
   purchaseOrders: PurchaseOrder[];
 }): StageOperationalControlSpec {
   const { order, allBusinessOrders, customer, suppliers, products, purchaseOrders } = params;
-  const stage = params.stage ?? order.fulfillmentStatus;
+  const rawStage = params.stage ?? order.fulfillmentStatus;
+  const stage: OrderStatus = rawStage === 'NEW' ? 'VERIFICATION' : rawStage;
   const stageLabel = ORDER_STATUS_META[stage].label;
   const ownerRole = getOrderStageOwnerRole(stage);
 
@@ -273,13 +305,17 @@ export function getStageOperationalControlSpec(params: {
 
   const hasPaymentPass = auditByKey.get('payment')?.autoPassed ?? false;
   const hasStockPass = auditByKey.get('supplier_stock')?.autoPassed ?? false;
-  const addressOk =
-    order.shippingAddress.trim().length >= 12 && order.shippingProvider.trim().length >= 2;
-  const hasItemsAndSupplier = order.items.length > 0 && Boolean(supplier);
   const hasTracking = order.trackingNumber.trim().length >= 5;
   const allowedNextStatuses = getNextAllowedStatuses(stage);
 
   const logs = order.operationalLogs || [];
+  const sortedLogs = [...logs].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  const findLatestLog = (
+    predicate: (log: OrderOperationalActionRecord) => boolean,
+    cutoffIso = ''
+  ) =>
+    sortedLogs.find((l) => (!cutoffIso || l.timestamp > cutoffIso) && predicate(l));
+
   const hasWaBuyerNotified = (intent?: WaIntentCategory, cutoffIso = '') =>
     hasLogAfterCutoff(
       logs,
@@ -296,146 +332,30 @@ export function getStageOperationalControlSpec(params: {
   const codRiskMeta = COD_RISK_LEVEL_META[paymentEvaluation.riskLevel];
   const methodLabel = PAYMENT_METHOD_META[paymentEvaluation.paymentMethod].label;
 
+  // Shared financial & operational metrics for step result breakdowns
+  const totalUnits = order.items.reduce((sum, item) => sum + item.quantity, 0);
+  const netRevenue = order.subtotal - order.discount;
+  const totalCogs = order.items.reduce((sum, item) => sum + item.purchaseCost * item.quantity, 0);
+  const grossProfit = netRevenue - totalCogs;
+  const grossMarginPct = netRevenue > 0 ? (grossProfit / netRevenue) * 100 : 0;
+  const estNetProfit = netRevenue - totalCogs - order.marketplaceFee - order.adCostAttributed;
+  const marginPct = netRevenue > 0 ? (estNetProfit / netRevenue) * 100 : 0;
+  const weightGrams = calculateOrderWeightGrams(order.items, products);
+  const shippingGap = order.rajaongkirCheck
+    ? evaluateShippingFeeMarginGap(order.shippingFeeCharged, order.rajaongkirCheck.estimatedCost)
+    : null;
+  const uniqueCode = getDeterministicUniqueCode(order.orderNumber);
+  const originCity = findRajaOngkirCity(supplier?.city || 'Bandung');
+  const destinationCity = findRajaOngkirCity(customer?.city || order.shippingAddress || 'Jakarta Selatan');
+  const customerOrders = allBusinessOrders.filter((o) => o.customerId === order.customerId);
+  const customerIssueCount = customerOrders.filter(
+    (o) =>
+      o.fulfillmentStatus === 'RETURNED' ||
+      o.fulfillmentStatus === 'FAILED DELIVERY' ||
+      o.fulfillmentStatus === 'DISPUTED'
+  ).length;
+
   switch (stage) {
-    case 'NEW': {
-      const isDataReset = Boolean(order.wizardStepResets?.['step-new-data']);
-      const dataOk = hasItemsAndSupplier && addressOk && !isDataReset;
-      const buyerWaCutoff = getEffectiveResetCutoff(order, 'NEW', 'step-new-wa-buyer');
-      const supWaCutoff = getEffectiveResetCutoff(order, 'NEW', 'step-new-wa-supplier');
-      const buyerWaDone =
-        hasWaBuyerNotified('KIRIM_INVOICE', buyerWaCutoff) ||
-        hasWaBuyerNotified(undefined, buyerWaCutoff);
-      const stockRespondedAt = order.stockCheckRespondedAt;
-      const supWaDone =
-        hasWaSupplierContacted('TANYA_STOK', supWaCutoff) ||
-        (order.stockCheckStatus === 'STOCK_READY' &&
-          Boolean(stockRespondedAt) &&
-          (!supWaCutoff || (stockRespondedAt ?? '') > supWaCutoff));
-      const allNewStepsDone = dataOk && buyerWaDone && supWaDone;
-      const newBlockReason = !dataOk
-        ? 'Lengkapi alamat pengiriman dan kurir pada langkah 1.'
-        : !buyerWaDone
-          ? 'Kirim invoice / sapaan awal ke pembeli (WA) pada langkah 2 terlebih dahulu.'
-          : !supWaDone
-            ? 'Tanya kesiapan stok awal ke supplier (WA) pada langkah 3 terlebih dahulu.'
-            : null;
-
-      const workflowSteps: StageWorkflowStep[] = [
-        {
-          id: 'step-new-data',
-          stepNumber: 1,
-          title: 'Cek Kelengkapan Item, Alamat & Kurir',
-          description: dataOk
-            ? `${order.items.length} item · Supplier ${supplier!.name} · ${order.shippingProvider} · ${order.shippingAddress}`
-            : isDataReset
-              ? 'Langkah ini diatur ulang — periksa dan klik Simpan Alamat & Kurir untuk mengonfirmasi ulang.'
-              : !hasItemsAndSupplier
-                ? 'Item atau supplier belum tertaut dengan benar.'
-                : 'Alamat pengiriman (<12 karakter) atau nama kurir belum lengkap. Lengkapi langsung di sini.',
-          status: dataOk ? 'done' : 'pending',
-          statusLabel: dataOk ? 'Terpenuhi' : isDataReset ? 'Perlu Konfirmasi Ulang' : 'Perlu Dilengkapi',
-          controlType: 'CONFIRM_ORDER_DATA',
-          requiredForNextStage: true,
-        },
-        {
-          id: 'step-new-wa-buyer',
-          stepNumber: 2,
-          title: 'Kirim Invoice / Sapaan Awal ke Pembeli (WA)',
-          description: buyerWaDone
-            ? 'Pesan WhatsApp awal / invoice sudah terkirim ke pembeli.'
-            : 'Wajib kirim rincian tagihan & konfirmasi pesanan ke WhatsApp pembeli sebelum lanjut.',
-          status: buyerWaDone ? 'done' : 'pending',
-          statusLabel: buyerWaDone ? 'Terkirim' : 'Wajib Dikirim',
-          controlType: 'WA_BUYER_INVOICE',
-          requiredForNextStage: true,
-        },
-        {
-          id: 'step-new-wa-supplier',
-          stepNumber: 3,
-          title: 'Tanya Kesiapan Stok Awal ke Supplier (WA)',
-          description: supWaDone
-            ? `Permintaan / konfirmasi kesiapan stok dengan ${supplier?.name || 'supplier'} tercatat.`
-            : `Wajib pastikan stok fisik di gudang ${supplier?.name || 'supplier'} tersedia sebelum verifikasi.`,
-          status: supWaDone ? 'done' : 'pending',
-          statusLabel: supWaDone ? 'Terkirim' : 'Wajib Cek Stok WA',
-          controlType: 'WA_SUPPLIER_STOCK',
-          requiredForNextStage: true,
-        },
-        {
-          id: 'step-new-advance',
-          stepNumber: 4,
-          title: 'Masukkan ke Antrean Verifikasi & Cek Bayar',
-          description: allNewStepsDone
-            ? 'Seluruh langkah awal selesai. Pindahkan ke tahap Verifikasi untuk validasi pembayaran & audit 5 poin.'
-            : 'Selesaikan langkah 1–3 secara berurutan tanpa dilewati sebelum masuk verifikasi.',
-          status: allNewStepsDone ? 'pending' : 'blocked',
-          statusLabel: allNewStepsDone ? 'Siap Diproses' : 'Menunggu Langkah Sebelumnya',
-          controlType: 'ADVANCE_STAGE',
-          requiredForNextStage: true,
-          blockReason: newBlockReason,
-        },
-      ];
-
-      return {
-        stage,
-        stageLabel,
-        ownerRole,
-        slaTarget: '< 15 menit setelah order masuk',
-        controlObjective:
-          'Pastikan data order lengkap, kirim invoice/sapaan awal WA ke pembeli, dan cek kesiapan stok supplier secara berurutan sebelum masuk verifikasi.',
-        gates: [
-          {
-            id: 'gate-new-items',
-            label: 'Item, alamat & supplier tertaut',
-            satisfied: dataOk,
-            detail: dataOk
-              ? `${order.items.length} item · Supplier ${supplier!.name}`
-              : 'Lengkapi alamat/kurir atau supplier tertaut',
-          },
-          {
-            id: 'gate-new-wa',
-            label: 'Sapaan / Invoice awal WA ke Pembeli',
-            satisfied: buyerWaDone,
-            detail: buyerWaDone
-              ? 'Notifikasi WA awal sudah dikirim ke pembeli'
-              : 'Wajib kirim invoice atau konfirmasi order via WhatsApp',
-          },
-          {
-            id: 'gate-new-sup-wa',
-            label: 'Cek kesiapan stok awal ke Supplier',
-            satisfied: supWaDone,
-            detail: supWaDone
-              ? 'Kesiapan stok sudah ditanyakan / dikonfirmasi dengan supplier'
-              : 'Wajib kirim cek stok awal ke supplier via WhatsApp',
-          },
-        ],
-        waActions: [
-          {
-            id: 'wa-new-inv',
-            label: 'Kirim Invoice ke Pembeli',
-            partyType: 'CUSTOMER',
-            intent: 'KIRIM_INVOICE',
-            description: 'Kirim rincian tagihan & instruksi bayar via Fonnte.',
-          },
-          {
-            id: 'wa-new-stock',
-            label: 'Tanya Stok ke Supplier',
-            partyType: 'SUPPLIER',
-            intent: 'TANYA_STOK',
-            description: 'Pastikan stok fisik gudang supplier aman sebelum lanjut.',
-          },
-        ],
-        workflowSteps,
-        audits,
-        autoPassingKeys,
-        paymentEvaluation,
-        canAdvancePrimary: allNewStepsDone,
-        primaryNextStatus: 'VERIFICATION',
-        allowedNextStatuses,
-        blockReason: newBlockReason,
-      };
-    }
-
     case 'VERIFICATION': {
       const payDone = isKeyVerified('payment');
       const dupDone = isKeyVerified('duplicate_customer');
@@ -457,13 +377,320 @@ export function getStageOperationalControlSpec(params: {
 
       const isClaimPendingAdmin =
         order.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' && order.paymentStatus !== 'PAID';
-      const payDesc = payDone && payProof
-        ? `${payProof.summary} (Bukti: ${payProof.evidenceRef})`
-        : isClaimPendingAdmin
-          ? `Klaim pembayaran masuk dari chat pelanggan (AI Agent) — butuh konfirmasi mutasi manual Admin. ${order.paymentClaimNote || ''}`
-          : paymentEvaluation.paymentPath === 'COD'
-            ? `Metode COD · Skor Risiko ${paymentEvaluation.riskScore}/100 (${codRiskMeta.label}) · Eksposur RTS ${formatIDR(paymentEvaluation.estimatedTotalRtsExposure)}. ${payAudit.auditDetail}`
-            : `${methodLabel} · Status: ${formatPaymentStatusLabel(order.paymentStatus)}. ${payAudit.auditDetail}`;
+      const payDesc =
+        payDone && payProof
+          ? `${payProof.summary} (Bukti: ${payProof.evidenceRef})`
+          : isClaimPendingAdmin
+            ? `Klaim pembayaran masuk dari chat pelanggan (AI Agent) — butuh konfirmasi mutasi manual Admin. ${order.paymentClaimNote || ''}`
+            : paymentEvaluation.paymentPath === 'COD'
+              ? `Metode COD · Skor Risiko ${paymentEvaluation.riskScore}/100 (${codRiskMeta.label}) · Eksposur RTS ${formatIDR(paymentEvaluation.estimatedTotalRtsExposure)}. ${payAudit.auditDetail}`
+              : `${methodLabel} · Status: ${formatPaymentStatusLabel(order.paymentStatus)}. ${payAudit.auditDetail}`;
+
+      const payResultRows: WizardStepDetailRow[] = [
+        { label: 'Metode Pembayaran', value: methodLabel },
+        {
+          label: 'Status Dana',
+          value: formatPaymentStatusLabel(order.paymentStatus),
+          tone:
+            order.paymentStatus === 'PAID'
+              ? 'good'
+              : order.paymentStatus === 'PARTIAL'
+                ? 'warn'
+                : 'neutral',
+        },
+        { label: 'Total Tagihan Order', value: formatIDR(order.totalOrderValue), mono: true },
+        {
+          label: 'Referensi / Bukti Bayar',
+          value: payProof?.evidenceRef || order.paymentReference || 'Menunggu konfirmasi',
+          mono: true,
+        },
+      ];
+      if (paymentEvaluation.paymentPath === 'COD') {
+        payResultRows.push(
+          {
+            label: 'Skor Risiko COD',
+            value: `${paymentEvaluation.riskScore}/100 (${codRiskMeta.label})`,
+            tone:
+              paymentEvaluation.riskLevel === 'HIGH'
+                ? 'danger'
+                : paymentEvaluation.riskLevel === 'MEDIUM'
+                  ? 'warn'
+                  : 'good',
+            mono: true,
+          },
+          {
+            label: 'Eksposur Ongkir PP (RTS)',
+            value: formatIDR(paymentEvaluation.estimatedTotalRtsExposure),
+            mono: true,
+          },
+          {
+            label: 'DP Keamanan COD',
+            value: order.downPaymentAmount
+              ? formatIDR(order.downPaymentAmount)
+              : paymentEvaluation.riskLevel === 'HIGH'
+                ? `Wajib min. ${formatIDR(paymentEvaluation.recommendedDpAmount)}`
+                : 'Tidak diwajibkan',
+            tone:
+              order.downPaymentAmount
+                ? 'good'
+                : paymentEvaluation.riskLevel === 'HIGH'
+                  ? 'warn'
+                  : 'neutral',
+            mono: true,
+          }
+        );
+      } else if (paymentEvaluation.paymentPath === 'MANUAL_TRANSFER') {
+        payResultRows.push({
+          label: 'Nominal + Kode Unik 3 Digit',
+          value: `${formatIDR(order.totalOrderValue + uniqueCode)} (kode ${uniqueCode})`,
+          mono: true,
+        });
+      }
+
+      const payProcessResult: WizardStepProcessResult | undefined =
+        payDone ||
+        Boolean(payProof) ||
+        Boolean(order.codVerifiedAt) ||
+        order.paymentClaimStatus !== 'NONE' ||
+        order.paymentStatus === 'PAID' ||
+        paymentEvaluation.paymentPath === 'COD'
+          ? {
+              headline: payDone
+                ? 'Hasil Validasi Pembayaran & Risiko COD (Terpenuhi)'
+                : 'Evaluasi Pembayaran & Mitigasi Risiko COD',
+              executedBy: payProof?.executedBy,
+              executedAt: payProof?.executedAt || order.codVerifiedAt,
+              evidenceRef: payProof?.evidenceRef || order.paymentReference,
+              rows: payResultRows,
+              note: payProof?.summary || order.codVerificationNote || payAudit.auditDetail,
+            }
+          : undefined;
+
+      const unresolvedComplaints = customer
+        ? customer.notes.filter((n) => n.type === 'COMPLAINT' && !n.resolved).length
+        : 0;
+      const dupResultRows: WizardStepDetailRow[] = [
+        { label: 'Nama Pembeli', value: order.customerName },
+        {
+          label: 'Segmen Pelanggan',
+          value: customer ? formatCustomerSegmentLabel(customer.segment) : 'Pelanggan Baru',
+          tone: customer?.segment === 'AT_RISK' ? 'warn' : 'neutral',
+        },
+        {
+          label: 'Scan Duplikat 24 Jam',
+          value: dupAudit.autoPassed
+            ? '0 order ganda terdeteksi'
+            : dupAudit.auditDetail,
+          tone: dupAudit.autoPassed ? 'good' : 'warn',
+        },
+        {
+          label: 'Riwayat Transaksi & Kendala',
+          value: `${customerOrders.length} pesanan · ${customerIssueCount} retur/gagal · ${unresolvedComplaints} komplain aktif`,
+          mono: true,
+        },
+        {
+          label: 'Referensi Audit',
+          value: dupProof?.evidenceRef || (dupDone ? 'Terverifikasi' : 'Belum diaudit'),
+          mono: true,
+        },
+      ];
+      const dupProcessResult: WizardStepProcessResult | undefined =
+        dupDone || dupProof || !dupAudit.autoPassed
+          ? {
+              headline: dupDone
+                ? 'Hasil Audit Duplikat & Riwayat Pelanggan (Terpenuhi)'
+                : 'Hasil Pindai Awal Pelanggan',
+              executedBy: dupProof?.executedBy,
+              executedAt: dupProof?.executedAt,
+              evidenceRef: dupProof?.evidenceRef,
+              rows: dupResultRows,
+              note: dupProof?.summary || dupAudit.auditDetail,
+            }
+          : undefined;
+
+      const addrResultRows: WizardStepDetailRow[] = [
+        { label: 'Kurir / Ekspedisi', value: order.shippingProvider || '-' },
+        { label: 'Alamat Penerima', value: order.shippingAddress || '-' },
+        {
+          label: 'Rute Estimasi & Berat',
+          value: `${originCity.cityName} -> ${destinationCity.cityName} · ${weightGrams} gram`,
+          mono: true,
+        },
+        {
+          label: 'Ongkir Dibayar Pembeli',
+          value: formatIDR(order.shippingFeeCharged),
+          mono: true,
+        },
+      ];
+      if (order.rajaongkirCheck && shippingGap) {
+        addrResultRows.push(
+          {
+            label: `Tarif RajaOngkir (${order.rajaongkirCheck.courierCode.toUpperCase()} ${order.rajaongkirCheck.serviceName})`,
+            value: `${formatIDR(order.rajaongkirCheck.estimatedCost)} (ETD ${order.rajaongkirCheck.etd})`,
+            mono: true,
+          },
+          {
+            label: 'Selisih Ongkir',
+            value: shippingGap.statusLabel,
+            tone: shippingGap.isUndercharged ? 'danger' : 'good',
+            mono: true,
+          }
+        );
+      }
+      if (addrProof?.evidenceRef) {
+        addrResultRows.push({ label: 'Referensi Audit', value: addrProof.evidenceRef, mono: true });
+      }
+      const addrProcessResult: WizardStepProcessResult | undefined =
+        addrDone || addrProof || order.rajaongkirCheck || !addrAudit.autoPassed
+          ? {
+              headline: addrDone
+                ? 'Hasil Audit Alamat, Ekspedisi & Ongkir (Terpenuhi)'
+                : 'Ringkasan Kelengkapan Alamat & Ongkir',
+              executedBy: addrProof?.executedBy,
+              executedAt: addrProof?.executedAt || order.rajaongkirCheck?.checkedAt,
+              evidenceRef: addrProof?.evidenceRef,
+              rows: addrResultRows,
+              note: addrProof?.summary || addrAudit.auditDetail,
+            }
+          : undefined;
+
+      const primaryLink = products
+        .find((p) => p.id === order.items[0]?.productId)
+        ?.supplierLinks.find((l) => l.supplierId === primarySupplierId);
+      const stockStatusLabel =
+        order.stockCheckStatus === 'STOCK_READY'
+          ? 'READY (Konfirmasi Supplier)'
+          : order.stockCheckStatus === 'WAITING_SUPPLIER'
+            ? 'Menunggu Balasan WA Supplier'
+            : order.stockCheckStatus === 'STOCK_EMPTY'
+              ? 'Stok Kosong'
+              : order.stockCheckStatus === 'STOCK_PARTIAL'
+                ? `Stok Kurang (${order.stockCheckAvailableQty ?? 0} unit)`
+                : stockAudit.autoPassed
+                  ? 'Stok Katalog Mencukupi'
+                  : 'Perlu Cek Stok WA Supplier';
+
+      const stockResultRows: WizardStepDetailRow[] = [
+        {
+          label: 'Supplier Utama',
+          value: supplier ? `${supplier.name} (${supplier.city})` : 'Belum tertaut',
+        },
+        {
+          label: 'Kebutuhan Order',
+          value: `${totalUnits} unit · ${order.items.map((i) => `${i.sku} (${i.quantity}x)`).join(', ')}`,
+        },
+        {
+          label: 'Status Kesiapan Stok',
+          value: stockStatusLabel,
+          tone:
+            stockDone || order.stockCheckStatus === 'STOCK_READY'
+              ? 'good'
+              : order.stockCheckStatus === 'STOCK_EMPTY' || order.stockCheckStatus === 'STOCK_PARTIAL'
+                ? 'danger'
+                : 'warn',
+        },
+        {
+          label: 'Stok Terverifikasi & SLA',
+          value: `${order.stockCheckAvailableQty ?? primaryLink?.stockAvailable ?? '-'} unit · SLA ${supplier?.avgProcessingHours ?? 12} jam`,
+          mono: true,
+        },
+        {
+          label: 'Referensi Audit / WA',
+          value: stockProof?.evidenceRef || (stockDone ? 'Terverifikasi' : 'Menunggu'),
+          mono: true,
+        },
+      ];
+      const stockProcessResult: WizardStepProcessResult | undefined =
+        stockDone ||
+        stockProof ||
+        (order.stockCheckStatus && order.stockCheckStatus !== 'IDLE') ||
+        !stockAudit.autoPassed
+          ? {
+              headline: stockDone
+                ? 'Hasil Verifikasi Stok & Kesiapan Supplier (Terpenuhi)'
+                : 'Evaluasi Kesiapan Stok Supplier',
+              executedBy: stockProof?.executedBy,
+              executedAt: stockProof?.executedAt || order.stockCheckRespondedAt,
+              evidenceRef: stockProof?.evidenceRef,
+              rows: stockResultRows,
+              note: stockProof?.summary || order.stockCheckSummary || stockAudit.auditDetail,
+            }
+          : undefined;
+
+      const marginItemBreakdown = order.items
+        .map(
+          (i) =>
+            `${i.productName} (${i.quantity}x): Jual ${formatIDR(i.sellingPrice * i.quantity)} - HPP ${formatIDR(i.purchaseCost * i.quantity)} = ${formatIDR((i.sellingPrice - i.purchaseCost) * i.quantity)}`
+        )
+        .join(' · ');
+      const marginRows: WizardStepDetailRow[] = [
+        { label: 'Harga Jual Produk (Subtotal)', value: formatIDR(order.subtotal), mono: true },
+        { label: 'Diskon / Potongan Pembeli', value: `- ${formatIDR(order.discount)}`, mono: true },
+        { label: 'Pendapatan Produk Bersih', value: formatIDR(netRevenue), mono: true },
+        {
+          label: `Total HPP Supplier (${totalUnits} unit)`,
+          value: `- ${formatIDR(totalCogs)}`,
+          mono: true,
+        },
+        {
+          label: 'Laba Kotor (Gross Profit)',
+          value: `${grossProfit >= 0 ? '+' : ''}${formatIDR(grossProfit)} (${grossMarginPct.toFixed(1)}%)`,
+          tone: grossProfit > 0 ? 'good' : 'danger',
+          mono: true,
+        },
+        {
+          label: `Biaya Komisi Kanal (${order.channelType})`,
+          value: `- ${formatIDR(order.marketplaceFee)}`,
+          mono: true,
+        },
+        {
+          label: 'Alokasi Biaya Iklan',
+          value: `- ${formatIDR(order.adCostAttributed)}`,
+          mono: true,
+        },
+        {
+          label: 'Ongkir Dibayar Pembeli (Pass-through)',
+          value: formatIDR(order.shippingFeeCharged),
+          mono: true,
+        },
+      ];
+      if (shippingGap && shippingGap.diff !== 0) {
+        marginRows.push({
+          label: 'Selisih Ongkir vs RajaOngkir',
+          value: shippingGap.isUndercharged
+            ? `- ${formatIDR(Math.abs(shippingGap.diff))} (Subsidi Kurang)`
+            : `+ ${formatIDR(shippingGap.diff)} (Surplus)`,
+          tone: shippingGap.isUndercharged ? 'warn' : 'good',
+          mono: true,
+        });
+      }
+      marginRows.push(
+        {
+          label: 'Laba Bersih & Margin Bersih %',
+          value: `${estNetProfit >= 0 ? '+' : ''}${formatIDR(estNetProfit)} (${marginPct.toFixed(1)}%)`,
+          tone: estNetProfit > 0 ? 'good' : 'danger',
+          mono: true,
+        },
+        {
+          label: 'Referensi Audit Margin',
+          value: marginProof?.evidenceRef || (marginDone ? 'Terverifikasi' : 'Belum disahkan'),
+          mono: true,
+        }
+      );
+
+      const marginProcessResult: WizardStepProcessResult = {
+        headline: marginDone
+          ? 'Hasil Perhitungan & Audit Margin Bersih (Terpenuhi)'
+          : marginAudit.autoPassed
+            ? 'Rincian Perhitungan Margin Transaksi (Siap Disahkan)'
+            : 'Peringatan Margin Bersih Negatif / Defisit',
+        executedBy: marginProof?.executedBy,
+        executedAt: marginProof?.executedAt,
+        evidenceRef: marginProof?.evidenceRef,
+        rows: marginRows,
+        formulaSummary: `${formatIDR(netRevenue)} (Net) - ${formatIDR(totalCogs)} (HPP) - ${formatIDR(order.marketplaceFee)} (Komisi) - ${formatIDR(order.adCostAttributed)} (Iklan) = ${estNetProfit >= 0 ? '+' : ''}${formatIDR(estNetProfit)} (${marginPct.toFixed(1)}%)`,
+        note: marginItemBreakdown || marginAudit.auditDetail,
+      };
 
       const workflowSteps: StageWorkflowStep[] = [
         {
@@ -481,6 +708,7 @@ export function getStageOperationalControlSpec(params: {
                 : 'Belum Terpenuhi',
           controlType: 'VERIFY_PAYMENT_OR_COD',
           requiredForNextStage: true,
+          processResult: payProcessResult,
         },
         {
           id: 'step-ver-dup',
@@ -498,6 +726,7 @@ export function getStageOperationalControlSpec(params: {
               : 'Perlu Klarifikasi',
           controlType: 'AUDIT_DUPLICATE_CUSTOMER',
           requiredForNextStage: true,
+          processResult: dupProcessResult,
         },
         {
           id: 'step-ver-addr',
@@ -515,6 +744,7 @@ export function getStageOperationalControlSpec(params: {
               : 'Perlu Dilengkapi',
           controlType: 'AUDIT_ADDRESS_COURIER',
           requiredForNextStage: true,
+          processResult: addrProcessResult,
         },
         {
           id: 'step-ver-stock',
@@ -548,6 +778,7 @@ export function getStageOperationalControlSpec(params: {
               : order.stockCheckStatus === 'STOCK_PARTIAL'
                 ? 'Stok supplier kurang dari pesanan. Pilih supplier cadangan atau konfirmasi pembeli.'
                 : null,
+          processResult: stockProcessResult,
         },
         {
           id: 'step-ver-margin',
@@ -565,6 +796,7 @@ export function getStageOperationalControlSpec(params: {
               : 'Margin Negatif',
           controlType: 'AUDIT_MARGIN',
           requiredForNextStage: true,
+          processResult: marginProcessResult,
         },
         {
           id: 'step-ver-advance',
@@ -633,6 +865,13 @@ export function getStageOperationalControlSpec(params: {
                 : 'Minta bukti transfer atau kirim pengingat pembayaran.',
           },
           {
+            id: 'wa-ver-inv',
+            label: 'Kirim Invoice ke Pembeli',
+            partyType: 'CUSTOMER',
+            intent: 'KIRIM_INVOICE',
+            description: 'Kirim rincian tagihan & instruksi bayar awal ke pembeli via WhatsApp.',
+          },
+          {
             id: 'wa-ver-stock',
             label: 'Tanya Stok ke Supplier',
             partyType: 'SUPPLIER',
@@ -667,6 +906,85 @@ export function getStageOperationalControlSpec(params: {
           ? 'Terbitkan Purchase Order (PO) ke supplier pada langkah 2 terlebih dahulu.'
           : null;
 
+      const vfdBuyerWaLog = findLatestLog(
+        (l) => l.targetParty === 'CUSTOMER' && l.actionCode === 'WA_KIRIM_STATUS_PESANAN',
+        buyerCutoff
+      );
+      const vfdBuyerResult: WizardStepProcessResult = {
+        headline: vfdBuyerDone
+          ? 'Hasil Notifikasi Status Terverifikasi ke Pembeli'
+          : 'Kesiapan Audit & Notifikasi Pembeli',
+        executedBy: vfdBuyerWaLog?.actor,
+        executedAt: vfdBuyerWaLog?.timestamp,
+        rows: [
+          {
+            label: 'Skor Audit Tahap Verifikasi',
+            value: `${checklistDone}/${VERIFICATION_CHECK_KEYS.length} poin sah`,
+            tone: auditOk ? 'good' : 'warn',
+            mono: true,
+          },
+          {
+            label: 'Penerima WhatsApp',
+            value: `${order.customerName} (${customer?.whatsapp || customer?.phone || '-'})`,
+          },
+          {
+            label: 'Status Pesan Status Order',
+            value: vfdBuyerDone ? 'Terkirim ke Pembeli' : 'Menunggu Kirim WA',
+            tone: vfdBuyerDone ? 'good' : 'warn',
+          },
+          {
+            label: 'Nilai Transaksi',
+            value: formatIDR(order.totalOrderValue),
+            mono: true,
+          },
+        ],
+        note:
+          vfdBuyerWaLog?.detail ||
+          'Pembeli diberi tahu bahwa pesanan lolos verifikasi dan siap masuk penerbitan PO.',
+      };
+
+      const vfdPoLog = findLatestLog(
+        (l) => l.actionCode.includes('PO') || l.label.toLowerCase().includes('po'),
+        order.wizardStepResets?.['step-vfd-po'] || ''
+      );
+      const vfdPoResult: WizardStepProcessResult = {
+        headline:
+          poReady && linkedPo
+            ? `Detail Purchase Order ${linkedPo.poNumber}`
+            : 'Rencana Penerbitan Purchase Order (PO)',
+        executedBy: vfdPoLog?.actor,
+        executedAt: linkedPo?.createdAt || vfdPoLog?.timestamp,
+        evidenceRef: linkedPo?.poNumber,
+        rows: [
+          {
+            label: 'Nomor PO Supplier',
+            value: linkedPo ? linkedPo.poNumber : 'Belum Diterbitkan',
+            tone: poReady ? 'good' : 'warn',
+            mono: true,
+          },
+          {
+            label: 'Supplier Tujuan',
+            value: linkedPo?.supplierName || supplier?.name || '-',
+          },
+          {
+            label: 'Total Item & Unit',
+            value: `${order.items.length} SKU (${totalUnits} unit)`,
+            mono: true,
+          },
+          {
+            label: 'Estimasi HPP PO',
+            value: formatIDR(linkedPo ? linkedPo.totalExpectedCost : totalCogs),
+            mono: true,
+          },
+          {
+            label: 'Status PO Saat Ini',
+            value: linkedPo ? formatPoStatusLabel(linkedPo.status) : 'Draft / Siap Terbit',
+            tone: poReady ? 'good' : 'neutral',
+          },
+        ],
+        note: order.items.map((i) => `${i.sku} (${i.quantity}x @ ${formatIDR(i.purchaseCost)})`).join(' · '),
+      };
+
       const workflowSteps: StageWorkflowStep[] = [
         {
           id: 'step-vfd-buyer',
@@ -683,6 +1001,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: vfdBuyerDone ? 'Terkirim' : auditOk ? 'Wajib Dikabari' : 'Perlu Audit',
           controlType: 'WA_BUYER_STATUS',
           requiredForNextStage: true,
+          processResult: vfdBuyerResult,
         },
         {
           id: 'step-vfd-po',
@@ -697,6 +1016,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: poReady ? 'PO Terbit' : poReset ? 'Perlu Terbit/Cek Ulang' : 'Wajib Buat PO',
           controlType: 'CREATE_PO',
           requiredForNextStage: true,
+          processResult: vfdPoResult,
         },
         {
           id: 'step-vfd-advance',
@@ -784,6 +1104,82 @@ export function getStageOperationalControlSpec(params: {
           ? 'Konfirmasi antrean packing dari supplier pada langkah 2 terlebih dahulu.'
           : null;
 
+      const waitPoWaLog = findLatestLog(
+        (l) => l.targetParty === 'SUPPLIER' && l.actionCode === 'WA_KIRIM_PO',
+        waitPoCutoff
+      );
+      const waitPoResult: WizardStepProcessResult = {
+        headline: poSent
+          ? `Rincian PO ${linkedPo?.poNumber || ''} Terkirim ke Supplier`
+          : 'Detail Pengiriman PO ke WhatsApp Supplier',
+        executedBy: waitPoWaLog?.actor,
+        executedAt: waitPoWaLog?.timestamp || linkedPo?.createdAt,
+        evidenceRef: linkedPo?.poNumber,
+        rows: [
+          {
+            label: 'Nomor PO',
+            value: linkedPo?.poNumber || 'Belum Ada PO',
+            tone: linkedPo ? 'good' : 'warn',
+            mono: true,
+          },
+          {
+            label: 'Supplier & Kontak WA',
+            value: `${supplier?.name || linkedPo?.supplierName || '-'} (${supplier?.whatsapp || supplier?.phone || '-'})`,
+          },
+          {
+            label: 'Nilai Pembelian (HPP)',
+            value: formatIDR(linkedPo ? linkedPo.totalExpectedCost : totalCogs),
+            mono: true,
+          },
+          {
+            label: 'Status Pengiriman WA PO',
+            value: poSent ? 'Sudah Dikirim via WA' : 'Belum Dikirim via WA',
+            tone: poSent ? 'good' : 'warn',
+          },
+        ],
+        note:
+          waitPoWaLog?.detail ||
+          `Pengiriman PO white-label untuk ${totalUnits} unit ke alamat ${order.shippingAddress}.`,
+      };
+
+      const waitConfirmLog = findLatestLog(
+        (l) =>
+          (l.targetParty === 'SUPPLIER' && l.actionCode === 'WA_TANYA_STATUS_PROSES') ||
+          l.actionCode.includes('CONFIRM'),
+        waitConfirmCutoff
+      );
+      const waitConfirmResult: WizardStepProcessResult = {
+        headline: supConfirmed
+          ? 'Hasil Konfirmasi Antrean Gudang Supplier'
+          : 'Status Konfirmasi Pengerjaan Supplier',
+        executedBy: waitConfirmLog?.actor,
+        executedAt: linkedPo?.supplierConfirmedAt || waitConfirmLog?.timestamp,
+        evidenceRef: linkedPo?.poNumber,
+        rows: [
+          {
+            label: 'Status Konfirmasi PO',
+            value: linkedPo?.supplierConfirmedAt
+              ? `Terkonfirmasi (${formatDateID(linkedPo.supplierConfirmedAt, true)})`
+              : supConfirmed
+                ? 'Sudah Di-follow-up WA'
+                : 'Menunggu Konfirmasi',
+            tone: supConfirmed ? 'good' : 'warn',
+          },
+          {
+            label: 'Status PO Terkini',
+            value: linkedPo ? formatPoStatusLabel(linkedPo.status) : '-',
+          },
+          {
+            label: 'Target SLA Proses Gudang',
+            value: `${supplier?.avgProcessingHours ?? 12} jam kerja`,
+            mono: true,
+          },
+        ],
+        note:
+          waitConfirmLog?.detail ||
+          `Pastikan ${supplier?.name || 'supplier'} mengunci stok & memasukkan PO ke jadwal packing.`,
+      };
+
       const workflowSteps: StageWorkflowStep[] = [
         {
           id: 'step-wait-po',
@@ -800,6 +1196,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: poSent ? 'Terkirim' : linkedPo ? 'Kirim WA PO' : 'Buat & Kirim PO',
           controlType: 'WA_SEND_PO',
           requiredForNextStage: true,
+          processResult: waitPoResult,
         },
         {
           id: 'step-wait-confirm',
@@ -812,6 +1209,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: supConfirmed ? 'Terkonfirmasi' : 'Menunggu Konfirmasi',
           controlType: 'CONFIRM_SUPPLIER_PO',
           requiredForNextStage: true,
+          processResult: waitConfirmResult,
         },
         {
           id: 'step-wait-advance',
@@ -902,6 +1300,74 @@ export function getStageOperationalControlSpec(params: {
           ? 'Kirim update status sedang dikemas ke pembeli (WA) pada langkah 2 terlebih dahulu.'
           : null;
 
+      const procSupLog = findLatestLog(
+        (l) => l.targetParty === 'SUPPLIER' && l.actionCode === 'WA_TANYA_STATUS_PROSES',
+        procSupCutoff
+      );
+      const procSupResult: WizardStepProcessResult = {
+        headline: packingFollowed
+          ? 'Hasil Monitoring Packing & QC Gudang Supplier'
+          : 'Status Antrean Packing & QC Gudang',
+        executedBy: procSupLog?.actor,
+        executedAt: procSupLog?.timestamp || linkedPo?.supplierConfirmedAt || undefined,
+        evidenceRef: linkedPo?.poNumber,
+        rows: [
+          {
+            label: 'PO & Supplier',
+            value: `${linkedPo?.poNumber || '-'} · ${supplier?.name || linkedPo?.supplierName || '-'}`,
+            mono: true,
+          },
+          {
+            label: 'Status Packing Gudang',
+            value: linkedPo ? formatPoStatusLabel(linkedPo.status) : 'Dalam Pemantauan',
+            tone: packingFollowed ? 'good' : 'warn',
+          },
+          {
+            label: 'Kurir & Berat Paket',
+            value: `${order.shippingProvider || '-'} · ${weightGrams} gram`,
+            mono: true,
+          },
+          {
+            label: 'Target Cut-off Pickup',
+            value: '15.00 WIB hari ini',
+            mono: true,
+          },
+        ],
+        note:
+          procSupLog?.detail ||
+          `Pastikan pengemasan white-label (${totalUnits} unit) lolos cek kualitas sebelum diserahkan ke kurir.`,
+      };
+
+      const procBuyerLog = findLatestLog(
+        (l) => l.targetParty === 'CUSTOMER' && l.actionCode === 'WA_KIRIM_STATUS_PESANAN',
+        procBuyerCutoff
+      );
+      const procBuyerResult: WizardStepProcessResult = {
+        headline: buyerUpdated
+          ? 'Bukti Notifikasi Sedang Dikemas ke Pembeli'
+          : 'Notifikasi Status Pengemasan ke Pembeli',
+        executedBy: procBuyerLog?.actor,
+        executedAt: procBuyerLog?.timestamp,
+        rows: [
+          {
+            label: 'Pembeli Tujuan',
+            value: `${order.customerName} (${customer?.whatsapp || customer?.phone || '-'})`,
+          },
+          {
+            label: 'Status Pesan Pengemasan',
+            value: buyerUpdated ? 'Terkirim ke Pembeli' : 'Belum Dikirim',
+            tone: buyerUpdated ? 'good' : 'warn',
+          },
+          {
+            label: 'Item Dikemas',
+            value: `${totalUnits} unit (${order.items.map((i) => i.productName).join(', ')})`,
+          },
+        ],
+        note:
+          procBuyerLog?.detail ||
+          'Pembeli diinformasikan pesanan sedang dalam proses pengemasan & persiapan pickup kurir.',
+      };
+
       const workflowSteps: StageWorkflowStep[] = [
         {
           id: 'step-proc-sup',
@@ -914,6 +1380,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: packingFollowed ? 'Terpantau' : 'Perlu Follow-up',
           controlType: 'MONITOR_PACKING',
           requiredForNextStage: true,
+          processResult: procSupResult,
         },
         {
           id: 'step-proc-buyer',
@@ -926,6 +1393,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: buyerUpdated ? 'Terkirim' : 'Wajib Dikabari',
           controlType: 'WA_BUYER_STATUS',
           requiredForNextStage: true,
+          processResult: procBuyerResult,
         },
         {
           id: 'step-proc-advance',
@@ -1012,6 +1480,75 @@ export function getStageOperationalControlSpec(params: {
           ? 'Kirim nomor resi & info kurir ke pembeli (WA) pada langkah 2 terlebih dahulu.'
           : null;
 
+      const rtsResiLog = findLatestLog(
+        (l) =>
+          l.actionCode.includes('TRACKING') ||
+          l.actionCode.includes('LOGISTICS') ||
+          l.actionCode.includes('RESI')
+      );
+      const rtsResiResult: WizardStepProcessResult = {
+        headline: trackingOk
+          ? `Resi Ekspedisi Tercatat (${order.trackingNumber})`
+          : 'Kelengkapan Kurir & Nomor Resi Pengiriman',
+        executedBy: rtsResiLog?.actor,
+        executedAt: rtsResiLog?.timestamp,
+        evidenceRef: trackingOk ? order.trackingNumber : undefined,
+        rows: [
+          { label: 'Ekspedisi / Layanan', value: order.shippingProvider || '-' },
+          {
+            label: 'Nomor Resi Pengiriman',
+            value: trackingOk ? order.trackingNumber : 'Belum Diisi',
+            tone: trackingOk ? 'good' : 'warn',
+            mono: true,
+          },
+          {
+            label: 'Rute & Berat Paket',
+            value: `${originCity.cityName} -> ${destinationCity.cityName} (${weightGrams}g)`,
+            mono: true,
+          },
+          {
+            label: 'Ongkir Tercatat',
+            value: formatIDR(order.shippingFeeCharged),
+            mono: true,
+          },
+        ],
+        note:
+          rtsResiLog?.detail ||
+          `Alamat tujuan: ${order.shippingAddress}`,
+      };
+
+      const rtsWaLog = findLatestLog(
+        (l) => l.targetParty === 'CUSTOMER' && l.actionCode === 'WA_KIRIM_STATUS_PESANAN',
+        rtsWaCutoff
+      );
+      const rtsWaResult: WizardStepProcessResult = {
+        headline: buyerNotified
+          ? 'Notifikasi Resi & Kurir Terkirim ke Pembeli'
+          : 'Kesiapan Kirim Info Resi ke Pembeli',
+        executedBy: rtsWaLog?.actor,
+        executedAt: rtsWaLog?.timestamp,
+        evidenceRef: trackingOk ? order.trackingNumber : undefined,
+        rows: [
+          {
+            label: 'Pembeli & WhatsApp',
+            value: `${order.customerName} (${customer?.whatsapp || customer?.phone || '-'})`,
+          },
+          {
+            label: 'Resi yang Dikirim',
+            value: trackingOk ? `${order.shippingProvider} · ${order.trackingNumber}` : 'Menunggu Input Resi',
+            mono: true,
+          },
+          {
+            label: 'Status Pengiriman Pesan WA',
+            value: buyerNotified ? 'Terkirim' : 'Belum Dikirim',
+            tone: buyerNotified ? 'good' : 'warn',
+          },
+        ],
+        note:
+          rtsWaLog?.detail ||
+          'Pembeli menerima nomor resi aktif dan perkiraan estimasi tiba paket.',
+      };
+
       const workflowSteps: StageWorkflowStep[] = [
         {
           id: 'step-rts-resi',
@@ -1024,6 +1561,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: trackingOk ? 'Resi Tercatat' : 'Wajib Diisi',
           controlType: 'INPUT_TRACKING',
           requiredForNextStage: true,
+          processResult: rtsResiResult,
         },
         {
           id: 'step-rts-wa',
@@ -1036,6 +1574,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: buyerNotified ? 'Terkirim' : 'Wajib Dikirim',
           controlType: 'WA_BUYER_STATUS',
           requiredForNextStage: true,
+          processResult: rtsWaResult,
         },
         {
           id: 'step-rts-advance',
@@ -1116,6 +1655,71 @@ export function getStageOperationalControlSpec(params: {
           ? 'Kirim notifikasi resi & pengingat penerimaan ke pembeli (WA) pada langkah 2 terlebih dahulu.'
           : null;
 
+      const shpResiLog = findLatestLog(
+        (l) => l.actionCode.includes('TRACKING') || l.actionCode.includes('SHIPPED')
+      );
+      const shpResiResult: WizardStepProcessResult = {
+        headline: shpTrackingOk
+          ? `Status Pengiriman Aktif (${order.shippingProvider})`
+          : 'Verifikasi Nomor Resi & Ekspedisi',
+        executedBy: shpResiLog?.actor,
+        executedAt: shpResiLog?.timestamp,
+        evidenceRef: shpTrackingOk ? order.trackingNumber : undefined,
+        rows: [
+          { label: 'Kurir & Resi', value: `${order.shippingProvider || '-'} · ${order.trackingNumber || '-'}`, mono: true },
+          { label: 'Rute Pengiriman', value: `${originCity.cityName} -> ${destinationCity.cityName}` },
+          {
+            label: 'Estimasi ETD / Berat',
+            value: `${order.rajaongkirCheck?.etd || '2-4'} hari · ${weightGrams}g`,
+            mono: true,
+          },
+          {
+            label: 'Status Resi',
+            value: shpTrackingOk ? 'Aktif Terlacak' : 'Perlu Verifikasi',
+            tone: shpTrackingOk ? 'good' : 'warn',
+          },
+        ],
+        note: `Tujuan pengiriman: ${order.shippingAddress}`,
+      };
+
+      const codRemaining = Math.max(0, order.totalOrderValue - (order.downPaymentAmount || 0));
+      const shpWaLog = findLatestLog(
+        (l) => l.targetParty === 'CUSTOMER' && l.actionCode === 'WA_KIRIM_STATUS_PESANAN',
+        shpWaCutoff
+      );
+      const shpWaResult: WizardStepProcessResult = {
+        headline: buyerNotified
+          ? 'Notifikasi Pengiriman & Pengingat Penerimaan Terkirim'
+          : 'Pengingat Penerimaan Paket ke Pembeli',
+        executedBy: shpWaLog?.actor,
+        executedAt: shpWaLog?.timestamp,
+        rows: [
+          {
+            label: 'Pembeli',
+            value: `${order.customerName} (${customer?.whatsapp || customer?.phone || '-'})`,
+          },
+          {
+            label: 'Tagihan COD Saat Tiba',
+            value:
+              order.paymentMethod === 'COD'
+                ? formatIDR(codRemaining)
+                : 'Non-COD (Sudah Lunas / Escrow)',
+            tone: order.paymentMethod === 'COD' ? 'warn' : 'good',
+            mono: true,
+          },
+          {
+            label: 'Status Notifikasi WA',
+            value: buyerNotified ? 'Terkirim ke Pembeli' : 'Belum Dikirim',
+            tone: buyerNotified ? 'good' : 'warn',
+          },
+        ],
+        note:
+          shpWaLog?.detail ||
+          (order.paymentMethod === 'COD'
+            ? `Ingatkan pembeli menyiapkan tunai ${formatIDR(codRemaining)} saat kurir tiba.`
+            : 'Pembeli diingatkan memantau paket hingga tiba.'),
+      };
+
       const workflowSteps: StageWorkflowStep[] = [
         {
           id: 'step-shp-resi',
@@ -1128,6 +1732,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: shpTrackingOk ? 'Aktif' : 'Perlu Resi',
           controlType: 'INPUT_TRACKING',
           requiredForNextStage: true,
+          processResult: shpResiResult,
         },
         {
           id: 'step-shp-wa',
@@ -1142,6 +1747,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: buyerNotified ? 'Terkirim' : 'Wajib Dikirim',
           controlType: 'WA_BUYER_STATUS',
           requiredForNextStage: true,
+          processResult: shpWaResult,
         },
         {
           id: 'step-shp-advance',
@@ -1224,6 +1830,63 @@ export function getStageOperationalControlSpec(params: {
           ? 'Konfirmasi kepuasan & kirim invoice lunas ke pembeli (WA) pada langkah 2 terlebih dahulu.'
           : null;
 
+      const delPayLog = findLatestLog(
+        (l) => l.actionCode.includes('PAYMENT') || l.actionCode.includes('SETTLE')
+      );
+      const delPayResult: WizardStepProcessResult = {
+        headline: settled
+          ? 'Hasil Settlement & Rekonsiliasi Dana Pesanan'
+          : 'Rincian Tagihan & Settlement Dana Pembeli',
+        executedBy: delPayLog?.actor,
+        executedAt: delPayLog?.timestamp,
+        evidenceRef: order.paymentReference,
+        rows: [
+          { label: 'Metode & Status Dana', value: `${methodLabel} · ${formatPaymentStatusLabel(order.paymentStatus)}`, tone: settled ? 'good' : 'warn' },
+          { label: 'Total Nilai Tagihan', value: formatIDR(order.totalOrderValue), mono: true },
+          {
+            label: 'DP / Pembayaran Diterima',
+            value: settled
+              ? formatIDR(order.totalOrderValue)
+              : formatIDR(order.downPaymentAmount || 0),
+            mono: true,
+          },
+          {
+            label: 'Estimasi Laba Bersih',
+            value: `${estNetProfit >= 0 ? '+' : ''}${formatIDR(estNetProfit)} (${marginPct.toFixed(1)}%)`,
+            tone: estNetProfit > 0 ? 'good' : 'danger',
+            mono: true,
+          },
+        ],
+        formulaSummary: `${formatIDR(netRevenue)} (Net) - ${formatIDR(totalCogs)} (HPP) - ${formatIDR(order.marketplaceFee)} (Komisi) - ${formatIDR(order.adCostAttributed)} (Iklan) = ${estNetProfit >= 0 ? '+' : ''}${formatIDR(estNetProfit)} (${marginPct.toFixed(1)}%)`,
+        note: delPayLog?.detail || 'Pastikan dana COD dari ekspedisi atau escrow kanal sudah cair penuh.',
+      };
+
+      const delWaLog = findLatestLog(
+        (l) =>
+          l.targetParty === 'CUSTOMER' &&
+          (l.actionCode === 'WA_KIRIM_STATUS_PESANAN' || l.actionCode === 'WA_KIRIM_INVOICE'),
+        delWaCutoff
+      );
+      const delWaResult: WizardStepProcessResult = {
+        headline: buyerWa
+          ? 'Konfirmasi Kepuasan & Invoice Final Terkirim'
+          : 'Konfirmasi Penerimaan Paket Pembeli',
+        executedBy: delWaLog?.actor,
+        executedAt: delWaLog?.timestamp,
+        rows: [
+          {
+            label: 'Pembeli',
+            value: `${order.customerName} (${customer?.whatsapp || customer?.phone || '-'})`,
+          },
+          {
+            label: 'Status Konfirmasi WA',
+            value: buyerWa ? 'Terkirim ke Pembeli' : 'Belum Dikonfirmasi',
+            tone: buyerWa ? 'good' : 'warn',
+          },
+        ],
+        note: delWaLog?.detail || 'Pastikan barang diterima dalam kondisi baik tanpa komplain.',
+      };
+
       const workflowSteps: StageWorkflowStep[] = [
         {
           id: 'step-del-pay',
@@ -1236,6 +1899,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: settled ? 'Lunas' : 'Perlu Pelunasan',
           controlType: 'SETTLE_PAYMENT',
           requiredForNextStage: true,
+          processResult: delPayResult,
         },
         {
           id: 'step-del-wa',
@@ -1248,6 +1912,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: buyerWa ? 'Terkirim' : 'Wajib Dikonfirmasi',
           controlType: 'WA_BUYER_STATUS',
           requiredForNextStage: true,
+          processResult: delWaResult,
         },
         {
           id: 'step-del-advance',
@@ -1318,6 +1983,77 @@ export function getStageOperationalControlSpec(params: {
         order.paymentStatus === 'PAID' && !order.wizardStepResets?.['step-cmp-finance'];
       const retentionSent = hasWaBuyerNotified('KIRIM_STATUS_STOK', cmpRetCutoff);
 
+      const realizedPoItem = linkedPo?.items.find((i) => i.orderId === order.id);
+      const realizedCogs = realizedPoItem ? realizedPoItem.actualCost : totalCogs;
+      const realizedNetProfit =
+        netRevenue - realizedCogs - order.marketplaceFee - order.adCostAttributed;
+      const realizedMarginPct = netRevenue > 0 ? (realizedNetProfit / netRevenue) * 100 : 0;
+
+      const cmpFinanceLog = findLatestLog(
+        (l) => l.actionCode.includes('PAYMENT') || l.actionCode.includes('COMPLETED')
+      );
+      const cmpFinanceResult: WizardStepProcessResult = {
+        headline: paid
+          ? 'Rekonsiliasi Laba Bersih & Pembukuan Final (Tercatat)'
+          : 'Rekonsiliasi Keuangan Transaksi Selesai',
+        executedBy: cmpFinanceLog?.actor,
+        executedAt: cmpFinanceLog?.timestamp,
+        evidenceRef: order.paymentReference || linkedPo?.poNumber,
+        rows: [
+          { label: 'Pendapatan Produk Bersih', value: formatIDR(netRevenue), mono: true },
+          { label: 'HPP Supplier Realisasi', value: `- ${formatIDR(realizedCogs)}`, mono: true },
+          {
+            label: `Komisi Kanal (${order.channelType}) + Iklan`,
+            value: `- ${formatIDR(order.marketplaceFee + order.adCostAttributed)}`,
+            mono: true,
+          },
+          {
+            label: 'Laba Bersih Final & Margin %',
+            value: `${realizedNetProfit >= 0 ? '+' : ''}${formatIDR(realizedNetProfit)} (${realizedMarginPct.toFixed(1)}%)`,
+            tone: realizedNetProfit > 0 ? 'good' : 'danger',
+            mono: true,
+          },
+          {
+            label: 'Status Kas Pembayaran',
+            value: formatPaymentStatusLabel(order.paymentStatus),
+            tone: paid ? 'good' : 'warn',
+          },
+        ],
+        formulaSummary: `${formatIDR(netRevenue)} (Net) - ${formatIDR(realizedCogs)} (HPP) - ${formatIDR(order.marketplaceFee)} (Komisi) - ${formatIDR(order.adCostAttributed)} (Iklan) = ${realizedNetProfit >= 0 ? '+' : ''}${formatIDR(realizedNetProfit)} (${realizedMarginPct.toFixed(1)}%)`,
+        note: `PO Referensi: ${linkedPo?.poNumber || '-'} · Status Pembukuan: ${paid ? 'Lunas & Diakui' : 'Menunggu Settlement'}`,
+      };
+
+      const cmpRetLog = findLatestLog(
+        (l) => l.targetParty === 'CUSTOMER' && l.actionCode === 'WA_KIRIM_STATUS_STOK',
+        cmpRetCutoff
+      );
+      const cmpRetResult: WizardStepProcessResult = {
+        headline: retentionSent
+          ? 'Hasil Follow-Up Retensi & Repeat Order'
+          : 'Rencana Retensi Pelanggan',
+        executedBy: cmpRetLog?.actor,
+        executedAt: cmpRetLog?.timestamp,
+        rows: [
+          {
+            label: 'Pelanggan & Segmen',
+            value: `${order.customerName} (${customer ? formatCustomerSegmentLabel(customer.segment) : 'Reguler'})`,
+          },
+          {
+            label: 'Total Order Pelanggan',
+            value: `${customerOrders.length} transaksi`,
+            mono: true,
+          },
+          {
+            label: 'Status Pesan Retensi WA',
+            value: retentionSent ? 'Terkirim ke Pembeli' : 'Belum Dikirim',
+            tone: retentionSent ? 'good' : 'warn',
+          },
+        ],
+        note:
+          cmpRetLog?.detail ||
+          'Kirim informasi stok & promo repeat order untuk meningkatkan retensi pelanggan.',
+      };
+
       const workflowSteps: StageWorkflowStep[] = [
         {
           id: 'step-cmp-finance',
@@ -1330,6 +2066,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: paid ? 'Tercatat Lunas' : 'Cek Pelunasan',
           controlType: 'SETTLE_PAYMENT',
           requiredForNextStage: true,
+          processResult: cmpFinanceResult,
         },
         {
           id: 'step-cmp-retention',
@@ -1342,6 +2079,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: retentionSent ? 'Terkirim' : 'Wajib Follow-Up',
           controlType: 'WA_RETENTION',
           requiredForNextStage: true,
+          processResult: cmpRetResult,
         },
       ];
 
@@ -1400,6 +2138,43 @@ export function getStageOperationalControlSpec(params: {
             l.actionCode === 'STEP_RERUN_EXCEPTION_COORDINATION')
       );
 
+      const excCoordLog = findLatestLog(
+        (l) =>
+          l.stage === stage &&
+          (l.actionCode.startsWith('WA_') ||
+            l.actionCode.startsWith('FORWARD_') ||
+            l.actionCode === 'STEP_RERUN_EXCEPTION_COORDINATION'),
+        excCutoff
+      );
+      const excResult: WizardStepProcessResult = {
+        headline: hasCoord
+          ? `Hasil Koordinasi Penanganan ${stageLabel}`
+          : `Ringkasan Kasus ${stageLabel}`,
+        executedBy: excCoordLog?.actor,
+        executedAt: excCoordLog?.timestamp,
+        rows: [
+          { label: 'Status Kendala', value: stageLabel, tone: 'danger' },
+          {
+            label: 'Pembayaran & Nilai Order',
+            value: `${methodLabel} (${formatPaymentStatusLabel(order.paymentStatus)}) · ${formatIDR(order.totalOrderValue)}`,
+            mono: true,
+          },
+          {
+            label: 'Referensi PO / Resi',
+            value: `${linkedPo?.poNumber || 'Belum ada PO'} · ${order.trackingNumber || 'Tanpa resi'}`,
+            mono: true,
+          },
+          {
+            label: 'Status Koordinasi WA',
+            value: hasCoord ? 'Tercatat Selesai' : 'Perlu Koordinasi',
+            tone: hasCoord ? 'good' : 'warn',
+          },
+        ],
+        note:
+          excCoordLog?.detail ||
+          'Hubungi pembeli atau supplier melalui WhatsApp untuk menyelesaikan refund, retur, atau kirim ulang.',
+      };
+
       const workflowSteps: StageWorkflowStep[] = [
         {
           id: 'step-exc-coord',
@@ -1412,6 +2187,7 @@ export function getStageOperationalControlSpec(params: {
           statusLabel: hasCoord ? 'Terkoordinasi' : 'Perlu Koordinasi',
           controlType: 'EXCEPTION_COORDINATION',
           requiredForNextStage: true,
+          processResult: excResult,
         },
         {
           id: 'step-exc-next',
@@ -1500,12 +2276,23 @@ export interface WizardStageSummaryStepItem {
   status: StageWorkflowStep['status'];
   statusLabel: string;
   detail: string;
+  processHeadline?: string;
 }
 
 export interface WizardStageSummaryMetric {
   label: string;
   value: string;
   tone?: 'neutral' | 'good' | 'warn';
+}
+
+export interface PreviousStageResultItem {
+  stage: OrderStatus;
+  stageLabel: string;
+  ownerRole: string;
+  completedAt?: string;
+  highlight: string;
+  detail: string;
+  metrics: string[];
 }
 
 export interface WizardStageSummary {
@@ -1519,6 +2306,7 @@ export interface WizardStageSummary {
   totalActionStepsCount: number;
   stepSummaries: WizardStageSummaryStepItem[];
   operationalSnapshot: WizardStageSummaryMetric[];
+  previousStageResults: PreviousStageResultItem[];
   transitionImpactNote: string;
 }
 
@@ -1535,7 +2323,7 @@ function getStageTransitionImpactNote(
 
   switch (nextStage) {
     case 'VERIFICATION':
-      return 'Pesanan masuk ke antrean Verifikasi oleh Admin untuk validasi pembayaran/COD, audit duplikat, alamat, stok supplier, dan margin.';
+      return 'Pesanan masuk ke tahap Verifikasi oleh Admin untuk validasi pembayaran/COD, audit duplikat, alamat, stok supplier, dan margin.';
     case 'VERIFIED':
       return 'Pesanan dinyatakan terverifikasi 5/5 & sah untuk segera diterbitkan Purchase Order (PO) ke supplier.';
     case 'WAITING FOR SUPPLIER':
@@ -1571,6 +2359,180 @@ export function buildWizardStageSummary(params: {
   const totalUnits = order.items.reduce((sum, item) => sum + item.quantity, 0);
   const methodLabel = PAYMENT_METHOD_META[spec.paymentEvaluation.paymentMethod].label;
   const paymentStatusLabel = formatPaymentStatusLabel(order.paymentStatus);
+
+  const netRevenue = order.subtotal - order.discount;
+  const totalCogs = order.items.reduce((sum, item) => sum + item.purchaseCost * item.quantity, 0);
+  const estNetProfit = netRevenue - totalCogs - order.marketplaceFee - order.adCostAttributed;
+  const marginPct = netRevenue > 0 ? (estNetProfit / netRevenue) * 100 : 0;
+
+  const currentSeqIdx = ORDER_WORKFLOW_SEQUENCE.indexOf(spec.stage);
+  const fallbackAnchor = resolveLastSequentialStage(order.fulfillmentStatus, order.statusHistory);
+  const anchorIdx =
+    currentSeqIdx >= 0
+      ? currentSeqIdx
+      : Math.max(0, ORDER_WORKFLOW_SEQUENCE.indexOf(fallbackAnchor) + 1);
+
+  const pickStageNote = (note: string | undefined, fallback: string) =>
+    note && !/^Pembaruan status ke\b/i.test(note.trim()) ? note : fallback;
+
+  const previousStageResults: PreviousStageResultItem[] = [];
+  for (let i = 0; i < anchorIdx && i < ORDER_WORKFLOW_SEQUENCE.length; i += 1) {
+    const prevStage = ORDER_WORKFLOW_SEQUENCE[i];
+    const transitionLog = [...order.statusHistory]
+      .reverse()
+      .find(
+        (h) =>
+          h.fromStatus === prevStage ||
+          (prevStage === 'VERIFICATION' && h.fromStatus === 'NEW')
+      );
+    const stageOpLogs = (order.operationalLogs || []).filter(
+      (l) => l.stage === prevStage || (prevStage === 'VERIFICATION' && l.stage === 'NEW')
+    );
+    const completedAt = transitionLog?.timestamp || stageOpLogs[0]?.timestamp;
+    const ownerRole = getOrderStageOwnerRole(prevStage);
+
+    switch (prevStage) {
+      case 'VERIFICATION': {
+        const verifiedCount = countCompletedVerificationChecks(order.verificationChecklist);
+        const payEvidence = order.verificationEvidence?.payment?.evidenceRef || order.paymentReference;
+        const marginEvidence = order.verificationEvidence?.margin?.evidenceRef;
+        previousStageResults.push({
+          stage: prevStage,
+          stageLabel: ORDER_STATUS_META[prevStage].label,
+          ownerRole,
+          completedAt,
+          highlight: `Audit Verifikasi ${verifiedCount}/${VERIFICATION_CHECK_KEYS.length} Sah · Margin ${marginPct.toFixed(1)}%`,
+          detail: pickStageNote(
+            transitionLog?.note,
+            `Pembayaran ${methodLabel} (${paymentStatusLabel}), alamat & kurir ${order.shippingProvider}, stok ${supplier?.name || 'supplier'}, serta laba bersih +${formatIDR(estNetProfit)} telah terverifikasi.`
+          ),
+          metrics: [
+            `Bayar: ${methodLabel} (${paymentStatusLabel})${payEvidence ? ` · ${payEvidence}` : ''}`,
+            `Laba Bersih: ${estNetProfit >= 0 ? '+' : ''}${formatIDR(estNetProfit)} (${marginPct.toFixed(1)}%)${marginEvidence ? ` · ${marginEvidence}` : ''}`,
+            `Stok: ${supplier?.name || 'Supplier'} (${totalUnits} unit)`,
+          ],
+        });
+        break;
+      }
+      case 'VERIFIED': {
+        previousStageResults.push({
+          stage: prevStage,
+          stageLabel: ORDER_STATUS_META[prevStage].label,
+          ownerRole,
+          completedAt,
+          highlight: linkedPo
+            ? `PO ${linkedPo.poNumber} Terbit ke ${linkedPo.supplierName}`
+            : 'Siap Terbit PO & Pembeli Terinfo',
+          detail: pickStageNote(
+            transitionLog?.note,
+            `Pembeli dikabari lolos verifikasi dan Purchase Order ${linkedPo?.poNumber || ''} diterbitkan ke ${supplier?.name || 'supplier'}.`
+          ),
+          metrics: [
+            linkedPo ? `PO: ${linkedPo.poNumber}` : 'PO: Tercatat',
+            `HPP PO: ${formatIDR(linkedPo ? linkedPo.totalExpectedCost : totalCogs)}`,
+            `Status PO: ${linkedPo ? formatPoStatusLabel(linkedPo.status) : 'Terbit'}`,
+          ],
+        });
+        break;
+      }
+      case 'WAITING FOR SUPPLIER': {
+        previousStageResults.push({
+          stage: prevStage,
+          stageLabel: ORDER_STATUS_META[prevStage].label,
+          ownerRole,
+          completedAt,
+          highlight: `PO Terkirim WA & Dikonfirmasi ${supplier?.name || 'Supplier'}`,
+          detail: pickStageNote(
+            transitionLog?.note,
+            `PO dikirim ke WhatsApp supplier dan antrean pengemasan telah disanggupi.`
+          ),
+          metrics: [
+            linkedPo?.supplierConfirmedAt
+              ? `Konfirmasi: ${formatDateID(linkedPo.supplierConfirmedAt, true)}`
+              : 'Konfirmasi: Tercatat',
+            `Supplier: ${supplier?.name || '-'}`,
+          ],
+        });
+        break;
+      }
+      case 'SUPPLIER PROCESSING': {
+        previousStageResults.push({
+          stage: prevStage,
+          stageLabel: ORDER_STATUS_META[prevStage].label,
+          ownerRole,
+          completedAt,
+          highlight: 'Packing & QC Gudang Selesai · Pembeli Terinfo',
+          detail: pickStageNote(
+            transitionLog?.note,
+            `Gudang ${supplier?.name || 'supplier'} menyelesaikan pengemasan & QC dan pembeli telah diberi info progres.`
+          ),
+          metrics: [
+            `Kurir: ${order.shippingProvider || '-'}`,
+            `Jumlah: ${totalUnits} unit`,
+          ],
+        });
+        break;
+      }
+      case 'READY TO SHIP': {
+        previousStageResults.push({
+          stage: prevStage,
+          stageLabel: ORDER_STATUS_META[prevStage].label,
+          ownerRole,
+          completedAt,
+          highlight: order.trackingNumber
+            ? `Resi ${order.trackingNumber} (${order.shippingProvider})`
+            : 'Nomor Resi & Kurir Tercatat',
+          detail: pickStageNote(
+            transitionLog?.note,
+            `Resi pengiriman dicatat dan dikirim ke WhatsApp pembeli sebelum serah kurir.`
+          ),
+          metrics: [
+            `Resi: ${order.trackingNumber || '-'}`,
+            `Ongkir: ${formatIDR(order.shippingFeeCharged)}`,
+          ],
+        });
+        break;
+      }
+      case 'SHIPPED': {
+        previousStageResults.push({
+          stage: prevStage,
+          stageLabel: ORDER_STATUS_META[prevStage].label,
+          ownerRole,
+          completedAt,
+          highlight: `Paket Dikirim & Diterima (${order.shippingProvider})`,
+          detail: pickStageNote(
+            transitionLog?.note,
+            `Pengiriman melalui ${order.shippingProvider} (${order.trackingNumber || '-'}) selesai hingga tiba di alamat pembeli.`
+          ),
+          metrics: [
+            `Resi: ${order.trackingNumber || '-'}`,
+            `Alamat: ${order.shippingAddress}`,
+          ],
+        });
+        break;
+      }
+      case 'DELIVERED': {
+        previousStageResults.push({
+          stage: prevStage,
+          stageLabel: ORDER_STATUS_META[prevStage].label,
+          ownerRole,
+          completedAt,
+          highlight: `Settlement Dana (${paymentStatusLabel}) & Konfirmasi Pembeli`,
+          detail: pickStageNote(
+            transitionLog?.note,
+            `Dana pesanan terkonfirmasi ${paymentStatusLabel} dan kepuasan penerimaan paket telah dikonfirmasi pembeli.`
+          ),
+          metrics: [
+            `Total Order: ${formatIDR(order.totalOrderValue)}`,
+            `Laba Bersih: +${formatIDR(estNetProfit)} (${marginPct.toFixed(1)}%)`,
+          ],
+        });
+        break;
+      }
+      default:
+        break;
+    }
+  }
 
   const operationalSnapshot: WizardStageSummaryMetric[] = [
     {
@@ -1642,9 +2604,12 @@ export function buildWizardStageSummary(params: {
       status: s.status,
       statusLabel: s.statusLabel,
       detail: s.description,
+      processHeadline: s.processResult?.headline,
     })),
     operationalSnapshot,
+    previousStageResults,
     transitionImpactNote: getStageTransitionImpactNote(spec.stage, nextStage),
   };
 }
+
 

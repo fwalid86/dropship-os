@@ -13,6 +13,7 @@ import {
   Truck,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import { PurchaseOrder, WaybillTrackingResult } from '../types/domain';
 import {
   filterOrdersByHub,
@@ -279,14 +280,21 @@ export function FulfillmentPage() {
                       size="sm"
                       data-testid={`generate-po-${group.supplierId}`}
                       onClick={() => {
-                        const po = generatePurchaseOrder(
-                          group.supplierId,
-                          group.orders.map((o) => o.id)
-                        );
-                        if (po) {
-                          setTab('pos');
-                          setSelectedPoId(po.id);
-                        }
+                        const supId = group.supplierId;
+                        const supName = group.supplier?.name || 'Supplier';
+                        const ordIds = group.orders.map((o) => o.id);
+                        requestConfirm({
+                          title: 'Terbitkan Purchase Order Supplier',
+                          message: `Terbitkan Purchase Order ke ${supName} untuk ${ordIds.length} pesanan (estimasi modal ${formatIDR(totalModal)})?`,
+                          confirmLabel: `Ya, Terbitkan PO (${ordIds.length})`,
+                          onConfirm: () => {
+                            const po = generatePurchaseOrder(supId, ordIds);
+                            if (po) {
+                              setTab('pos');
+                              setSelectedPoId(po.id);
+                            }
+                          },
+                        });
                       }}
                     >
                       <FileCheck className="w-3.5 h-3.5" />
@@ -497,28 +505,35 @@ export function FulfillmentPage() {
                             variant="secondary"
                             data-testid={`track-shipment-${sh.orderNumber}`}
                             disabled={trackingLoadingId === sh.id}
-                            onClick={async () => {
-                              setTrackingLoadingId(sh.id);
-                              try {
-                                const resp = await fetch('/api/logistics/rajaongkir/waybill', {
-                                  method: 'POST',
-                                  headers: { 'Content-Type': 'application/json' },
-                                  body: JSON.stringify({
-                                    waybill: sh.trackingNumber,
-                                    courier: inferCourierCodeFromProvider(sh.courier),
-                                    isCod: relatedOrder?.paymentMethod === 'COD',
-                                  }),
-                                });
-                                if (resp.ok) {
-                                  const res = (await resp.json()) as WaybillTrackingResult;
-                                  setWaybillResultsByShipment((prev) => ({ ...prev, [sh.id]: res }));
-                                  syncWaybillTracking(sh.orderId, res);
-                                }
-                              } catch {
-                                pushToast({ title: 'Gagal melacak resi', variant: 'error' });
-                              } finally {
-                                setTrackingLoadingId(null);
-                              }
+                            onClick={() => {
+                              requestConfirm({
+                                title: 'Lacak & Sinkronkan Resi',
+                                message: `Lacak resi ${sh.trackingNumber} (${sh.courier}) dan perbarui status pengiriman pesanan ${sh.orderNumber}?`,
+                                confirmLabel: 'Ya, Lacak & Sinkronkan',
+                                onConfirm: async () => {
+                                  setTrackingLoadingId(sh.id);
+                                  try {
+                                    const resp = await fetch('/api/logistics/rajaongkir/waybill', {
+                                      method: 'POST',
+                                      headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({
+                                        waybill: sh.trackingNumber,
+                                        courier: inferCourierCodeFromProvider(sh.courier),
+                                        isCod: relatedOrder?.paymentMethod === 'COD',
+                                      }),
+                                    });
+                                    if (resp.ok) {
+                                      const res = (await resp.json()) as WaybillTrackingResult;
+                                      setWaybillResultsByShipment((prev) => ({ ...prev, [sh.id]: res }));
+                                      syncWaybillTracking(sh.orderId, res);
+                                    }
+                                  } catch {
+                                    pushToast({ title: 'Gagal melacak resi', variant: 'error' });
+                                  } finally {
+                                    setTrackingLoadingId(null);
+                                  }
+                                },
+                              });
                             }}
                           >
                             <Radar className="w-3 h-3" />
@@ -660,13 +675,17 @@ export function FulfillmentPage() {
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() =>
-                      updatePurchaseOrderStatus(
-                        activePo.id,
-                        'CONFIRMED',
-                        actualCostDraft || activePo.totalActualCost
-                      )
-                    }
+                    onClick={() => {
+                      const cost = actualCostDraft || activePo.totalActualCost;
+                      const poId = activePo.id;
+                      const poNumber = activePo.poNumber;
+                      requestConfirm({
+                        title: 'Konfirmasi Status PO Supplier',
+                        message: `Simpan biaya aktual ${formatIDR(cost)} dan tandai PO ${poNumber} sudah dikonfirmasi supplier?`,
+                        confirmLabel: 'Ya, Konfirmasi PO',
+                        onConfirm: () => updatePurchaseOrderStatus(poId, 'CONFIRMED', cost),
+                      });
+                    }}
                   >
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>Konfirmasi Supplier</span>
@@ -675,7 +694,16 @@ export function FulfillmentPage() {
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={() => markPurchaseOrderPaid(activePo.id)}
+                      onClick={() => {
+                        const poId = activePo.id;
+                        const poNumber = activePo.poNumber;
+                        requestConfirm({
+                          title: 'Tandai PO Lunas',
+                          message: `Tandai pembayaran Purchase Order ${poNumber} ke ${activePo.supplierName} sebagai lunas dan catat ke keuangan?`,
+                          confirmLabel: 'Ya, Tandai Lunas',
+                          onConfirm: () => markPurchaseOrderPaid(poId),
+                        });
+                      }}
                     >
                       Tandai Lunas
                     </Button>
@@ -711,14 +739,20 @@ export function FulfillmentPage() {
                       pushToast({ title: 'Masukkan Nomor Resi', variant: 'warning' });
                       return;
                     }
-                    updatePurchaseOrderStatus(
-                      activePo.id,
-                      'SHIPPED',
-                      actualCostDraft || activePo.totalActualCost,
-                      trackingDraft.trim(),
-                      courierDraft
-                    );
-                    setTrackingDraft('');
+                    const poId = activePo.id;
+                    const poNumber = activePo.poNumber;
+                    const cost = actualCostDraft || activePo.totalActualCost;
+                    const tracking = trackingDraft.trim();
+                    const courier = courierDraft;
+                    requestConfirm({
+                      title: 'Simpan Resi & Tandai Dikirim',
+                      message: `Simpan nomor resi ${tracking} (${courier}) untuk PO ${poNumber} dan ubah status pesanan terkait menjadi Dikirim?`,
+                      confirmLabel: 'Ya, Simpan & Kirim',
+                      onConfirm: () => {
+                        updatePurchaseOrderStatus(poId, 'SHIPPED', cost, tracking, courier);
+                        setTrackingDraft('');
+                      },
+                    });
                   }}
                 >
                   <Truck className="w-3.5 h-3.5" />

@@ -143,7 +143,7 @@ test('buildDailyWorkflowStages places orders accurately across the 5 daily steps
   const stages = buildDailyWorkflowStages(orders, [makePo(['o-4'])]);
 
   assert.equal(stages.length, 5);
-  assert.deepEqual(stages[0].orderIds, ['o-1']);
+  assert.deepEqual(stages[0].orderIds, ['o-1', 'o-2']);
   assert.deepEqual(stages[1].orderIds, ['o-1', 'o-2']);
   assert.deepEqual(stages[2].orderIds, ['o-3']);
   assert.deepEqual(stages[3].orderIds, ['o-4', 'o-5']);

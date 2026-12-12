@@ -28,6 +28,7 @@ import {
 } from '../../utils/hubFilter';
 import { calculateOrderProgressSummary, getNextAllowedStatuses } from '../../utils/businessLogic';
 import { formatCompactIDR, formatIDR, ORDER_STATUS_META } from '../../utils/formatters';
+import { requestConfirm } from '../../stores/useConfirmStore';
 import { Button, OrderStatusText, Surface } from '../ui/Primitives';
 
 interface IndonesiaLogisticsMapProps {
@@ -785,7 +786,14 @@ export function IndonesiaLogisticsMap({
                             <Button
                               size="sm"
                               variant="secondary"
-                              onClick={() => onGeneratePo(primarySupId, [order.id])}
+                              onClick={() =>
+                                requestConfirm({
+                                  title: 'Buat Purchase Order',
+                                  message: `Terbitkan Purchase Order supplier untuk pesanan ${order.orderNumber} (${order.customerName})?`,
+                                  confirmLabel: 'Ya, Buat PO',
+                                  onConfirm: () => onGeneratePo(primarySupId, [order.id]),
+                                })
+                              }
                             >
                               <ClipboardList className="w-3 h-3" />
                               <span>Buat PO</span>
@@ -801,12 +809,19 @@ export function IndonesiaLogisticsMap({
                                   order.trackingNumber ??
                                   ''
                                 ).trim();
-                                onAdvanceStatus(
-                                  order.id,
-                                  nextForward,
-                                  `Diperbarui dari Pelacakan Pengiriman ke ${ORDER_STATUS_META[nextForward].label}`,
-                                  draft || undefined
-                                );
+                                const targetLabel = ORDER_STATUS_META[nextForward].label;
+                                requestConfirm({
+                                  title: `Ubah Status Pesanan ${order.orderNumber}`,
+                                  message: `Perbarui status pesanan ${order.orderNumber} ke "${targetLabel}"${draft ? ` dengan resi ${draft}` : ''}?`,
+                                  confirmLabel: `Ya, ${targetLabel}`,
+                                  onConfirm: () =>
+                                    onAdvanceStatus(
+                                      order.id,
+                                      nextForward,
+                                      `Diperbarui dari Pelacakan Pengiriman ke ${targetLabel}`,
+                                      draft || undefined
+                                    ),
+                                });
                               }}
                             >
                               <span>{ORDER_STATUS_META[nextForward].label}</span>

@@ -9,6 +9,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import {
   BankMutationSource,
   MutationReconciliationMatch,
@@ -218,29 +219,45 @@ export function FinancePage() {
 
   const handleConfirmReconciliation = () => {
     if (selectedMatches.length === 0) return;
-    const count = reconcileBankMutations(selectedMatches);
-    if (count > 0) {
-      setMutationCsv('');
-      setExcludedMatchIds({});
-    }
+    const matchesToReconcile = [...selectedMatches];
+    requestConfirm({
+      title: 'Sahkan & Rekonsiliasi Mutasi',
+      message: `Cocokkan dan sahkan ${matchesToReconcile.length} mutasi pembayaran ke pesanan terkait dan catat ke buku kas?`,
+      confirmLabel: `Ya, Rekonsiliasi (${matchesToReconcile.length})`,
+      onConfirm: () => {
+        const count = reconcileBankMutations(matchesToReconcile);
+        if (count > 0) {
+          setMutationCsv('');
+          setExcludedMatchIds({});
+        }
+      },
+    });
   };
 
   const handleRecord = (e: React.FormEvent) => {
     e.preventDefault();
     if (!description.trim() || amount <= 0) return;
-    recordTransaction({
+    const txPayload = {
       date: new Date().toISOString(),
       category,
       description: description.trim(),
       amount: Number(amount),
       type: txType,
       paymentMethod,
-      status: 'SETTLED',
-      sourceType: 'ACTUAL',
+      status: 'SETTLED' as const,
+      sourceType: 'ACTUAL' as const,
+    };
+    requestConfirm({
+      title: 'Simpan Transaksi Keuangan',
+      message: `Catat transaksi ${txPayload.type === 'INFLOW' ? 'pemasukan' : 'pengeluaran'} "${txPayload.description}" senilai ${formatIDR(txPayload.amount)} ke buku besar?`,
+      confirmLabel: 'Ya, Simpan Transaksi',
+      onConfirm: () => {
+        recordTransaction(txPayload);
+        setModalOpen(false);
+        setDescription('');
+        setAmount(250000);
+      },
     });
-    setModalOpen(false);
-    setDescription('');
-    setAmount(250000);
   };
 
   if (!perms.canViewNetProfit) {
@@ -582,7 +599,18 @@ export function FinancePage() {
                       <span className="font-mono font-semibold">
                         {formatIDR(po.totalActualCost || po.totalExpectedCost)}
                       </span>
-                      <Button size="sm" variant="secondary" onClick={() => markPurchaseOrderPaid(po.id)}>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() =>
+                          requestConfirm({
+                            title: 'Lunasi Hutang Supplier (AP)',
+                            message: `Tandai PO ${po.poNumber} (${po.supplierName}) senilai ${formatIDR(po.totalActualCost || po.totalExpectedCost)} sebagai lunas dan catat kas keluar?`,
+                            confirmLabel: 'Ya, Lunasi PO',
+                            onConfirm: () => markPurchaseOrderPaid(po.id),
+                          })
+                        }
+                      >
                         Lunasi
                       </Button>
                     </div>

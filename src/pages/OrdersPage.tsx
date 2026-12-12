@@ -13,6 +13,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import { Order, OrderStatus } from '../types/domain';
 import { getNextAllowedStatuses } from '../utils/businessLogic';
 import { CsvFormatPreset, parseMarketplaceOrderCsv } from '../utils/csvOrderImport';
@@ -129,21 +130,30 @@ export function OrdersPage() {
   };
 
   const handleBulkAdvance = (targetStatus: OrderStatus) => {
-    let count = 0;
+    if (selectedIds.length === 0) return;
+    const idsToAdvance = [...selectedIds];
     const label = ORDER_STATUS_META[targetStatus].label;
-    for (const id of selectedIds) {
-      if (advanceOrderStatus(id, targetStatus, `Pembaruan massal ke ${label}`)) {
-        count++;
-      }
-    }
-    setSelectedIds([]);
-    if (count > 0) {
-      pushToast({
-        title: `${count} Pesanan Diperbarui`,
-        description: `Status berhasil diubah ke ${label}`,
-        variant: 'success',
-      });
-    }
+    requestConfirm({
+      title: `Ubah Status ${idsToAdvance.length} Pesanan`,
+      message: `Ubah status ${idsToAdvance.length} pesanan terpilih ke "${label}"?`,
+      confirmLabel: `Ya, Ubah ke ${label}`,
+      onConfirm: () => {
+        let count = 0;
+        for (const id of idsToAdvance) {
+          if (advanceOrderStatus(id, targetStatus, `Pembaruan massal ke ${label}`)) {
+            count++;
+          }
+        }
+        setSelectedIds([]);
+        if (count > 0) {
+          pushToast({
+            title: `${count} Pesanan Diperbarui`,
+            description: `Status berhasil diubah ke ${label}`,
+            variant: 'success',
+          });
+        }
+      },
+    });
   };
 
   const parsedCsvPreview = useMemo(
@@ -196,104 +206,118 @@ export function OrdersPage() {
       return;
     }
 
-    const workingCustomers = [...bizCustomers];
-    let createdCustomers = 0;
-    let imported = 0;
+    const rowsToImport = [...parsedCsvPreview.rows];
+    const detectedFormat = parsedCsvPreview.detectedFormat;
+    const newCustomersMsg =
+      newCsvCustomersCount > 0
+        ? ` dan menambahkan ${newCsvCustomersCount} pelanggan baru`
+        : '';
 
-    for (const row of parsedCsvPreview.rows) {
-      const ch =
-        bizChannels.find((c) => c.type.toLowerCase() === row.channelType.toLowerCase()) ||
-        bizChannels[0] ||
-        channels[0];
+    requestConfirm({
+      title: `Impor ${rowsToImport.length} Pesanan CSV`,
+      message: `Impor ${rowsToImport.length} pesanan (${detectedFormat})${newCustomersMsg} ke daftar pesanan aktif?`,
+      confirmLabel: `Ya, Impor ${rowsToImport.length} Pesanan`,
+      onConfirm: () => {
+        const workingCustomers = [...bizCustomers];
+        let createdCustomers = 0;
+        let imported = 0;
 
-      let cust = workingCustomers.find(
-        (c) =>
-          c.name.trim().toLowerCase() === row.customerName.trim().toLowerCase() ||
-          (row.customerPhone && (c.whatsapp === row.customerPhone || c.phone === row.customerPhone))
-      );
+        for (const row of rowsToImport) {
+          const ch =
+            bizChannels.find((c) => c.type.toLowerCase() === row.channelType.toLowerCase()) ||
+            bizChannels[0] ||
+            channels[0];
 
-      if (!cust) {
-        const phone = row.customerPhone || '6281200000000';
-        cust = addCustomer({
-          name: row.customerName,
-          phone,
-          whatsapp: phone,
-          email: `${row.customerName.toLowerCase().replace(/[^a-z0-9]+/g, '.')}@pelanggan.id`,
-          city: row.city || 'Jakarta Selatan',
-          segment: 'NEW',
-          tags: ['CSV Import', row.sourceFormat],
-          addresses: [
-            {
-              id: `addr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
-              label: 'Alamat Utama',
-              recipient: row.customerName,
+          let cust = workingCustomers.find(
+            (c) =>
+              c.name.trim().toLowerCase() === row.customerName.trim().toLowerCase() ||
+              (row.customerPhone && (c.whatsapp === row.customerPhone || c.phone === row.customerPhone))
+          );
+
+          if (!cust) {
+            const phone = row.customerPhone || '6281200000000';
+            cust = addCustomer({
+              name: row.customerName,
               phone,
-              street: row.shippingAddress,
+              whatsapp: phone,
+              email: `${row.customerName.toLowerCase().replace(/[^a-z0-9]+/g, '.')}@pelanggan.id`,
               city: row.city || 'Jakarta Selatan',
-              province: 'Indonesia',
-              postalCode: '12000',
-              isDefault: true,
-            },
-          ],
-          notes: [],
-          followUpDate: null,
+              segment: 'NEW',
+              tags: ['CSV Import', row.sourceFormat],
+              addresses: [
+                {
+                  id: `addr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                  label: 'Alamat Utama',
+                  recipient: row.customerName,
+                  phone,
+                  street: row.shippingAddress,
+                  city: row.city || 'Jakarta Selatan',
+                  province: 'Indonesia',
+                  postalCode: '12000',
+                  isDefault: true,
+                },
+              ],
+              notes: [],
+              followUpDate: null,
+            });
+            workingCustomers.push(cust);
+            createdCustomers++;
+          }
+
+          const skuLower = row.skuHint.toLowerCase();
+          const nameLower = row.productNameHint.toLowerCase();
+          const prod =
+            bizProducts.find(
+              (p) =>
+                (skuLower && p.sku.toLowerCase() === skuLower) ||
+                (skuLower && p.variants.some((v) => v.sku.toLowerCase() === skuLower))
+            ) ||
+            bizProducts.find(
+              (p) =>
+                (nameLower && p.name.toLowerCase().includes(nameLower)) ||
+                (skuLower && p.name.toLowerCase().includes(skuLower))
+            ) ||
+            bizProducts[0] ||
+            products[0];
+
+          if (ch && cust && prod) {
+            const matchedVariant =
+              prod.variants.find((v) => skuLower && v.sku.toLowerCase() === skuLower) ||
+              prod.variants[0];
+            const created = createOrder({
+              customerId: cust.id,
+              channelId: ch.id,
+              items: [
+                {
+                  productId: prod.id,
+                  variantId: matchedVariant?.id || prod.variants[0]?.id || '',
+                  supplierId: prod.supplierLinks[0]?.supplierId || 'sup-1',
+                  quantity: row.quantity,
+                  customSellingPrice: row.customUnitPrice,
+                },
+              ],
+              discount: row.discount,
+              shippingFeeCharged: row.shippingFeeCharged,
+              shippingProvider: row.shippingProvider,
+              shippingAddressOverride: row.shippingAddress,
+              paymentMethod: row.paymentMethod,
+              paymentStatus: row.paymentStatus,
+              notes: row.externalOrderRef ? `[${row.externalOrderRef}] ${row.notes}` : row.notes,
+            });
+            if (created) imported++;
+          }
+        }
+
+        setImportOpen(false);
+        pushToast({
+          title: `${imported} Pesanan ${detectedFormat} Diimpor`,
+          description:
+            createdCustomers > 0
+              ? `${createdCustomers} pelanggan baru otomatis ditambahkan ke database.`
+              : 'Semua pembeli dicocokkan dengan pelanggan terdaftar.',
+          variant: 'success',
         });
-        workingCustomers.push(cust);
-        createdCustomers++;
-      }
-
-      const skuLower = row.skuHint.toLowerCase();
-      const nameLower = row.productNameHint.toLowerCase();
-      const prod =
-        bizProducts.find(
-          (p) =>
-            (skuLower && p.sku.toLowerCase() === skuLower) ||
-            (skuLower && p.variants.some((v) => v.sku.toLowerCase() === skuLower))
-        ) ||
-        bizProducts.find(
-          (p) =>
-            (nameLower && p.name.toLowerCase().includes(nameLower)) ||
-            (skuLower && p.name.toLowerCase().includes(skuLower))
-        ) ||
-        bizProducts[0] ||
-        products[0];
-
-      if (ch && cust && prod) {
-        const matchedVariant =
-          prod.variants.find((v) => skuLower && v.sku.toLowerCase() === skuLower) ||
-          prod.variants[0];
-        const created = createOrder({
-          customerId: cust.id,
-          channelId: ch.id,
-          items: [
-            {
-              productId: prod.id,
-              variantId: matchedVariant?.id || prod.variants[0]?.id || '',
-              supplierId: prod.supplierLinks[0]?.supplierId || 'sup-1',
-              quantity: row.quantity,
-              customSellingPrice: row.customUnitPrice,
-            },
-          ],
-          discount: row.discount,
-          shippingFeeCharged: row.shippingFeeCharged,
-          shippingProvider: row.shippingProvider,
-          shippingAddressOverride: row.shippingAddress,
-          paymentMethod: row.paymentMethod,
-          paymentStatus: row.paymentStatus,
-          notes: row.externalOrderRef ? `[${row.externalOrderRef}] ${row.notes}` : row.notes,
-        });
-        if (created) imported++;
-      }
-    }
-
-    setImportOpen(false);
-    pushToast({
-      title: `${imported} Pesanan ${parsedCsvPreview.detectedFormat} Diimpor`,
-      description:
-        createdCustomers > 0
-          ? `${createdCustomers} pelanggan baru otomatis ditambahkan ke database.`
-          : 'Semua pembeli dicocokkan dengan pelanggan terdaftar.',
-      variant: 'success',
+      },
     });
   };
 
@@ -464,9 +488,6 @@ export function OrdersPage() {
                   {selectedIds.length} pesanan dipilih
                 </span>
                 <div className="flex items-center gap-2">
-                  <Button size="sm" variant="secondary" onClick={() => handleBulkAdvance('VERIFICATION')}>
-                    Verifikasi Terpilih
-                  </Button>
                   <Button size="sm" variant="secondary" onClick={() => handleBulkAdvance('VERIFIED')}>
                     Tandai Terverifikasi
                   </Button>
@@ -595,7 +616,14 @@ export function OrdersPage() {
                             <Button
                               size="sm"
                               variant="secondary"
-                              onClick={() => advanceOrderStatus(o.id, primaryNext)}
+                              onClick={() =>
+                                requestConfirm({
+                                  title: `Ubah Status Pesanan ${o.orderNumber}`,
+                                  message: `Lanjutkan status pesanan ${o.orderNumber} (${o.customerName}) ke "${ORDER_STATUS_META[primaryNext].label}"?`,
+                                  confirmLabel: `Ya, ${ORDER_STATUS_META[primaryNext].label}`,
+                                  onConfirm: () => advanceOrderStatus(o.id, primaryNext),
+                                })
+                              }
                             >
                               <CheckSquare className="w-3 h-3" />
                               <span>{ORDER_STATUS_META[primaryNext].label}</span>
@@ -839,14 +867,24 @@ export function OrdersPage() {
               <Button
                 variant="danger"
                 onClick={() => {
-                  const ok = recordOrderRtsReturn(rtsOrder.id, {
+                  const targetOrder = rtsOrder;
+                  const payload = {
                     outcome: rtsOutcome,
                     returnShippingFee: rtsShippingLoss,
                     damagedCogsLoss: rtsDamagedLoss,
                     refundAmount: rtsRefundLoss,
                     note: rtsNote,
+                  };
+                  requestConfirm({
+                    title: 'Catat Retur / Beban RTS',
+                    message: `Catat status ${payload.outcome} dan beban kerugian ke Laporan Keuangan untuk pesanan ${targetOrder.orderNumber}?`,
+                    confirmLabel: 'Ya, Catat Beban RTS',
+                    danger: true,
+                    onConfirm: () => {
+                      const ok = recordOrderRtsReturn(targetOrder.id, payload);
+                      if (ok) setRtsOrder(null);
+                    },
                   });
-                  if (ok) setRtsOrder(null);
                 }}
               >
                 Simpan Beban RTS ke Keuangan

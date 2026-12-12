@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { BookOpen, Calendar, Megaphone, Plus, Sparkles } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import { formatIDR, formatPercent } from '../utils/formatters';
 import {
   formatCampaignStatusLabel,
@@ -92,22 +93,33 @@ export function MarketingPage() {
   const handleSaveToCalendar = () => {
     if (!genOutput.trim()) return;
     const prod = bizProducts.find((p) => p.id === genProductId);
-    addContentItem({
-      title: `Materi ${genMode.toUpperCase()} — ${prod?.name || 'Produk'}`,
-      platform: 'TikTok',
+    const title = `Materi ${genMode.toUpperCase()} — ${prod?.name || 'Produk'}`;
+    const itemPayload = {
+      title,
+      platform: 'TikTok' as const,
       productId: genProductId,
       contentType:
-        genMode === 'caption' ? 'CAPTION' : genMode === 'description' ? 'DESCRIPTION' : 'VIDEO_SCRIPT',
+        genMode === 'caption'
+          ? ('CAPTION' as const)
+          : genMode === 'description'
+            ? ('DESCRIPTION' as const)
+            : ('VIDEO_SCRIPT' as const),
       scheduledDate: new Date(Date.now() + 86400_000).toISOString().slice(0, 10),
-      status: 'DRAFTED',
+      status: 'DRAFTED' as const,
       copyText: genOutput,
+    };
+    requestConfirm({
+      title: 'Simpan Materi ke Kalender Konten',
+      message: `Tambahkan "${title}" ke jadwal kalender konten?`,
+      confirmLabel: 'Ya, Simpan ke Kalender',
+      onConfirm: () => addContentItem(itemPayload),
     });
   };
 
   const handleCreateCampaign = (e: React.FormEvent) => {
     e.preventDefault();
     if (!cmpName.trim()) return;
-    addCampaign({
+    const campaignPayload = {
       name: cmpName.trim(),
       channelType: cmpChannel,
       productId: cmpProductId,
@@ -116,12 +128,20 @@ export function MarketingPage() {
       attributedRevenue: 0,
       clicks: 0,
       conversions: 0,
-      status: 'ACTIVE',
+      status: 'ACTIVE' as const,
       startDate: new Date().toISOString().slice(0, 10),
       endDate: new Date(Date.now() + 14 * 86400_000).toISOString().slice(0, 10),
+    };
+    requestConfirm({
+      title: 'Luncurkan Kampanye Iklan Baru',
+      message: `Buat dan aktifkan kampanye "${campaignPayload.name}" di ${campaignPayload.channelType} dengan anggaran ${formatIDR(campaignPayload.budget)}?`,
+      confirmLabel: 'Ya, Luncurkan Kampanye',
+      onConfirm: () => {
+        addCampaign(campaignPayload);
+        setCmpModalOpen(false);
+        setCmpName('');
+      },
     });
-    setCmpModalOpen(false);
-    setCmpName('');
   };
 
   return (
@@ -204,7 +224,14 @@ export function MarketingPage() {
                         <Button
                           size="sm"
                           variant="secondary"
-                          onClick={() => toggleCampaignStatus(c.id)}
+                          onClick={() =>
+                            requestConfirm({
+                              title: 'Ubah Status Kampanye',
+                              message: `Ubah status kampanye "${c.name}" dari ${formatCampaignStatusLabel(c.status)}?`,
+                              confirmLabel: 'Ya, Ubah Status',
+                              onConfirm: () => toggleCampaignStatus(c.id),
+                            })
+                          }
                         >
                           {formatCampaignStatusLabel(c.status)}
                         </Button>

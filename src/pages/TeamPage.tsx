@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Check, Lock, Plus, ShieldCheck } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import { NavPage, TeamRole, TeamTask } from '../types/domain';
 import { addDaysToDateKey, getJakartaTodayKey } from '../utils/dateUtils';
 import { formatDateID } from '../utils/formatters';
@@ -52,19 +53,27 @@ export function TeamPage() {
     e.preventDefault();
     if (!title.trim()) return;
     const member = teamMembers.find((m) => m.id === assigneeId) || teamMembers[0];
-    addTask({
+    const nextTask = {
       title: title.trim(),
       description: description.trim(),
       assigneeId: member.id,
       assigneeName: member.name,
       priority,
-      status: 'TODO',
+      status: 'TODO' as const,
       dueDate,
       relatedModule,
+    };
+    requestConfirm({
+      title: 'Buat Tugas Tim Baru?',
+      message: `Tugas "${nextTask.title}" akan ditugaskan kepada ${nextTask.assigneeName} dengan tenggat ${dueDate}.`,
+      confirmLabel: 'Ya, Simpan Tugas',
+      onConfirm: () => {
+        addTask(nextTask);
+        setModalOpen(false);
+        setTitle('');
+        setDescription('');
+      },
     });
-    setModalOpen(false);
-    setTitle('');
-    setDescription('');
   };
 
   return (
@@ -97,7 +106,15 @@ export function TeamPage() {
               <button
                 key={role}
                 type="button"
-                onClick={() => switchActiveRole(role)}
+                onClick={() => {
+                  if (role === activeRole) return;
+                  requestConfirm({
+                    title: `Ubah Peran ke ${role}?`,
+                    message: `Hak akses dan batas otorisasi sistem akan mengikuti peran ${role}.`,
+                    confirmLabel: 'Ya, Ubah Peran',
+                    onConfirm: () => switchActiveRole(role),
+                  });
+                }}
                 data-testid={`switch-role-${role}`}
                 className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
                   isSelected
@@ -189,7 +206,15 @@ export function TeamPage() {
             <Button
               size="sm"
               variant={activeOperatorName === m.name && activeRole === m.role ? 'primary' : 'secondary'}
-              onClick={() => switchActiveRole(m.role, m.name)}
+              onClick={() => {
+                if (activeOperatorName === m.name && activeRole === m.role) return;
+                requestConfirm({
+                  title: `Bertugas sebagai ${m.name}?`,
+                  message: `Operator aktif akan diganti ke ${m.name} dengan peran ${m.role}.`,
+                  confirmLabel: 'Ya, Ganti Operator',
+                  onConfirm: () => switchActiveRole(m.role, m.name),
+                });
+              }}
               className="w-full mt-1"
             >
               {activeOperatorName === m.name && activeRole === m.role
@@ -224,7 +249,22 @@ export function TeamPage() {
                   </Button>
                   <select
                     value={t.status}
-                    onChange={(e) => updateTaskStatus(t.id, e.target.value as TeamTask['status'])}
+                    onChange={(e) => {
+                      const nextStatus = e.target.value as TeamTask['status'];
+                      if (nextStatus === t.status) return;
+                      requestConfirm({
+                        title: `Ubah Status Tugas "${t.title}"?`,
+                        message: `Status tugas akan diperbarui ke ${
+                          nextStatus === 'TODO'
+                            ? 'Belum Dikerjakan'
+                            : nextStatus === 'IN_PROGRESS'
+                              ? 'Sedang Dikerjakan'
+                              : 'Selesai'
+                        }.`,
+                        confirmLabel: 'Ya, Ubah Status',
+                        onConfirm: () => updateTaskStatus(t.id, nextStatus),
+                      });
+                    }}
                     aria-label={`Ubah status tugas ${t.title}`}
                     className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                   >

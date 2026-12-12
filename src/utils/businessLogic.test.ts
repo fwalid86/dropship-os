@@ -33,8 +33,9 @@ test('calculateUnitEconomics separates gross profit from net profit accurately',
 });
 
 test('order status state machine enforces sequential flow and valid branches', () => {
-  assert.equal(isValidOrderTransition('NEW', 'VERIFICATION'), true);
-  assert.equal(isValidOrderTransition('NEW', 'COMPLETED'), false);
+  assert.equal(isValidOrderTransition('VERIFICATION', 'VERIFIED'), true);
+  assert.equal(isValidOrderTransition('NEW', 'VERIFIED'), true);
+  assert.equal(isValidOrderTransition('VERIFICATION', 'COMPLETED'), false);
   assert.equal(isValidOrderTransition('SHIPPED', 'DELIVERED'), true);
   assert.equal(isValidOrderTransition('SHIPPED', 'FAILED DELIVERY'), true);
   assert.equal(isValidOrderTransition('COMPLETED', 'CANCELLED'), false);
@@ -278,14 +279,14 @@ test('calculateOrderProgressSummary computes sequential steps and exception bran
   });
 
   const shippedSummary = calculateOrderProgressSummary(mkOrder('SHIPPED'));
-  assert.equal(shippedSummary.currentStepNumber, 7);
-  assert.equal(shippedSummary.totalSteps, 9);
-  assert.equal(shippedSummary.progressPercent, 78);
+  assert.equal(shippedSummary.currentStepNumber, 6);
+  assert.equal(shippedSummary.totalSteps, 8);
+  assert.equal(shippedSummary.progressPercent, 75);
   assert.equal(shippedSummary.isException, false);
   assert.equal(shippedSummary.ownerRole, 'Kurir');
-  assert.equal(shippedSummary.steps[6].state, 'current');
+  assert.equal(shippedSummary.steps[5].state, 'current');
   assert.equal(shippedSummary.steps[0].state, 'completed');
-  assert.equal(shippedSummary.steps[8].state, 'upcoming');
+  assert.equal(shippedSummary.steps[7].state, 'upcoming');
 
   const failedSummary = calculateOrderProgressSummary(
     mkOrder('FAILED DELIVERY', [
@@ -309,7 +310,7 @@ test('calculateOrderProgressSummary computes sequential steps and exception bran
   );
   assert.equal(failedSummary.isException, true);
   assert.equal(failedSummary.exceptionStatus, 'FAILED DELIVERY');
-  assert.equal(failedSummary.currentStepNumber, 7);
+  assert.equal(failedSummary.currentStepNumber, 6);
   assert.equal(failedSummary.ownerRole, 'Perlu Tindakan');
 });
 
@@ -361,8 +362,9 @@ test('calculateOverallOrderPipeline aggregates stage counts, values, and bottlen
 });
 
 test('order stage rollback and cancellation rules allow non-terminal rewind and protect terminal states', () => {
+  assert.deepEqual(getAllowedRollbackStages('VERIFICATION'), []);
   assert.deepEqual(getAllowedRollbackStages('NEW'), []);
-  assert.deepEqual(getAllowedRollbackStages('VERIFIED'), ['NEW', 'VERIFICATION']);
+  assert.deepEqual(getAllowedRollbackStages('VERIFIED'), ['VERIFICATION']);
   assert.equal(getPreviousSequentialStage('VERIFIED'), 'VERIFICATION');
   assert.equal(canRollbackOrderToStage('SUPPLIER PROCESSING', 'VERIFICATION'), true);
   assert.equal(canRollbackOrderToStage('VERIFICATION', 'SHIPPED'), false);
@@ -377,6 +379,7 @@ test('order stage rollback and cancellation rules allow non-terminal rewind and 
   assert.equal(canRollbackOrderToStage('FAILED DELIVERY', 'READY TO SHIP'), true);
 
   // Pre-shipped stages allow order cancellation
+  assert.equal(canCancelOrderAtStage('VERIFICATION'), true);
   assert.equal(canCancelOrderAtStage('NEW'), true);
   assert.equal(canCancelOrderAtStage('READY TO SHIP'), true);
   assert.equal(canCancelOrderAtStage('SHIPPED'), false);

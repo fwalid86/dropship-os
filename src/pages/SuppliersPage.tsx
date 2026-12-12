@@ -12,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { requestConfirm } from '../stores/useConfirmStore';
 import { Supplier } from '../types/domain';
 import { extractUniqueHubCities } from '../utils/hubFilter';
 import { formatDateID, formatIDR } from '../utils/formatters';
@@ -164,12 +165,22 @@ export function SuppliersPage() {
       notes,
     };
 
-    if (editing) {
-      updateSupplier(editing.id, payload);
-    } else {
-      addSupplier(payload);
-    }
-    setFormOpen(false);
+    const targetEditing = editing;
+    requestConfirm({
+      title: targetEditing ? 'Simpan Perubahan Supplier' : 'Tambah Supplier Baru',
+      message: targetEditing
+        ? `Simpan perubahan profil dan ketentuan untuk supplier "${payload.name}" (${payload.city})?`
+        : `Tambahkan mitra supplier baru "${payload.name}" (${payload.city}) ke jaringan supplier?`,
+      confirmLabel: targetEditing ? 'Ya, Simpan Perubahan' : 'Ya, Tambah Supplier',
+      onConfirm: () => {
+        if (targetEditing) {
+          updateSupplier(targetEditing.id, payload);
+        } else {
+          addSupplier(payload);
+        }
+        setFormOpen(false);
+      },
+    });
   };
 
   // Detail view for a selected supplier

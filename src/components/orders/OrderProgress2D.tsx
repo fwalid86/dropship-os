@@ -40,6 +40,7 @@ interface SingleOrderProgress2DProps {
   onOpenInvoice?: (order: Order) => void;
   onLaunchWa?: (ctx: WhatsAppQuickLaunchContext) => void;
   compact?: boolean;
+  headerActions?: React.ReactNode;
 }
 
 export function SingleOrderProgress2D({
@@ -52,6 +53,7 @@ export function SingleOrderProgress2D({
   onOpenInvoice,
   onLaunchWa,
   compact = false,
+  headerActions,
 }: SingleOrderProgress2DProps) {
   const allOrders = useAppStore((s) => s.orders);
   const customers = useAppStore((s) => s.customers);
@@ -93,11 +95,11 @@ export function SingleOrderProgress2D({
   };
 
   return (
-    <div className="space-y-4" data-testid="single-order-progress-2d">
+    <div className="space-y-3" data-testid="single-order-progress-2d">
       {/* Header Summary Strip */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-sm font-bold text-slate-900 dark:text-white">
               {order.orderNumber}
             </span>
@@ -106,12 +108,12 @@ export function SingleOrderProgress2D({
               · {order.channelType} · {order.customerName}
             </span>
           </div>
-          <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <div className="text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200">
               {formatIDR(order.totalOrderValue)}
             </span>
             <span>
-              · Penanggung Jawab Saat Ini:{' '}
+              · PIC:{' '}
               <strong className="text-slate-800 dark:text-slate-200">{summary.ownerRole}</strong>
             </span>
             {supplier && (
@@ -138,8 +140,8 @@ export function SingleOrderProgress2D({
           </div>
         </div>
 
-        <div className="flex items-center gap-3 shrink-0">
-          <div className="text-right">
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="text-left lg:text-right mr-1">
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
               Tahap {summary.currentStepNumber} dari {summary.totalSteps}
             </div>
@@ -147,7 +149,8 @@ export function SingleOrderProgress2D({
               {summary.progressPercent}%
             </div>
           </div>
-          {onOpenDetail && (
+          {headerActions}
+          {!headerActions && onOpenDetail && (
             <Button size="sm" variant="ghost" onClick={() => onOpenDetail(order.id)}>
               <span>Detail</span>
               <ExternalLink className="w-3.5 h-3.5" />
@@ -171,100 +174,113 @@ export function SingleOrderProgress2D({
       </div>
 
       {/* Interactive 2D Node-and-Track Journey Diagram */}
-      <div className="overflow-x-auto pb-2">
-        <div className="min-w-[650px]">
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-2">
-            Klik tahap mana pun pada diagram di bawah untuk membuka kontrol operasional & WhatsApp tahap tersebut.
-          </div>
+      <div className="space-y-2">
+        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+          Klik tahap mana pun pada diagram di bawah untuk membuka kontrol operasional &amp; WhatsApp tahap tersebut.
+        </div>
 
-          {/* 9 Sequential Interactive Nodes Connected by Horizontal Track */}
-          <div className="relative grid grid-cols-9 gap-1 pt-1">
-            {summary.steps.map((step, idx) => {
-              const meta = ORDER_STATUS_META[step.status];
-              const isDone = step.state === 'completed';
-              const isCurrent = step.state === 'current';
-              const isInspected = inspectedStage === step.status;
-              const isCompletedLine = idx < summary.currentStepNumber - 1;
-              const owner = getOrderStageOwnerRole(step.status);
+        {/* 8 Sequential Interactive Nodes: 2x4 / 4x2 grid on small screens, 8-across connected track on md+ */}
+        <div
+          data-testid="order-step-progress-track"
+          className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 md:grid-cols-8 md:gap-0 pt-0.5"
+        >
+          {summary.steps.map((step, idx) => {
+            const meta = ORDER_STATUS_META[step.status];
+            const isDone = step.state === 'completed';
+            const isCurrent = step.state === 'current';
+            const isInspected = inspectedStage === step.status;
+            const leftCompleted = idx > 0 && idx - 1 < summary.currentStepNumber - 1;
+            const rightCompleted = idx < summary.currentStepNumber - 1;
+            const owner = getOrderStageOwnerRole(step.status);
 
-              return (
-                <button
-                  key={step.status}
-                  type="button"
-                  onClick={() => setInspectedStage(step.status)}
-                  aria-pressed={isInspected}
-                  className={`relative flex flex-col items-center text-center rounded-lg py-1.5 px-1 cursor-pointer transition-colors ${
-                    isInspected
-                      ? 'bg-blue-50/70 dark:bg-blue-950/30 ring-1 ring-blue-500/60'
-                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+            return (
+              <button
+                key={step.status}
+                type="button"
+                onClick={() => setInspectedStage(step.status)}
+                aria-pressed={isInspected}
+                className={`relative min-w-0 w-full flex flex-col items-center text-center rounded-lg py-1.5 px-1.5 md:px-1 cursor-pointer transition-colors ${
+                  isInspected
+                    ? 'bg-blue-50/70 dark:bg-blue-950/30 ring-1 ring-blue-500/60'
+                    : 'bg-slate-50/60 dark:bg-slate-900/40 md:bg-transparent md:dark:bg-transparent hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                }`}
+              >
+                {/* Split horizontal connector tracks on md+ so lines never overflow button bounds */}
+                {idx > 0 && (
+                  <div
+                    aria-hidden="true"
+                    className={`hidden md:block absolute top-5 left-0 w-1/2 h-0.5 z-0 ${
+                      leftCompleted
+                        ? 'bg-emerald-500'
+                        : 'bg-slate-200 dark:bg-slate-800'
+                    }`}
+                  />
+                )}
+                {idx < summary.steps.length - 1 && (
+                  <div
+                    aria-hidden="true"
+                    className={`hidden md:block absolute top-5 right-0 w-1/2 h-0.5 z-0 ${
+                      rightCompleted
+                        ? 'bg-emerald-500'
+                        : 'bg-slate-200 dark:bg-slate-800'
+                    }`}
+                  />
+                )}
+
+                {/* Node Circle */}
+                <div
+                  className={`relative z-10 w-7 h-7 md:w-8 md:h-8 rounded-lg flex items-center justify-center border text-xs font-mono font-bold transition-colors ${
+                    isDone
+                      ? 'bg-emerald-600 border-emerald-500 text-white'
+                      : isCurrent
+                        ? summary.isException
+                          ? 'bg-red-600 border-red-400 text-white ring-2 ring-red-500/30'
+                          : 'bg-blue-600 border-blue-400 text-white ring-2 ring-blue-500/30'
+                        : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-400'
                   }`}
                 >
-                  {/* Connector line to next node */}
-                  {idx < summary.steps.length - 1 && (
-                    <div
-                      aria-hidden="true"
-                      className={`absolute top-5 left-1/2 w-full h-0.5 z-0 ${
-                        isCompletedLine
-                          ? 'bg-emerald-500'
-                          : 'bg-slate-200 dark:bg-slate-800'
-                      }`}
-                    />
-                  )}
+                  {isDone ? <Check className="w-3.5 h-3.5 md:w-4 md:h-4" /> : step.stepNumber}
+                </div>
 
-                  {/* Node Circle */}
+                {/* Stage Label & Metadata */}
+                <div className="mt-1.5 w-full min-w-0 px-0.5 space-y-0.5">
                   <div
-                    className={`relative z-10 w-8 h-8 rounded-lg flex items-center justify-center border text-xs font-mono font-bold transition-colors ${
-                      isDone
-                        ? 'bg-emerald-600 border-emerald-500 text-white'
-                        : isCurrent
-                          ? summary.isException
-                            ? 'bg-red-600 border-red-400 text-white ring-2 ring-red-500/30'
-                            : 'bg-blue-600 border-blue-400 text-white ring-2 ring-blue-500/30'
-                          : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-400'
+                    className={`text-[11px] font-semibold leading-tight break-words ${
+                      isInspected || isCurrent
+                        ? 'text-blue-600 dark:text-blue-400'
+                        : isDone
+                          ? 'text-slate-900 dark:text-slate-100'
+                          : 'text-slate-400 dark:text-slate-500'
                     }`}
                   >
-                    {isDone ? <Check className="w-4 h-4" /> : step.stepNumber}
+                    {meta.label}
                   </div>
-
-                  {/* Stage Label & Metadata */}
-                  <div className="mt-2 px-0.5 space-y-0.5">
-                    <div
-                      className={`text-[11px] font-semibold leading-tight ${
-                        isInspected || isCurrent
-                          ? 'text-blue-600 dark:text-blue-400'
-                          : isDone
-                            ? 'text-slate-900 dark:text-slate-100'
-                            : 'text-slate-400 dark:text-slate-500'
-                      }`}
-                    >
-                      {meta.label}
+                  {!compact && (
+                    <div className="text-[10px] text-slate-400 truncate">{owner}</div>
+                  )}
+                  {step.historyEntry && (
+                    <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      {formatDateID(step.historyEntry.timestamp)}
                     </div>
-                    {!compact && (
-                      <div className="text-[10px] text-slate-400">{owner}</div>
-                    )}
-                    {step.historyEntry && (
-                      <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                        {formatDateID(step.historyEntry.timestamp)}
-                      </div>
-                    )}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
 
           {/* Exception Branch Visual Connector if Order is in Exception State */}
           {summary.isException && summary.exceptionStatus && (
             <button
               type="button"
               onClick={() => setInspectedStage(summary.exceptionStatus!)}
-              className={`w-full text-left mt-3 pt-3 border-t border-dashed border-red-500/40 flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-red-500/10 border cursor-pointer ${
+              className={`w-full text-left mt-2 pt-2.5 border-t border-dashed border-red-500/40 flex flex-wrap items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-red-500/10 border cursor-pointer ${
                 inspectedStage === summary.exceptionStatus
                   ? 'border-red-500 ring-1 ring-red-500/50'
                   : 'border-red-500/30'
               }`}
             >
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 min-w-0">
                 <AlertTriangle className="w-4 h-4 text-red-500 shrink-0" />
                 <div className="text-xs">
                   <span className="font-semibold text-red-600 dark:text-red-400">
@@ -281,7 +297,6 @@ export function SingleOrderProgress2D({
               </span>
             </button>
           )}
-        </div>
       </div>
 
       {/* Per-Stage Operational Control & Workflow Panel */}
@@ -466,9 +481,9 @@ export function OrderProgress2D({
           </div>
         </div>
 
-        {/* 2D Horizontal 9-Stage Pipeline Map */}
+        {/* 2D Horizontal 8-Stage Pipeline Map */}
         <div className="overflow-x-auto pb-2">
-          <div className="min-w-[980px] grid grid-cols-9 gap-2">
+          <div className="min-w-[900px] grid grid-cols-8 gap-2">
             {pipeline.stages.map((bucket, idx) => {
               const meta = ORDER_STATUS_META[bucket.status];
               const isSelected = focusedStage === bucket.status;
@@ -498,7 +513,7 @@ export function OrderProgress2D({
                   <div>
                     <div className="flex items-center justify-between gap-1">
                       <span className="font-mono text-[10px] font-semibold text-slate-400">
-                        {idx + 1}/9 · {owner}
+                        {idx + 1}/8 · {owner}
                       </span>
                       {idx < pipeline.stages.length - 1 && (
                         <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
@@ -651,7 +666,7 @@ export function OrderProgress2D({
                     <Truck className="w-4 h-4 text-blue-500" />
                   ) : inspectedOrder.fulfillmentStatus === 'COMPLETED' ? (
                     <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                  ) : inspectedOrder.fulfillmentStatus === 'NEW' ? (
+                  ) : inspectedOrder.fulfillmentStatus === 'VERIFICATION' ? (
                     <UserCheck className="w-4 h-4 text-blue-500" />
                   ) : (
                     <Package className="w-4 h-4 text-amber-500" />
