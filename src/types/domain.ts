@@ -211,7 +211,69 @@ export type VerificationCheckKey =
   | 'supplier_stock'
   | 'margin';
 
+export type VerificationExecutionMethod =
+  | 'AUTO_GATEWAY'
+  | 'MANUAL_MUTATION'
+  | 'COD_RISK_ENGINE'
+  | 'COD_WA_CONFIRM'
+  | 'COD_DP_SECURITY'
+  | 'WA_SUPPLIER_STOCK'
+  | 'CATALOG_STOCK_AUDIT'
+  | 'DUPLICATE_CUSTOMER_AUDIT'
+  | 'ADDRESS_COURIER_AUDIT'
+  | 'MARGIN_AUDIT';
+
+export interface VerificationExecutionProof {
+  key: VerificationCheckKey;
+  verified: boolean;
+  method: VerificationExecutionMethod;
+  executedBy: string;
+  executedAt: string;
+  evidenceRef: string;
+  summary: string;
+}
+
 export type OrderVerificationChecklist = Partial<Record<VerificationCheckKey, boolean>>;
+export type OrderVerificationEvidence = Partial<
+  Record<VerificationCheckKey, VerificationExecutionProof>
+>;
+
+export type CommunicationChannelId =
+  | 'whatsapp'
+  | 'instagram'
+  | 'facebook_messenger'
+  | 'email'
+  | 'website_chat'
+  | 'telegram';
+
+export type WhatsAppProviderId = 'fonnte' | 'whatsapp_cloud_api';
+
+export type CommunicationPartyType = 'CUSTOMER' | 'SUPPLIER';
+
+export type WaIntentCategory =
+  | 'TANYA_STOK'
+  | 'TANYA_STATUS_PROSES'
+  | 'KIRIM_INVOICE'
+  | 'KIRIM_STATUS_PESANAN'
+  | 'KIRIM_STATUS_STOK'
+  | 'KONFIRMASI_COD'
+  | 'MINTA_BUKTI_BAYAR'
+  | 'KIRIM_PO'
+  | 'MINTA_RESI'
+  | 'UMUM';
+
+export interface OrderOperationalActionRecord {
+  id: string;
+  stage: OrderStatus;
+  actionCode: string;
+  label: string;
+  actor: string;
+  timestamp: string;
+  channel?: CommunicationChannelId;
+  provider?: WhatsAppProviderId;
+  targetParty?: CommunicationPartyType;
+  detail: string;
+}
 
 export interface OrderStatusHistory {
   id: string;
@@ -252,6 +314,8 @@ export interface Order {
   internalNotes: string;
   statusHistory: OrderStatusHistory[];
   verificationChecklist?: OrderVerificationChecklist;
+  verificationEvidence?: OrderVerificationEvidence;
+  operationalLogs?: OrderOperationalActionRecord[];
   isDemoData: boolean;
 }
 
@@ -359,22 +423,43 @@ export interface ContentCalendarItem {
 
 export interface ConversationMessage {
   id: string;
-  sender: 'CUSTOMER' | 'AGENT';
+  sender: 'CUSTOMER' | 'SUPPLIER' | 'AGENT';
   senderName: string;
   text: string;
   timestamp: string;
+  channel?: CommunicationChannelId;
+  provider?: WhatsAppProviderId | 'internal_demo';
+  gatewayMessageId?: string;
+  deliveryStatus?: 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
+  intent?: WaIntentCategory;
+  relatedOrderNumber?: string;
 }
 
 export interface Conversation {
   id: string;
   businessId: string;
+  partyType?: CommunicationPartyType;
   customerId: string;
+  supplierId?: string;
   customerName: string;
-  channel: 'WhatsApp' | 'Instagram' | 'Facebook Messenger' | 'Email' | 'Website Chat';
-  label: 'Tanya Produk' | 'Komplain' | 'Cek Resi' | 'Reseller' | 'VIP';
+  phone?: string;
+  channel: 'WhatsApp' | 'Instagram' | 'Facebook Messenger' | 'Email' | 'Website Chat' | 'Telegram';
+  provider?: WhatsAppProviderId | 'internal_demo';
+  label:
+    | 'Tanya Produk'
+    | 'Komplain'
+    | 'Cek Resi'
+    | 'Reseller'
+    | 'VIP'
+    | 'Supplier Stok'
+    | 'Supplier PO'
+    | 'Order & Invoice';
   priority: 'LOW' | 'MEDIUM' | 'HIGH';
   assignedTo: string;
   followUpStatus: 'OPEN' | 'WAITING_CUSTOMER' | 'RESOLVED';
+  relatedOrderId?: string;
+  relatedOrderNumber?: string;
+  relatedPoId?: string;
   lastMessageAt: string;
   messages: ConversationMessage[];
 }
@@ -559,6 +644,47 @@ export interface PaymentAutomationRunLog {
   details: string[];
 }
 
+export interface WhatsAppBusinessTemplateSpec {
+  id: string;
+  intent: WaIntentCategory;
+  templateName: string;
+  category: 'UTILITY' | 'MARKETING';
+  languageCode: string;
+  bodyPreview: string;
+}
+
+export interface CommunicationGatewayConfig {
+  activeWhatsappProvider: WhatsAppProviderId;
+  defaultCountryCode: string;
+  autoNotifyBuyerOnOrderCreated: boolean;
+  autoNotifyBuyerOnShipped: boolean;
+  autoNotifySupplierOnPoCreated: boolean;
+  enabledChannels: CommunicationChannelId[];
+  whatsappBusinessTemplates: WhatsAppBusinessTemplateSpec[];
+}
+
+export interface CommunicationDispatchLog {
+  id: string;
+  businessId: string;
+  timestamp: string;
+  channel: CommunicationChannelId;
+  provider: string;
+  mode: 'LIVE' | 'SANDBOX';
+  direction: 'OUTBOUND' | 'INBOUND';
+  partyType: CommunicationPartyType;
+  partyId: string;
+  partyName: string;
+  recipientPhone: string;
+  intent: WaIntentCategory;
+  relatedOrderId?: string;
+  relatedOrderNumber?: string;
+  relatedPoId?: string;
+  messagePreview: string;
+  gatewayMessageId: string;
+  status: 'SENT' | 'DELIVERED' | 'FAILED' | 'RECEIVED';
+  errorDetail?: string;
+}
+
 export interface DropshipStateData {
   activeBusinessId: string;
   businesses: Business[];
@@ -583,4 +709,6 @@ export interface DropshipStateData {
   notifications: AppNotification[];
   paymentAutomation?: PaymentAutomationRuleConfig;
   automationLogs?: PaymentAutomationRunLog[];
+  communicationConfig?: CommunicationGatewayConfig;
+  communicationLogs?: CommunicationDispatchLog[];
 }

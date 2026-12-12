@@ -207,7 +207,7 @@ export function CreateOrderModal() {
       open={open}
       onClose={() => setOpen(false)}
       title="Buat Pesanan Manual Baru"
-      subtitle="Pesanan akan langsung terhubung ke alur fulfillment dan Control Tower."
+      subtitle="Pesanan baru akan masuk ke daftar pesanan dan dicek pembayaran/COD-nya sebelum PO supplier dibuat."
     >
       <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
         {duplicateOrder && (
@@ -370,9 +370,9 @@ export function CreateOrderModal() {
               {...register('paymentStatus')}
               className="w-full px-3 py-2 rounded-lg text-sm bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
             >
-              <option value="PAID">Lunas (PAID)</option>
-              <option value="PENDING">Menunggu Konfirmasi</option>
-              <option value="UNPAID">Belum Dibayar (COD/Tempo)</option>
+              <option value="PAID">Sudah Lunas</option>
+              <option value="PENDING">Menunggu Cek Mutasi</option>
+              <option value="UNPAID">Belum Dibayar (COD / Tempo)</option>
             </select>
           </div>
 

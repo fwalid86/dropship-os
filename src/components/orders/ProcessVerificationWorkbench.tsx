@@ -4,6 +4,7 @@ import {
   Bot,
   CheckCircle2,
   ClipboardCopy,
+  MessageCircle,
   ShieldAlert,
   ShieldCheck,
   Truck,
@@ -20,6 +21,7 @@ import {
   Supplier,
 } from '../../types/domain';
 import { formatDateID, formatIDR, ORDER_STATUS_META } from '../../utils/formatters';
+import { formatPaymentStatusLabel } from '../../utils/processFlow';
 import {
   COD_RISK_LEVEL_META,
   PAYMENT_METHOD_META,
@@ -66,6 +68,7 @@ interface ProcessVerificationWorkbenchProps {
   ) => boolean;
   onRunProcessAutomation: (processKey: VerificationProcessKey) => PaymentAutomationRunLog | null;
   onCopyScript: (text: string) => void;
+  onSendWa?: (order: Order, intent: 'MINTA_BUKTI_BAYAR' | 'KONFIRMASI_COD', scriptText: string) => void;
   onOpenFullAudit: (order: Order) => void;
 }
 
@@ -96,6 +99,7 @@ export function ProcessVerificationWorkbench({
   onAdvanceOrderStatus,
   onRunProcessAutomation,
   onCopyScript,
+  onSendWa,
   onOpenFullAudit,
 }: ProcessVerificationWorkbenchProps) {
   const [mutationDrafts, setMutationDrafts] = useState<Record<string, MutationDraftState>>({});
@@ -357,8 +361,8 @@ export function ProcessVerificationWorkbench({
                           <div className="text-[11px] text-slate-400">Status Callback Kanal</div>
                           <div className="font-semibold text-emerald-600 dark:text-emerald-400 mt-0.5">
                             {order.paymentStatus === 'PAID'
-                              ? 'PAID (Webhook Terkonfirmasi)'
-                              : `${order.paymentStatus} (Menunggu Callback)`}
+                              ? 'Lunas (Otomatis Terkonfirmasi)'
+                              : `${formatPaymentStatusLabel(order.paymentStatus)} (Menunggu Konfirmasi)`}
                           </div>
                         </div>
                         <div className="p-2.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
@@ -401,7 +405,7 @@ export function ProcessVerificationWorkbench({
                             }
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Sinkronkan Status PAID</span>
+                            <span>Konfirmasi Status Lunas</span>
                           </Button>
                         )}
                       </div>
@@ -502,14 +506,26 @@ export function ProcessVerificationWorkbench({
                       )}
 
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => onCopyScript(ev.waConfirmationScript)}
-                        >
-                          <ClipboardCopy className="w-3.5 h-3.5" />
-                          <span>Salin WA Minta Bukti</span>
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => onCopyScript(ev.waConfirmationScript)}
+                          >
+                            <ClipboardCopy className="w-3.5 h-3.5" />
+                            <span>Salin WA Minta Bukti</span>
+                          </Button>
+                          {onSendWa && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => onSendWa(order, 'MINTA_BUKTI_BAYAR', ev.waConfirmationScript)}
+                            >
+                              <MessageCircle className="w-3.5 h-3.5 text-emerald-500" />
+                              <span>Kirim WA (Fonnte)</span>
+                            </Button>
+                          )}
+                        </div>
 
                         <div className="flex flex-wrap items-center gap-2">
                           <Button
@@ -587,14 +603,26 @@ export function ProcessVerificationWorkbench({
                       </div>
 
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() => onCopyScript(ev.waConfirmationScript)}
-                        >
-                          <ClipboardCopy className="w-3.5 h-3.5" />
-                          <span>Salin Pengingat WA</span>
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => onCopyScript(ev.waConfirmationScript)}
+                          >
+                            <ClipboardCopy className="w-3.5 h-3.5" />
+                            <span>Salin Pengingat WA</span>
+                          </Button>
+                          {onSendWa && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => onSendWa(order, 'KONFIRMASI_COD', ev.waConfirmationScript)}
+                            >
+                              <MessageCircle className="w-3.5 h-3.5 text-emerald-500" />
+                              <span>Kirim WA (Fonnte)</span>
+                            </Button>
+                          )}
+                        </div>
                         <Button
                           size="sm"
                           onClick={() =>
@@ -630,14 +658,26 @@ export function ProcessVerificationWorkbench({
                               .join(', ')}
                           </div>
                         </div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => onCopyScript(ev.waConfirmationScript)}
-                        >
-                          <ClipboardCopy className="w-3.5 h-3.5" />
-                          <span>Salin Skrip WA</span>
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => onCopyScript(ev.waConfirmationScript)}
+                          >
+                            <ClipboardCopy className="w-3.5 h-3.5" />
+                            <span>Salin Skrip WA</span>
+                          </Button>
+                          {onSendWa && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => onSendWa(order, 'KONFIRMASI_COD', ev.waConfirmationScript)}
+                            >
+                              <MessageCircle className="w-3.5 h-3.5 text-emerald-500" />
+                              <span>Kirim WA</span>
+                            </Button>
+                          )}
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -752,14 +792,26 @@ export function ProcessVerificationWorkbench({
                             </div>
                           </div>
                         </div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => onCopyScript(ev.waConfirmationScript)}
-                        >
-                          <ClipboardCopy className="w-3.5 h-3.5" />
-                          <span>Salin Skrip Minta DP</span>
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => onCopyScript(ev.waConfirmationScript)}
+                          >
+                            <ClipboardCopy className="w-3.5 h-3.5" />
+                            <span>Salin Skrip Minta DP</span>
+                          </Button>
+                          {onSendWa && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => onSendWa(order, 'KONFIRMASI_COD', ev.waConfirmationScript)}
+                            >
+                              <MessageCircle className="w-3.5 h-3.5 text-emerald-500" />
+                              <span>Kirim WA</span>
+                            </Button>
+                          )}
+                        </div>
                       </div>
 
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
@@ -827,7 +879,7 @@ export function ProcessVerificationWorkbench({
                             })
                           }
                         >
-                          <span>Alihkan Non-COD (PAID)</span>
+                          <span>Alihkan Non-COD (Lunas)</span>
                         </Button>
                         <Button
                           size="sm"
@@ -860,14 +912,26 @@ export function ProcessVerificationWorkbench({
                             <strong className="font-mono">{ageHours} jam</strong> (batas SOP 24 jam).
                           </span>
                         </div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => onCopyScript(ev.waConfirmationScript)}
-                        >
-                          <ClipboardCopy className="w-3.5 h-3.5" />
-                          <span>Follow-up WA</span>
-                        </Button>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => onCopyScript(ev.waConfirmationScript)}
+                          >
+                            <ClipboardCopy className="w-3.5 h-3.5" />
+                            <span>Follow-up WA</span>
+                          </Button>
+                          {onSendWa && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => onSendWa(order, 'MINTA_BUKTI_BAYAR', ev.waConfirmationScript)}
+                            >
+                              <MessageCircle className="w-3.5 h-3.5 text-emerald-500" />
+                              <span>Kirim WA</span>
+                            </Button>
+                          )}
+                        </div>
                       </div>
                       <div className="flex flex-wrap items-center justify-end gap-2">
                         <Button
@@ -960,7 +1024,7 @@ export function ProcessVerificationWorkbench({
                               )
                             }
                           >
-                            <span>Tandai RTS Final (Returned)</span>
+                            <span>Tandai Paket Retur (RTS)</span>
                           </Button>
                         )}
                         {order.paymentStatus !== 'PAID' &&

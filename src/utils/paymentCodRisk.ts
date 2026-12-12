@@ -202,10 +202,10 @@ export function calculateCodRiskScoreAndFactors(input: CodRiskInput): {
 
   // 1. Customer history & RTS / complaints (max 30)
   let custPoints = 0;
-  let custEvidence = `Segmen ${input.customerSegment}, tidak ada komplain aktif atau retur sebelumnya.`;
+  let custEvidence = 'Riwayat pelanggan baik, belum ada komplain atau retur aktif.';
   if (input.customerSegment === 'AT_RISK') {
     custPoints += 20;
-    custEvidence = 'Pelanggan masuk segmen AT_RISK.';
+    custEvidence = 'Pelanggan pernah mengalami kendala pengiriman sebelumnya.';
   } else if (input.customerSegment === 'NEW') {
     custPoints += 8;
     custEvidence = 'Pelanggan baru (belum ada rekam jejak transaksi selesai).';
@@ -419,14 +419,14 @@ export function evaluatePaymentAndCodRisk(input: CodRiskInput): PaymentAndCodRis
       flowNodeId = 'release_po';
       activePathNodes.push('release_po');
       recommendedAction = 'APPROVE_TO_PO';
-      recommendedActionLabel = 'Lolos Otomatis -> Rilis PO';
+      recommendedActionLabel = 'Lunas Otomatis — Siap PO';
       recommendedActionSummary = 'Dana terverifikasi otomatis melalui escrow/payment gateway.';
     } else {
       flowNodeId = 'payment_hold';
       activePathNodes.push('payment_hold');
       recommendedAction = 'MANUAL_MUTATION_CHECK';
-      recommendedActionLabel = 'Tahan Order (Menunggu Gateway)';
-      recommendedActionSummary = 'Jangan terbitkan PO sebelum status pembayaran berubah menjadi PAID.';
+      recommendedActionLabel = 'Tahan Order (Menunggu Pembayaran)';
+      recommendedActionSummary = 'Tahan pembuatan PO sebelum pembayaran berstatus Lunas.';
     }
   } else if (paymentPath === 'MANUAL_TRANSFER') {
     activePathNodes.push('manual_mutation');
@@ -434,7 +434,7 @@ export function evaluatePaymentAndCodRisk(input: CodRiskInput): PaymentAndCodRis
       flowNodeId = 'release_po';
       activePathNodes.push('release_po');
       recommendedAction = 'APPROVE_TO_PO';
-      recommendedActionLabel = 'Mutasi Cocok -> Rilis PO';
+      recommendedActionLabel = 'Mutasi Cocok — Siap PO';
       recommendedActionSummary = 'Transfer telah terkonfirmasi pada mutasi bank.';
     } else {
       flowNodeId = 'manual_mutation';
@@ -457,15 +457,15 @@ export function evaluatePaymentAndCodRisk(input: CodRiskInput): PaymentAndCodRis
       recommendedAction = 'APPROVE_TO_PO';
       recommendedActionLabel = isPaidAlready
         ? 'Berhasil Dialihkan ke Lunas'
-        : 'COD Terverifikasi -> Pantau RTS';
+        : 'COD Terverifikasi — Pantau Kurir';
       recommendedActionSummary = isPaidAlready
         ? 'Pembeli sudah melunasi pembayaran sebelum pengiriman.'
-        : 'Verifikasi COD/DP tercatat. Lanjutkan PO & pantau pengiriman kurir hingga remittance cair.';
+        : 'Verifikasi COD/DP tercatat. Lanjutkan PO & pantau pengiriman kurir hingga dana cair.';
     } else if (riskLevel === 'HIGH') {
       flowNodeId = 'require_dp';
       activePathNodes.push('cod_high', 'require_dp');
       recommendedAction = 'REQUIRE_DP_OR_PREPAID';
-      recommendedActionLabel = `Wajib DP ${formatIDR(recommendedDpAmount)} / Ubah Non-COD`;
+      recommendedActionLabel = `Wajib DP ${formatIDR(recommendedDpAmount)} atau Non-COD`;
       recommendedActionSummary =
         'Risiko RTS tinggi. Tahan PO hingga pembeli membayar DP ongkir PP atau beralih ke QRIS/Transfer.';
     } else if (riskLevel === 'MEDIUM') {
@@ -479,7 +479,7 @@ export function evaluatePaymentAndCodRisk(input: CodRiskInput): PaymentAndCodRis
       flowNodeId = 'cod_low';
       activePathNodes.push('cod_low', 'release_po');
       recommendedAction = 'APPROVE_TO_PO';
-      recommendedActionLabel = 'Auto-Approve COD -> Kirim Notifikasi WA';
+      recommendedActionLabel = 'Loloskan COD — Kirim Info WA';
       recommendedActionSummary =
         'Skor risiko rendah. Kirim pengingat singkat via WA dan proses pesanan ke supplier.';
     }

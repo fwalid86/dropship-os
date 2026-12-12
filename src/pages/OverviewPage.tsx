@@ -36,6 +36,10 @@ import {
   formatPercent,
 } from '../utils/formatters';
 import {
+  buildDailyWorkflowStages,
+  getOrderNextGuidance,
+} from '../utils/processFlow';
+import {
   Button,
   DataOriginNote,
   OrderStatusText,
@@ -242,60 +246,65 @@ export function OverviewPage() {
     return list.sort((a, b) => a.stock - b.stock).slice(0, 5);
   }, [hubProducts]);
 
-  const pendingFulfillmentOrders = useMemo(
+  const workflowStages = useMemo(
+    () => buildDailyWorkflowStages(hubOrders, hubPos),
+    [hubOrders, hubPos]
+  );
+
+  const poOrderIds = useMemo(
+    () => new Set(hubPos.flatMap((po) => po.items.map((i) => i.orderId))),
+    [hubPos]
+  );
+
+  const pendingActionOrders = useMemo(
     () =>
       hubOrders
-        .filter(
-          (o) =>
-            o.fulfillmentStatus === 'NEW' ||
-            o.fulfillmentStatus === 'VERIFIED' ||
-            o.fulfillmentStatus === 'WAITING FOR SUPPLIER'
+        .filter((o) =>
+          [
+            'NEW',
+            'VERIFICATION',
+            'VERIFIED',
+            'WAITING FOR SUPPLIER',
+            'SUPPLIER PROCESSING',
+            'READY TO SHIP',
+            'FAILED DELIVERY',
+            'RETURNED',
+            'DISPUTED',
+          ].includes(o.fulfillmentStatus)
         )
-        .slice(0, 5),
+        .slice(0, 6),
     [hubOrders]
   );
+
+  const primaryNextStage = useMemo(() => {
+    const priorityOrder = workflowStages.find(
+      (s) => s.stepNumber <= 3 && s.count > 0
+    );
+    return priorityOrder || workflowStages[0];
+  }, [workflowStages]);
 
   const kpiCards = [
     {
       label: 'Pendapatan Diakui',
       value: formatIDR(metrics.recognizedRevenue),
-      sub: `Nilai Order Total: ${formatCompactIDR(metrics.totalOrderValue)}`,
+      sub: `${metrics.totalOrders} pesanan · Rata-rata ${formatCompactIDR(metrics.averageOrderValue)}`,
     },
     {
       label: 'Laba Bersih (Aktual)',
       value: formatIDR(metrics.netProfit),
-      sub: `Setelah komisi, iklan & operasional`,
+      sub: `Margin bersih ${formatPercent(metrics.profitMarginPercent)} setelah biaya`,
       highlight: metrics.netProfit >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-500',
     },
     {
-      label: 'Laba Kotor (Gross)',
-      value: formatIDR(metrics.grossProfit),
-      sub: `HPP Supplier: ${formatCompactIDR(metrics.totalCogs)}`,
-    },
-    {
-      label: 'Margin Laba Bersih',
-      value: formatPercent(metrics.profitMarginPercent),
-      sub: `Rasio laba bersih terhadap pendapatan`,
-    },
-    {
-      label: 'Total Pesanan',
-      value: String(metrics.totalOrders),
-      sub: `${filteredData.orders.length} pada periode terpilih`,
-    },
-    {
-      label: 'Pesanan Tertunda',
+      label: 'Perlu Tindakan Hari Ini',
       value: String(metrics.pendingOrders),
-      sub: `Perlu verifikasi atau kirim`,
+      sub: `Butuh cek bayar, PO supplier, atau input resi`,
+      highlight: metrics.pendingOrders > 0 ? 'text-amber-600 dark:text-amber-400' : undefined,
     },
     {
       label: 'Pesanan Selesai',
       value: String(metrics.completedOrders),
-      sub: `Delivered & Completed`,
-    },
-    {
-      label: 'Rata-rata Nilai Order',
-      value: formatIDR(metrics.averageOrderValue),
-      sub: `AOV dari pesanan valid`,
+      sub: `Terkirim & tuntas · HPP ${formatCompactIDR(metrics.totalCogs)}`,
     },
   ];
 
@@ -371,12 +380,89 @@ export function OverviewPage() {
 
           <Button variant="secondary" size="sm" onClick={() => setActivePage('world')}>
             <MapIcon className="w-3.5 h-3.5" />
-            <span>Buka Control Tower</span>
+            <span>Lacak Pengiriman</span>
           </Button>
         </div>
       </div>
 
-      {/* 8 KPI Cards Grid */}
+      {/* Guided 5-Step Daily Operational Workflow */}
+      <Surface className="p-4 sm:p-5 space-y-4" data-testid="guided-daily-workflow">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+              Alur Kerja Harian Toko (Ikuti Berurutan dari Kiri ke Kanan)
+            </h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Setiap pesanan berjalan bertahap agar pembayaran aman dan PO ke supplier tidak salah kirim.
+            </p>
+          </div>
+          {primaryNextStage && primaryNextStage.count > 0 && (
+            <Button
+              size="sm"
+              onClick={() => setActivePage(primaryNextStage.targetPage)}
+              className="shrink-0"
+            >
+              <span>
+                Kerjakan Tahap {primaryNextStage.stepNumber}: {primaryNextStage.title} ({primaryNextStage.count})
+              </span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          {workflowStages.map((stage) => {
+            const isPriority = primaryNextStage?.key === stage.key && stage.count > 0;
+            return (
+              <button
+                key={stage.key}
+                type="button"
+                onClick={() => setActivePage(stage.targetPage)}
+                className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer flex flex-col justify-between gap-2.5 ${
+                  isPriority
+                    ? 'bg-blue-50/70 dark:bg-blue-950/30 border-blue-500/50 hover:border-blue-500'
+                    : 'bg-slate-50 dark:bg-slate-900/70 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                }`}
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-mono font-semibold text-blue-600 dark:text-blue-400">
+                      Tahap {stage.stepNumber}
+                    </span>
+                    <span
+                      className={`font-mono text-sm font-bold tabular-nums ${
+                        stage.count > 0 && stage.urgency === 'attention'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
+                      {stage.count} order
+                    </span>
+                  </div>
+                  <div className="text-xs font-bold text-slate-900 dark:text-white mt-1">
+                    {stage.title}
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
+                    {stage.subtitle}
+                  </p>
+                </div>
+
+                <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800 flex items-center justify-between text-[11px]">
+                  <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                    {formatCompactIDR(stage.valueTotal)}
+                  </span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-blue-600 dark:text-blue-400">
+                    <span>Buka</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </Surface>
+
+      {/* 4 High-Signal KPI Cards Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
         {kpiCards.map((kpi) => (
           <Surface key={kpi.label} className="p-4">
@@ -592,41 +678,47 @@ export function OverviewPage() {
 
       {/* Bottom Operational Lists */}
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
-        {/* Pending Fulfillment */}
+        {/* Guided Pending Action Queue */}
         <Surface className="p-4">
           <SectionHeader
-            title="Antrean Fulfillment"
-            subtitle="Pesanan perlu verifikasi atau PO"
+            title="Prioritas Pesanan Perlu Tindakan"
+            subtitle="Klik pesanan untuk langsung mengerjakan langkah berikutnya"
             action={
-              <Button size="sm" variant="ghost" onClick={() => setActivePage('fulfillment')}>
-                <span>Proses</span>
+              <Button size="sm" variant="ghost" onClick={() => setActivePage('orders')}>
+                <span>Semua</span>
                 <ArrowRight className="w-3.5 h-3.5" />
               </Button>
             }
           />
           <div className="mt-3 divide-y divide-slate-100 dark:divide-slate-800">
-            {pendingFulfillmentOrders.length === 0 ? (
-              <p className="text-xs text-slate-400 py-4">Tidak ada pesanan tertunda.</p>
+            {pendingActionOrders.length === 0 ? (
+              <p className="text-xs text-slate-400 py-4">Semua pesanan sudah tertangani.</p>
             ) : (
-              pendingFulfillmentOrders.map((o) => (
-                <button
-                  key={o.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedOrderId(o.id);
-                    setActivePage('orders');
-                  }}
-                  className="w-full py-2.5 flex items-center justify-between text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 px-1 rounded transition-colors cursor-pointer"
-                >
-                  <div>
-                    <div className="text-xs font-mono font-semibold">{o.orderNumber}</div>
-                    <div className="text-[11px] text-slate-500">
-                      {o.customerName} · {o.channelType}
+              pendingActionOrders.map((o) => {
+                const guidance = getOrderNextGuidance(o, poOrderIds.has(o.id));
+                return (
+                  <button
+                    key={o.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedOrderId(o.id);
+                      setActivePage(guidance.targetPage);
+                    }}
+                    className="w-full py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50 dark:hover:bg-slate-800/50 px-1 rounded transition-colors cursor-pointer"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-xs">
+                        <span className="font-mono font-semibold">{o.orderNumber}</span>
+                        <OrderStatusText status={o.fulfillmentStatus} />
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {o.customerName} · {guidance.actionLabel}
+                      </div>
                     </div>
-                  </div>
-                  <OrderStatusText status={o.fulfillmentStatus} />
-                </button>
-              ))
+                    <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                  </button>
+                );
+              })
             )}
           </div>
         </Surface>
@@ -693,8 +785,8 @@ export function OverviewPage() {
         {/* Business Activity Timeline */}
         <Surface className="p-4">
           <SectionHeader
-            title="Linimasa Aktivitas Bisnis"
-            subtitle="Sinkronisasi otomatis ke Control Tower & XP"
+            title="Aktivitas Operasional Terbaru"
+            subtitle="Riwayat pembaruan pesanan, PO supplier, dan pembayaran"
             action={
               <Button size="sm" variant="ghost" onClick={() => setQuickCreateOrderOpen(true)}>
                 <TrendingUp className="w-3.5 h-3.5" />
@@ -714,11 +806,6 @@ export function OverviewPage() {
                     {formatDateID(ev.timestamp, true)}
                   </div>
                 </div>
-                {ev.xpAwarded > 0 && (
-                  <span className="font-mono text-[11px] font-semibold text-blue-600 dark:text-blue-400 shrink-0">
-                    +{ev.xpAwarded} XP
-                  </span>
-                )}
               </div>
             ))}
           </div>

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Check, Download, Plus, RefreshCw } from 'lucide-react';
+import { Check, Download, MessageCircle, Plus, RefreshCw } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
+import { DEFAULT_COMMUNICATION_CONFIG } from '../utils/communicationTemplates';
 import { POSTGRES_SCHEMA_BLUEPRINT, repository } from '../services/repository';
 import { Button, ConfirmDialog, SectionHeader, Surface } from '../components/ui/Primitives';
 
@@ -13,6 +14,9 @@ export function SettingsPage() {
   const setTheme = useAppStore((s) => s.setTheme);
   const setActiveBusinessId = useAppStore((s) => s.setActiveBusinessId);
   const setCreateBusinessOpen = useAppStore((s) => s.setCreateBusinessOpen);
+  const setActivePage = useAppStore((s) => s.setActivePage);
+  const communicationConfig =
+    useAppStore((s) => s.communicationConfig) || DEFAULT_COMMUNICATION_CONFIG;
   const updateBusinessSettings = useAppStore((s) => s.updateBusinessSettings);
   const resetDemoData = useAppStore((s) => s.resetDemoData);
 
@@ -210,24 +214,51 @@ export function SettingsPage() {
 
           <div className="space-y-1.5 pt-3 border-t border-slate-100 dark:border-slate-800 text-slate-500 dark:text-slate-400">
             <div className="font-medium text-slate-700 dark:text-slate-200">
-              Mode Operasional Control Tower
+              Urutan Operasional Harian Toko
             </div>
             <p className="leading-relaxed">
-              Visualisasi 3D telah digantikan oleh Control Tower 2D dan Peta Pengiriman Indonesia yang ringan tanpa beban GPU.
+              1. Pesanan Masuk → 2. Cek Bayar &amp; COD → 3. Pesan ke Supplier (PO) &amp; Input Resi → 4. Lacak Pengiriman hingga selesai.
             </p>
           </div>
         </Surface>
       </div>
 
+      {/* Centralized Communication Gateway Summary */}
+      <Surface className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+        <div>
+          <div className="font-semibold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+            <MessageCircle className="w-4 h-4 text-emerald-500" />
+            <span>Gateway Komunikasi WhatsApp & Multi-Channel</span>
+          </div>
+          <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+            Provider aktif:{' '}
+            <strong className="text-slate-800 dark:text-slate-200">
+              {communicationConfig.activeWhatsappProvider === 'fonnte'
+                ? 'Fonnte WA Gateway'
+                : 'WhatsApp Business Cloud API'}
+            </strong>{' '}
+            · Mendukung komunikasi 2 arah Pembeli & Supplier serta kesiapan ekspansi channel lain.
+          </p>
+        </div>
+        <Button size="sm" variant="secondary" onClick={() => setActivePage('inbox')}>
+          Kelola Gateway & Channel
+        </Button>
+      </Surface>
+
       {/* Persistence & Reset Demo */}
       <Surface className="p-4 space-y-3 text-xs">
         <SectionHeader
-          title="Arsitektur Penyimpanan & Reset Data Demo"
-          subtitle={`Mode penyimpanan aktif: ${repository.mode} (Siap dimigrasi ke Supabase / PostgreSQL)`}
+          title="Penyimpanan Data &amp; Reset Data Contoh"
+          subtitle="Simpan cadangan data operasional toko dalam format JSON atau kembalikan data contoh awal."
         />
-        <pre className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-500 overflow-x-auto">
-          {POSTGRES_SCHEMA_BLUEPRINT.trim()}
-        </pre>
+        <details className="rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
+          <summary className="cursor-pointer font-medium text-slate-700 dark:text-slate-300 select-none">
+            Lihat Skema Teknis Database (Untuk Integrasi Developer)
+          </summary>
+          <pre className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 font-mono text-[11px] text-slate-500 overflow-x-auto">
+            {POSTGRES_SCHEMA_BLUEPRINT.trim()}
+          </pre>
+        </details>
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
           <Button size="sm" variant="secondary" onClick={handleExportBackup}>
             <Download className="w-3.5 h-3.5" />

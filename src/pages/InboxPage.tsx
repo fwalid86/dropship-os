@@ -1,250 +1,1274 @@
-import { useMemo, useState } from 'react';
-import { MessageSquare, Send } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Activity,
+  CheckCircle2,
+  MessageSquare,
+  Plus,
+  RefreshCw,
+  Send,
+  Settings2,
+  UserCheck,
+  Wifi,
+} from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
-import { formatDateID } from '../utils/formatters';
-import { Button, Surface } from '../components/ui/Primitives';
+import {
+  CommunicationChannelId,
+  CommunicationPartyType,
+  WaIntentCategory,
+  WhatsAppProviderId,
+} from '../types/domain';
+import {
+  buildBuyerInvoiceMessage,
+  buildBuyerOrderStatusMessage,
+  buildBuyerStockStatusMessage,
+  buildSupplierPoDispatchMessage,
+  buildSupplierProcessStatusMessage,
+  buildSupplierStockInquiryMessage,
+  buildSupplierStockSyncMessage,
+  DEFAULT_COMMUNICATION_CONFIG,
+  EXTENSIBLE_CHANNEL_CATALOG,
+  normalizeIndonesianPhone,
+} from '../utils/communicationTemplates';
+import { formatDateID, formatIDR, ORDER_STATUS_META } from '../utils/formatters';
+import {
+  formatCustomerSegmentLabel,
+  formatPriorityLabel,
+  formatWaIntentLabel,
+} from '../utils/processFlow';
+import { Button, Modal, Surface } from '../components/ui/Primitives';
 
-const REPLY_TEMPLATES = [
-  'Halo Kak, pesanan saat ini sedang diproses oleh gudang supplier. Resi otomatis akan kami kabari setelah diserahkan ke kurir.',
-  'Terima kasih telah menghubungi Nusantara Living! Produk tersebut ready stok di gudang utama dan siap dikirim hari ini sebelum jam 15.00 WIB.',
-  'Mohon maaf atas keterlambatannya Kak, kami sedang eskalasi nomor resi ini ke pihak ekspedisi terkait.',
-];
+interface ProviderHealthItem {
+  provider: string;
+  configured: boolean;
+  connected: boolean;
+  mode: 'LIVE' | 'SANDBOX';
+  detail: string;
+  deviceLabel?: string;
+}
+
+interface GatewayRuntimeStatus {
+  adapters: Array<{
+    channelId: CommunicationChannelId;
+    providerId: string;
+    displayName: string;
+    description: string;
+    readiness: string;
+    configured: boolean;
+  }>;
+  health: {
+    fonnte?: ProviderHealthItem;
+    whatsapp_cloud_api?: ProviderHealthItem;
+  };
+  webhookEndpoints: {
+    fonnte: string;
+    whatsappCloud: string;
+  };
+  recentInboundCount: number;
+}
 
 export function InboxPage() {
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
+  const businesses = useAppStore((s) => s.businesses);
   const conversations = useAppStore((s) => s.conversations);
   const customers = useAppStore((s) => s.customers);
+  const suppliers = useAppStore((s) => s.suppliers);
+  const orders = useAppStore((s) => s.orders);
+  const products = useAppStore((s) => s.products);
+  const purchaseOrders = useAppStore((s) => s.purchaseOrders);
   const teamMembers = useAppStore((s) => s.teamMembers);
+  const communicationConfig =
+    useAppStore((s) => s.communicationConfig) || DEFAULT_COMMUNICATION_CONFIG;
+  const communicationLogs = useAppStore((s) => s.communicationLogs) || [];
+  const selectedConversationId = useAppStore((s) => s.selectedConversationId);
+  const setSelectedConversationId = useAppStore((s) => s.setSelectedConversationId);
   const replyConversation = useAppStore((s) => s.replyConversation);
+  const sendCommunicationMessage = useAppStore((s) => s.sendCommunicationMessage);
+  const simulateOrIngestInboundMessage = useAppStore((s) => s.simulateOrIngestInboundMessage);
+  const syncInboundWebhooks = useAppStore((s) => s.syncInboundWebhooks);
+  const startOrOpenPartyConversation = useAppStore((s) => s.startOrOpenPartyConversation);
+  const updateCommunicationConfig = useAppStore((s) => s.updateCommunicationConfig);
   const updateConversationMeta = useAppStore((s) => s.updateConversationMeta);
+  const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
+  const setActivePage = useAppStore((s) => s.setActivePage);
+  const pushToast = useAppStore((s) => s.pushToast);
+
+  const activeBiz = businesses.find((b) => b.id === activeBusinessId) || businesses[0];
+  const businessName = activeBiz?.name || 'Nusantara Living Co.';
 
   const bizConvs = useMemo(
-    () => conversations.filter((c) => c.businessId === activeBusinessId),
+    () =>
+      conversations
+        .filter((c) => c.businessId === activeBusinessId)
+        .sort((a, b) => new Date(b.lastMessageAt).getTime() - new Date(a.lastMessageAt).getTime()),
     [conversations, activeBusinessId]
   );
+  const bizCustomers = useMemo(
+    () => customers.filter((c) => c.businessId === activeBusinessId),
+    [customers, activeBusinessId]
+  );
+  const bizSuppliers = useMemo(
+    () => suppliers.filter((s) => s.businessId === activeBusinessId),
+    [suppliers, activeBusinessId]
+  );
+  const bizOrders = useMemo(
+    () => orders.filter((o) => o.businessId === activeBusinessId),
+    [orders, activeBusinessId]
+  );
+  const bizProducts = useMemo(
+    () => products.filter((p) => p.businessId === activeBusinessId),
+    [products, activeBusinessId]
+  );
+  const bizPos = useMemo(
+    () => purchaseOrders.filter((p) => p.businessId === activeBusinessId),
+    [purchaseOrders, activeBusinessId]
+  );
+  const bizLogs = useMemo(
+    () => communicationLogs.filter((l) => l.businessId === activeBusinessId),
+    [communicationLogs, activeBusinessId]
+  );
 
-  const [selectedId, setSelectedId] = useState<string>(bizConvs[0]?.id || '');
+  const [tab, setTab] = useState<'inbox' | 'logs' | 'gateway'>('inbox');
+  const [partyFilter, setPartyFilter] = useState<'ALL' | CommunicationPartyType>('ALL');
   const [channelFilter, setChannelFilter] = useState('ALL');
   const [replyText, setReplyText] = useState('');
+  const [selectedIntent, setSelectedIntent] = useState<WaIntentCategory>('KIRIM_STATUS_PESANAN');
+  const [contextOrderId, setContextOrderId] = useState<string>('');
+  const [sending, setSending] = useState(false);
+
+  const [newChatOpen, setNewChatOpen] = useState(false);
+  const [newChatPartyType, setNewChatPartyType] = useState<CommunicationPartyType>('SUPPLIER');
+  const [newChatPartyId, setNewChatPartyId] = useState<string>('');
+  const [newChatOrderId, setNewChatOrderId] = useState<string>('');
+
+  const [runtimeStatus, setRuntimeStatus] = useState<GatewayRuntimeStatus | null>(null);
+  const [checkingConn, setCheckingConn] = useState(false);
+  const [connTestResult, setConnTestResult] = useState<{
+    provider: string;
+    mode: string;
+    message: string;
+  } | null>(null);
 
   const filteredConvs = useMemo(
     () =>
-      bizConvs.filter((c) => channelFilter === 'ALL' || c.channel === channelFilter),
-    [bizConvs, channelFilter]
+      bizConvs.filter((c) => {
+        const pType = c.partyType || 'CUSTOMER';
+        if (partyFilter !== 'ALL' && pType !== partyFilter) return false;
+        if (channelFilter !== 'ALL' && c.channel !== channelFilter) return false;
+        return true;
+      }),
+    [bizConvs, partyFilter, channelFilter]
   );
 
   const activeConv =
-    filteredConvs.find((c) => c.id === selectedId) || filteredConvs[0] || null;
-  const activeCustomer = customers.find((c) => c.id === activeConv?.customerId) || null;
+    filteredConvs.find((c) => c.id === selectedConversationId) || filteredConvs[0] || null;
+  const activePartyType: CommunicationPartyType = activeConv?.partyType || 'CUSTOMER';
 
-  const handleSend = (e: React.FormEvent) => {
+  const activeCustomer =
+    activePartyType === 'CUSTOMER'
+      ? bizCustomers.find((c) => c.id === activeConv?.customerId) || null
+      : null;
+  const activeSupplier =
+    activePartyType === 'SUPPLIER'
+      ? bizSuppliers.find((s) => s.id === activeConv?.supplierId) || null
+      : null;
+
+  const activeOrder = useMemo(() => {
+    const id = contextOrderId || activeConv?.relatedOrderId;
+    return bizOrders.find((o) => o.id === id) || bizOrders[0];
+  }, [contextOrderId, activeConv, bizOrders]);
+
+  useEffect(() => {
+    if (activeConv?.relatedOrderId) {
+      setContextOrderId(activeConv.relatedOrderId);
+    }
+    setSelectedIntent(activePartyType === 'SUPPLIER' ? 'TANYA_STOK' : 'KIRIM_STATUS_PESANAN');
+  }, [activeConv?.id, activeConv?.relatedOrderId, activePartyType]);
+
+  const loadGatewayStatus = async () => {
+    try {
+      const resp = await fetch('/api/communication/status');
+      if (resp.ok) {
+        const json = (await resp.json()) as GatewayRuntimeStatus;
+        setRuntimeStatus(json);
+      }
+    } catch {
+      // ignore in offline unit context
+    }
+  };
+
+  useEffect(() => {
+    void loadGatewayStatus();
+  }, []);
+
+  const handleTestConnection = async (providerId: WhatsAppProviderId) => {
+    setCheckingConn(true);
+    try {
+      const resp = await fetch('/api/communication/test-connection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ provider: providerId }),
+      });
+      const json = (await resp.json()) as {
+        provider: string;
+        mode: string;
+        detail?: string;
+        message?: string;
+        deviceLabel?: string;
+      };
+      const resolvedMessage =
+        json.detail || json.message || 'Status gateway berhasil diverifikasi.';
+      setConnTestResult({
+        provider: json.provider || providerId,
+        mode: json.mode || 'SANDBOX',
+        message: json.deviceLabel ? `${resolvedMessage} (${json.deviceLabel})` : resolvedMessage,
+      });
+      await loadGatewayStatus();
+      pushToast({
+        title: `Uji Koneksi ${providerId === 'fonnte' ? 'Fonnte' : 'WA Cloud API'} (${json.mode || 'SANDBOX'})`,
+        description: resolvedMessage,
+        variant: 'info',
+      });
+    } finally {
+      setCheckingConn(false);
+    }
+  };
+
+  const applyTemplateToComposer = (intent: WaIntentCategory) => {
+    setSelectedIntent(intent);
+    if (!activeConv) return;
+
+    if (activePartyType === 'SUPPLIER') {
+      const sup = activeSupplier || bizSuppliers[0];
+      if (!sup) return;
+      const linkedPo =
+        bizPos.find((po) => po.id === activeConv.relatedPoId) ||
+        bizPos.find((po) => po.supplierId === sup.id);
+      if (intent === 'TANYA_STOK') {
+        const prod = bizProducts.find((p) => p.supplierLinks.some((l) => l.supplierId === sup.id));
+        setReplyText(
+          buildSupplierStockInquiryMessage({
+            businessName,
+            supplier: sup,
+            order: activeOrder,
+            product: prod,
+          })
+        );
+        return;
+      }
+      if (intent === 'TANYA_STATUS_PROSES' || intent === 'MINTA_RESI') {
+        const base = buildSupplierProcessStatusMessage({
+          businessName,
+          supplier: sup,
+          order: activeOrder,
+          po: linkedPo,
+        });
+        setReplyText(
+          intent === 'MINTA_RESI'
+            ? `${base}\n\nMohon balas dengan nomor resi kurir ${activeOrder?.shippingProvider || ''} apabila paket sudah di-pickup.`
+            : base
+        );
+        return;
+      }
+      if (intent === 'KIRIM_PO' && linkedPo) {
+        setReplyText(
+          buildSupplierPoDispatchMessage({
+            businessName,
+            supplier: sup,
+            po: linkedPo,
+            orders: bizOrders,
+          })
+        );
+        return;
+      }
+      if (intent === 'KIRIM_STATUS_STOK') {
+        const prod = bizProducts.find((p) => p.supplierLinks.some((l) => l.supplierId === sup.id));
+        setReplyText(
+          buildSupplierStockSyncMessage({
+            businessName,
+            supplier: sup,
+            product: prod,
+          })
+        );
+        return;
+      }
+    } else {
+      if (intent === 'KIRIM_INVOICE' && activeOrder) {
+        setReplyText(
+          buildBuyerInvoiceMessage({
+            businessName,
+            order: activeOrder,
+            customer: activeCustomer || undefined,
+          })
+        );
+        return;
+      }
+      if (intent === 'KIRIM_STATUS_PESANAN' && activeOrder) {
+        setReplyText(buildBuyerOrderStatusMessage({ businessName, order: activeOrder }));
+        return;
+      }
+      if (intent === 'KIRIM_STATUS_STOK') {
+        const prod =
+          bizProducts.find((p) => p.id === activeOrder?.items[0]?.productId) || bizProducts[0];
+        setReplyText(
+          buildBuyerStockStatusMessage({
+            businessName,
+            customerName: activeConv.customerName,
+            product: prod,
+            order: activeOrder,
+          })
+        );
+        return;
+      }
+      if (intent === 'KONFIRMASI_COD' && activeOrder) {
+        setReplyText(
+          `Halo Kak ${activeConv.customerName}, kami dari ${businessName} mengonfirmasi pesanan COD ${activeOrder.orderNumber} senilai ${formatIDR(
+            activeOrder.totalOrderValue
+          )}. Mohon balas "SIAP TERIMA" beserta patokan rumah ya kak.`
+        );
+        return;
+      }
+    }
+  };
+
+  const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeConv || !replyText.trim()) return;
-    replyConversation(activeConv.id, replyText.trim());
-    setReplyText('');
+    if (activeConv.channel !== 'WhatsApp') {
+      replyConversation(activeConv.id, replyText.trim());
+      setReplyText('');
+      return;
+    }
+
+    setSending(true);
+    try {
+      await sendCommunicationMessage({
+        partyType: activePartyType,
+        partyId:
+          activePartyType === 'SUPPLIER'
+            ? activeConv.supplierId || activeConv.id
+            : activeConv.customerId || activeConv.id,
+        partyName: activeConv.customerName,
+        phone:
+          activeConv.phone ||
+          activeSupplier?.whatsapp ||
+          activeCustomer?.whatsapp ||
+          activeCustomer?.phone ||
+          '',
+        intent: selectedIntent,
+        text: replyText.trim(),
+        channel: 'whatsapp',
+        provider: communicationConfig.activeWhatsappProvider,
+        conversationId: activeConv.id,
+        orderId: activeOrder?.id,
+        poId: activeConv.relatedPoId,
+      });
+      setReplyText('');
+    } finally {
+      setSending(false);
+    }
   };
+
+  const handleSimulateInboundReply = () => {
+    if (!activeConv) return;
+    const isSup = activePartyType === 'SUPPLIER';
+    const sampleReply = isSup
+      ? `READY STOK AMAN untuk ${activeOrder?.orderNumber || 'pesanan ini'}, siap packing hari ini sebelum jam 15.00 WIB.`
+      : `SIAP TERIMA kak, uang tunai sudah disiapkan di rumah (${activeOrder?.orderNumber || 'order aktif'}).`;
+
+    simulateOrIngestInboundMessage({
+      partyType: activePartyType,
+      partyId: isSup ? activeConv.supplierId : activeConv.customerId,
+      conversationId: activeConv.id,
+      senderName: activeConv.customerName,
+      phone:
+        activeConv.phone ||
+        activeSupplier?.whatsapp ||
+        activeCustomer?.whatsapp ||
+        activeCustomer?.phone ||
+        '628120000000',
+      text: sampleReply,
+      orderId: activeOrder?.id,
+      intent: selectedIntent,
+      provider: communicationConfig.activeWhatsappProvider,
+    });
+  };
+
+  const handleStartNewChat = (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetId =
+      newChatPartyId ||
+      (newChatPartyType === 'SUPPLIER' ? bizSuppliers[0]?.id : bizCustomers[0]?.id);
+    if (!targetId) return;
+    startOrOpenPartyConversation({
+      partyType: newChatPartyType,
+      partyId: targetId,
+      orderId: newChatOrderId || undefined,
+    });
+    setNewChatOpen(false);
+  };
+
+  const activeProviderLabel =
+    communicationConfig.activeWhatsappProvider === 'fonnte'
+      ? 'Fonnte WA Gateway'
+      : 'WhatsApp Business Cloud API';
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-            Pusat Komunikasi Pelanggan
+            Pusat Komunikasi Terpusat (WhatsApp Hub)
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Arsitektur konektor siap-provider (WhatsApp, Instagram, Messenger, Email, Website Chat) — saat ini menggunakan kotak masuk demo lokal.
+            Komunikasi 2 arah dengan Pembeli & Supplier via{' '}
+            <strong className="text-slate-800 dark:text-slate-200">{activeProviderLabel}</strong>{' '}
+            · Siap ekspansi ke WA Business Cloud API & channel lain.
           </p>
         </div>
-        <select
-          value={channelFilter}
-          onChange={(e) => setChannelFilter(e.target.value)}
-          aria-label="Filter kanal komunikasi"
-          className="px-3 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-        >
-          <option value="ALL">Semua Kanal</option>
-          <option value="WhatsApp">WhatsApp</option>
-          <option value="Instagram">Instagram</option>
-          <option value="Facebook Messenger">Facebook Messenger</option>
-          <option value="Email">Email</option>
-          <option value="Website Chat">Website Chat</option>
-        </select>
-      </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-[540px]">
-        {/* Left Conversation List */}
-        <Surface className="lg:col-span-3 overflow-hidden flex flex-col">
-          <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold">
-            Daftar Percakapan ({filteredConvs.length})
-          </div>
-          <div className="divide-y divide-slate-100 dark:divide-slate-800 overflow-y-auto flex-1">
-            {filteredConvs.map((conv) => (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div
+            role="tablist"
+            aria-label="Navigasi Pusat Komunikasi"
+            className="inline-flex p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+          >
+            {(
+              [
+                ['inbox', `Kotak Masuk (${bizConvs.length})`, MessageSquare],
+                ['logs', `Log Kirim (${bizLogs.length})`, Activity],
+                ['gateway', 'Gateway & Channel', Settings2],
+              ] as const
+            ).map(([k, label, Icon]) => (
               <button
-                key={conv.id}
+                key={k}
                 type="button"
-                onClick={() => setSelectedId(conv.id)}
-                className={`w-full text-left p-3.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer ${
-                  activeConv?.id === conv.id ? 'bg-blue-600/10' : ''
+                role="tab"
+                aria-selected={tab === k}
+                onClick={() => setTab(k)}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer transition-colors ${
+                  tab === k
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                 }`}
               >
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold truncate">{conv.customerName}</span>
-                  <span className="text-[10px] font-mono text-slate-400">{conv.priority}</span>
-                </div>
-                <div className="text-[11px] text-slate-500 mt-0.5">
-                  {conv.channel} · {conv.label}
-                </div>
-                <div className="text-xs text-slate-600 dark:text-slate-300 truncate mt-1">
-                  {conv.messages[conv.messages.length - 1]?.text}
-                </div>
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{label}</span>
               </button>
             ))}
           </div>
-        </Surface>
 
-        {/* Center Chat Area */}
-        <Surface className="lg:col-span-6 flex flex-col overflow-hidden">
-          {activeConv ? (
-            <>
-              <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-                <div>
-                  <div className="font-bold text-sm">{activeConv.customerName}</div>
-                  <div className="text-slate-400">
-                    {activeConv.channel} · {activeConv.label} · Status: {activeConv.followUpStatus}
-                  </div>
-                </div>
-                <span className="text-[11px] text-amber-600 dark:text-amber-400">
-                  Mode Demo Lokal (API Belum Terhubung)
-                </span>
+          <Button
+            size="sm"
+            onClick={() => {
+              setNewChatPartyType('SUPPLIER');
+              setNewChatPartyId(bizSuppliers[0]?.id || '');
+              setNewChatOrderId(bizOrders[0]?.id || '');
+              setNewChatOpen(true);
+            }}
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Chat Baru (Supplier / Pembeli)</span>
+          </Button>
+        </div>
+      </div>
+
+      {/* TAB 1: CENTRALIZED CONVERSATIONS */}
+      {tab === 'inbox' && (
+        <div className="space-y-3">
+          {/* Filter Bar */}
+          <Surface className="p-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ['ALL', 'Semua Pihak'],
+                  ['CUSTOMER', 'Pembeli'],
+                  ['SUPPLIER', 'Supplier'],
+                ] as const
+              ).map(([pKey, pLabel]) => (
+                <button
+                  key={pKey}
+                  type="button"
+                  onClick={() => setPartyFilter(pKey)}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer transition-colors ${
+                    partyFilter === pKey
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {pLabel}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={async () => {
+                  const synced = await syncInboundWebhooks();
+                  pushToast({
+                    title: synced > 0 ? `${synced} Pesan Masuk Disinkronkan` : 'Belum Ada Webhook Baru',
+                    variant: 'info',
+                  });
+                }}
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Tarik Webhook Masuk</span>
+              </Button>
+              <select
+                value={channelFilter}
+                onChange={(e) => setChannelFilter(e.target.value)}
+                aria-label="Filter kanal komunikasi"
+                className="px-3 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+              >
+                <option value="ALL">Semua Kanal</option>
+                <option value="WhatsApp">WhatsApp</option>
+                <option value="Instagram">Instagram</option>
+                <option value="Facebook Messenger">Facebook Messenger</option>
+                <option value="Email">Email</option>
+                <option value="Telegram">Telegram</option>
+                <option value="Website Chat">Website Chat</option>
+              </select>
+            </div>
+          </Surface>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-[580px]">
+            {/* Left Conversation List */}
+            <Surface className="lg:col-span-3 overflow-hidden flex flex-col">
+              <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold">
+                Daftar Percakapan ({filteredConvs.length})
               </div>
-
-              <div className="flex-1 p-4 space-y-3 overflow-y-auto">
-                {activeConv.messages.map((m) => (
-                  <div
-                    key={m.id}
-                    className={`flex flex-col ${
-                      m.sender === 'AGENT' ? 'items-end' : 'items-start'
-                    }`}
-                  >
-                    <div
-                      className={`max-w-[80%] px-3.5 py-2.5 rounded-xl text-xs leading-relaxed ${
-                        m.sender === 'AGENT'
-                          ? 'bg-blue-600 text-white'
-                          : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+              <div className="divide-y divide-slate-100 dark:divide-slate-800 overflow-y-auto flex-1 max-h-[580px]">
+                {filteredConvs.map((conv) => {
+                  const isSup = conv.partyType === 'SUPPLIER';
+                  return (
+                    <button
+                      key={conv.id}
+                      type="button"
+                      onClick={() => setSelectedConversationId(conv.id)}
+                      className={`w-full text-left p-3.5 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer ${
+                        activeConv?.id === conv.id ? 'bg-blue-600/10' : ''
                       }`}
                     >
-                      {m.text}
-                    </div>
-                    <span className="text-[10px] text-slate-400 font-mono mt-1">
-                      {m.senderName} · {formatDateID(m.timestamp, true)}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              {/* Templates + Reply Input */}
-              <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  {REPLY_TEMPLATES.map((tpl, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => setReplyText(tpl)}
-                      className="px-2.5 py-1 text-[11px] rounded-md bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      Templat Balasan #{idx + 1}
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-semibold truncate text-slate-900 dark:text-white">
+                          {conv.customerName}
+                        </span>
+                        <span className="text-[10px] text-slate-400 shrink-0">
+                          {formatPriorityLabel(conv.priority).replace('Prioritas ', '')}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5">
+                        <span
+                          className={`font-semibold ${
+                            isSup
+                              ? 'text-indigo-600 dark:text-indigo-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          {isSup ? 'Supplier' : 'Pembeli'}
+                        </span>
+                        <span>·</span>
+                        <span className="truncate">
+                          {conv.channel} · {conv.label}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-600 dark:text-slate-300 truncate mt-1">
+                        {conv.messages[conv.messages.length - 1]?.text || 'Belum ada pesan'}
+                      </div>
                     </button>
-                  ))}
-                </div>
-                <form onSubmit={handleSend} className="flex gap-2">
-                  <input
-                    type="text"
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    placeholder="Tulis balasan untuk dicatat di log komunikasi..."
-                    className="flex-1 px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                  />
-                  <Button type="submit" size="sm">
-                    <Send className="w-3.5 h-3.5" />
-                    <span>Kirim Draf</span>
-                  </Button>
-                </form>
+                  );
+                })}
               </div>
-            </>
-          ) : (
-            <div className="flex-1 flex flex-col items-center justify-center text-xs text-slate-400 p-8">
-              <MessageSquare className="w-6 h-6 mb-2" />
-              <span>Pilih percakapan untuk melihat riwayat pesan.</span>
-            </div>
-          )}
-        </Surface>
+            </Surface>
 
-        {/* Right Customer & Assignment Panel */}
-        <Surface className="lg:col-span-3 p-4 space-y-4 text-xs">
-          <div className="font-semibold text-sm">Panel Konteks & Penugasan</div>
-          {activeConv && (
-            <div className="space-y-3">
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Prioritas</label>
-                <select
-                  value={activeConv.priority}
-                  onChange={(e) =>
-                    updateConversationMeta(activeConv.id, {
-                      priority: e.target.value as 'LOW' | 'MEDIUM' | 'HIGH',
-                    })
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                >
-                  <option value="LOW">LOW</option>
-                  <option value="MEDIUM">MEDIUM</option>
-                  <option value="HIGH">HIGH</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Penanggung Jawab</label>
-                <select
-                  value={activeConv.assignedTo}
-                  onChange={(e) =>
-                    updateConversationMeta(activeConv.id, { assignedTo: e.target.value })
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                >
-                  {teamMembers.map((tm) => (
-                    <option key={tm.id} value={tm.name}>
-                      {tm.name} ({tm.role})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[11px] text-slate-400 mb-1">Status Follow-Up</label>
-                <select
-                  value={activeConv.followUpStatus}
-                  onChange={(e) =>
-                    updateConversationMeta(activeConv.id, {
-                      followUpStatus: e.target.value as 'OPEN' | 'WAITING_CUSTOMER' | 'RESOLVED',
-                    })
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                >
-                  <option value="OPEN">OPEN</option>
-                  <option value="WAITING_CUSTOMER">WAITING_CUSTOMER</option>
-                  <option value="RESOLVED">RESOLVED</option>
-                </select>
-              </div>
+            {/* Center Chat Area */}
+            <Surface className="lg:col-span-6 flex flex-col overflow-hidden">
+              {activeConv ? (
+                <>
+                  <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+                        <span>{activeConv.customerName}</span>
+                        <span className="text-[11px] font-mono font-normal text-slate-500">
+                          ({activePartyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'})
+                        </span>
+                      </div>
+                      <div className="text-slate-500 dark:text-slate-400">
+                        {activeConv.channel} ({activeProviderLabel}) ·{' '}
+                        <span className="font-mono">
+                          {normalizeIndonesianPhone(
+                            activeConv.phone ||
+                              activeSupplier?.whatsapp ||
+                              activeCustomer?.whatsapp ||
+                              activeCustomer?.phone ||
+                              ''
+                          ) || '-'}
+                        </span>{' '}
+                        · {activeConv.label}
+                      </div>
+                    </div>
 
-              {activeCustomer && (
-                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
-                  <div className="font-semibold">Profil Pelanggan</div>
-                  <div>{activeCustomer.name}</div>
-                  <div className="text-slate-400">{activeCustomer.city}</div>
-                  <div className="font-mono text-slate-400">{activeCustomer.phone}</div>
-                  <div className="text-slate-400">Segmen: {activeCustomer.segment}</div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={handleSimulateInboundReply}
+                    >
+                      <UserCheck className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>
+                        Simulasikan Balasan {activePartyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'}
+                      </span>
+                    </Button>
+                  </div>
+
+                  {/* Messages Thread */}
+                  <div className="flex-1 p-4 space-y-3 overflow-y-auto max-h-[380px]">
+                    {activeConv.messages.length === 0 ? (
+                      <div className="py-12 text-center text-xs text-slate-400">
+                        Pilih template pesan cepat di bawah untuk memulai percakapan WhatsApp.
+                      </div>
+                    ) : (
+                      activeConv.messages.map((m) => (
+                        <div
+                          key={m.id}
+                          className={`flex flex-col ${
+                            m.sender === 'AGENT' ? 'items-end' : 'items-start'
+                          }`}
+                        >
+                          <div
+                            className={`max-w-[82%] px-3.5 py-2.5 rounded-xl text-xs leading-relaxed whitespace-pre-line ${
+                              m.sender === 'AGENT'
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+                            }`}
+                          >
+                            {m.text}
+                          </div>
+                          <span className="text-[10px] text-slate-400 font-mono mt-1">
+                            {m.senderName}
+                            {m.intent ? ` · ${formatWaIntentLabel(m.intent)}` : ''}
+                            {m.gatewayMessageId ? ` · ${m.gatewayMessageId}` : ''} ·{' '}
+                            {formatDateID(m.timestamp, true)}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {/* Intent & Order Context Quick Templates */}
+                  <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(activePartyType === 'SUPPLIER'
+                          ? ([
+                              ['TANYA_STOK', 'Tanya Stok'],
+                              ['TANYA_STATUS_PROSES', 'Tanya Status Proses'],
+                              ['MINTA_RESI', 'Minta Resi'],
+                              ['KIRIM_PO', 'Kirim PO'],
+                              ['KIRIM_STATUS_STOK', 'Sinkron Status Stok'],
+                            ] as Array<[WaIntentCategory, string]>)
+                          : ([
+                              ['KIRIM_INVOICE', 'Kirim Invoice'],
+                              ['KIRIM_STATUS_PESANAN', 'Kirim Status Pesanan'],
+                              ['KIRIM_STATUS_STOK', 'Kirim Status Stok'],
+                              ['KONFIRMASI_COD', 'Konfirmasi COD'],
+                            ] as Array<[WaIntentCategory, string]>)
+                        ).map(([iKey, iLabel]) => (
+                          <button
+                            key={iKey}
+                            type="button"
+                            onClick={() => applyTemplateToComposer(iKey)}
+                            className={`px-2.5 py-1 rounded-md whitespace-nowrap shrink-0 cursor-pointer border transition-colors ${
+                              selectedIntent === iKey
+                                ? 'bg-blue-600/15 border-blue-500 text-blue-600 dark:text-blue-400 font-semibold'
+                                : 'bg-slate-100 dark:bg-slate-800 border-transparent text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                            }`}
+                          >
+                            {iLabel}
+                          </button>
+                        ))}
+                      </div>
+
+                      <select
+                        value={activeOrder?.id || ''}
+                        onChange={(e) => setContextOrderId(e.target.value)}
+                        aria-label="Pesanan referensi template"
+                        className="px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[11px]"
+                      >
+                        {bizOrders.slice(0, 15).map((o) => (
+                          <option key={o.id} value={o.id}>
+                            {o.orderNumber} · {o.customerName}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <form onSubmit={handleSend} className="flex gap-2 items-end">
+                      <textarea
+                        rows={2}
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        placeholder={`Tulis pesan ${activeConv.channel} ke ${activeConv.customerName}...`}
+                        className="flex-1 px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                      />
+                      <Button type="submit" size="sm" disabled={sending || !replyText.trim()}>
+                        <Send className="w-3.5 h-3.5" />
+                        <span>{sending ? 'Mengirim...' : 'Kirim WA'}</span>
+                      </Button>
+                    </form>
+                  </div>
+                </>
+              ) : (
+                <div className="flex-1 flex flex-col items-center justify-center text-xs text-slate-400 p-8">
+                  <MessageSquare className="w-6 h-6 mb-2" />
+                  <span>Pilih percakapan atau buat chat baru dengan Pembeli / Supplier.</span>
                 </div>
               )}
+            </Surface>
+
+            {/* Right Context & Assignment Panel */}
+            <Surface className="lg:col-span-3 p-4 space-y-4 text-xs">
+              <div className="font-semibold text-sm">Panel Konteks & Penugasan</div>
+              {activeConv && (
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Prioritas</label>
+                    <select
+                      value={activeConv.priority}
+                      onChange={(e) =>
+                        updateConversationMeta(activeConv.id, {
+                          priority: e.target.value as 'LOW' | 'MEDIUM' | 'HIGH',
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                    >
+                      <option value="LOW">Rendah</option>
+                      <option value="MEDIUM">Sedang</option>
+                      <option value="HIGH">Tinggi</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Penanggung Jawab</label>
+                    <select
+                      value={activeConv.assignedTo}
+                      onChange={(e) =>
+                        updateConversationMeta(activeConv.id, { assignedTo: e.target.value })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                    >
+                      {teamMembers.map((tm) => (
+                        <option key={tm.id} value={tm.name}>
+                          {tm.name} ({tm.role})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Status Follow-Up</label>
+                    <select
+                      value={activeConv.followUpStatus}
+                      onChange={(e) =>
+                        updateConversationMeta(activeConv.id, {
+                          followUpStatus: e.target.value as 'OPEN' | 'WAITING_CUSTOMER' | 'RESOLVED',
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                    >
+                      <option value="OPEN">Perlu Dibalas</option>
+                      <option value="WAITING_CUSTOMER">Menunggu Balasan</option>
+                      <option value="RESOLVED">Selesai</option>
+                    </select>
+                  </div>
+
+                  {activeCustomer && (
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
+                      <div className="font-semibold">Profil Pembeli</div>
+                      <div>{activeCustomer.name}</div>
+                      <div className="text-slate-400">{activeCustomer.city}</div>
+                      <div className="font-mono text-slate-400">{activeCustomer.whatsapp}</div>
+                      <div className="text-slate-400">
+                        {formatCustomerSegmentLabel(activeCustomer.segment)}
+                      </div>
+                    </div>
+                  )}
+
+                  {activeSupplier && (
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1">
+                      <div className="font-semibold">Profil Mitra Supplier</div>
+                      <div>{activeSupplier.name}</div>
+                      <div className="text-slate-400">PIC: {activeSupplier.contactPerson}</div>
+                      <div className="text-slate-400">{activeSupplier.city}</div>
+                      <div className="font-mono text-slate-400">{activeSupplier.whatsapp}</div>
+                      <div className="text-slate-400">SLA Proses: {activeSupplier.avgProcessingHours} jam</div>
+                    </div>
+                  )}
+
+                  {activeOrder && (
+                    <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
+                      <div className="font-semibold">Referensi Pesanan</div>
+                      <div className="text-slate-700 dark:text-slate-200">
+                        <span className="font-mono">{activeOrder.orderNumber}</span> ·{' '}
+                        {ORDER_STATUS_META[activeOrder.fulfillmentStatus].label}
+                      </div>
+                      <div className="font-mono text-slate-500">
+                        {formatIDR(activeOrder.totalOrderValue)}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setSelectedOrderId(activeOrder.id);
+                          setActivePage('orders');
+                        }}
+                      >
+                        Buka Detail Pesanan
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </Surface>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: DISPATCH & WEBHOOK LOGS */}
+      {tab === 'logs' && (
+        <Surface className="overflow-hidden">
+          <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Riwayat Pengiriman Gateway & Webhook Masuk
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Audit menyeluruh pesan keluar & masuk ke Pembeli dan Supplier beserta ID transaksi gateway.
+              </p>
             </div>
-          )}
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={async () => {
+                const count = await syncInboundWebhooks();
+                pushToast({
+                  title: count > 0 ? `${count} Balasan Webhook Ditarik` : 'Semua Webhook Sudah Terbaru',
+                  variant: 'info',
+                });
+              }}
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Sinkronkan Webhook</span>
+            </Button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-900/50">
+                  <th className="py-2.5 px-3">Waktu</th>
+                  <th className="py-2.5 px-3">Arah</th>
+                  <th className="py-2.5 px-3">Penerima / Pengirim</th>
+                  <th className="py-2.5 px-3">Keperluan</th>
+                  <th className="py-2.5 px-3">Order Ref</th>
+                  <th className="py-2.5 px-3">Provider & Mode</th>
+                  <th className="py-2.5 px-3">Ringkasan Pesan</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {bizLogs.map((log) => (
+                  <tr key={log.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap">
+                      {formatDateID(log.timestamp, true)}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono font-semibold">
+                      {log.direction === 'OUTBOUND' ? 'KELUAR' : 'MASUK'}
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <div className="font-medium">{log.partyName}</div>
+                      <div className="font-mono text-[11px] text-slate-400">
+                        {log.partyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'} · {log.recipientPhone}
+                      </div>
+                    </td>
+                    <td className="py-2.5 px-3 text-[11px]">{formatWaIntentLabel(log.intent)}</td>
+                    <td className="py-2.5 px-3 font-mono">{log.relatedOrderNumber || '-'}</td>
+                    <td className="py-2.5 px-3 text-[11px]">
+                      {log.provider === 'fonnte' ? 'Fonnte' : 'WA Cloud'} ·{' '}
+                      {log.mode === 'LIVE' ? 'Langsung' : 'Simulasi'} ·{' '}
+                      {log.status === 'SENT' ? 'Terkirim' : log.status === 'RECEIVED' ? 'Diterima' : log.status}
+                    </td>
+                    <td className="py-2.5 px-3 max-w-xs truncate text-slate-600 dark:text-slate-300">
+                      {log.messagePreview}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </Surface>
-      </div>
+      )}
+
+      {/* TAB 3: GATEWAY, WA BUSINESS CLOUD READINESS & EXTENSIBLE CHANNELS */}
+      {tab === 'gateway' && (
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Active Provider & Auto Notifications */}
+            <Surface className="p-5 space-y-4 text-xs">
+              <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Provider Gateway WhatsApp Aktif
+                  </h2>
+                  <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+                    Pilih mesin pengiriman aktif: Fonnte WA Gateway untuk operasional langsung sekarang, atau beralih ke WhatsApp Business Cloud API resmi Meta.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <label className="flex items-start gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800 cursor-pointer hover:border-blue-500">
+                  <input
+                    type="radio"
+                    name="wa-provider"
+                    checked={communicationConfig.activeWhatsappProvider === 'fonnte'}
+                    onChange={() =>
+                      updateCommunicationConfig({ activeWhatsappProvider: 'fonnte' })
+                    }
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-white">
+                      Fonnte WA Gateway (Aktif Sekarang)
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Integrasi endpoint server <span className="font-mono">api.fonnte.com/send</span> · Mendukung kirim pesan teks ke Pembeli & Supplier tanpa approval template.
+                    </div>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800 cursor-pointer hover:border-blue-500">
+                  <input
+                    type="radio"
+                    name="wa-provider"
+                    checked={communicationConfig.activeWhatsappProvider === 'whatsapp_cloud_api'}
+                    onChange={() =>
+                      updateCommunicationConfig({ activeWhatsappProvider: 'whatsapp_cloud_api' })
+                    }
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-white">
+                      WhatsApp Business Cloud API (Meta Graph v21.0 · Siap Ekspansi)
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Adapter resmi Meta Cloud API lengkap dengan pemetaan Utility Template dan endpoint verifikasi webhook GET/POST.
+                    </div>
+                  </div>
+                </label>
+              </div>
+
+              <div className="space-y-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <div className="font-semibold text-slate-800 dark:text-slate-200">
+                  Otomasi & Format Nomor Operasional
+                </div>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={communicationConfig.autoNotifyBuyerOnShipped}
+                    onChange={(e) =>
+                      updateCommunicationConfig({
+                        autoNotifyBuyerOnShipped: e.target.checked,
+                      })
+                    }
+                    className="w-4 h-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Siapkan notifikasi WhatsApp otomatis saat resi pengiriman diterbitkan</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={communicationConfig.autoNotifyBuyerOnOrderCreated}
+                    onChange={(e) =>
+                      updateCommunicationConfig({
+                        autoNotifyBuyerOnOrderCreated: e.target.checked,
+                      })
+                    }
+                    className="w-4 h-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Siapkan kirim invoice awal ke pembeli saat pesanan baru masuk</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={communicationConfig.autoNotifySupplierOnPoCreated}
+                    onChange={(e) =>
+                      updateCommunicationConfig({
+                        autoNotifySupplierOnPoCreated: e.target.checked,
+                      })
+                    }
+                    className="w-4 h-4 rounded border-slate-300 text-blue-600"
+                  />
+                  <span>Aktifkan template kirim PO & label dropship ke WhatsApp Supplier</span>
+                </label>
+              </div>
+            </Surface>
+
+            {/* Server Env Readiness & Connection Diagnostic (No API Key Inputs in UI) */}
+            <Surface className="p-5 space-y-4 text-xs">
+              <div className="flex items-start justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Status Koneksi Server & Webhook Endpoint
+                  </h2>
+                  <p className="text-slate-500 dark:text-slate-400 mt-0.5">
+                    Kredensial token disimpan aman di environment server (<span className="font-mono">.env</span>) dan tidak pernah diekspos di browser.
+                  </p>
+                </div>
+                <Wifi className="w-4 h-4 text-blue-500 shrink-0" />
+              </div>
+
+              <div className="space-y-2.5">
+                {[
+                  {
+                    id: 'fonnte' as const,
+                    label: 'Fonnte WA Gateway',
+                    health: runtimeStatus?.health?.fonnte,
+                  },
+                  {
+                    id: 'whatsapp_cloud_api' as const,
+                    label: 'WhatsApp Business Cloud API',
+                    health: runtimeStatus?.health?.whatsapp_cloud_api,
+                  },
+                ].map((p) => {
+                  const mode = p.health?.mode || 'SANDBOX';
+                  const configured = Boolean(p.health?.configured);
+                  return (
+                    <div
+                      key={p.id}
+                      className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3"
+                    >
+                      <div>
+                        <div className="font-semibold text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
+                          <span>{p.label}</span>
+                          {p.health?.deviceLabel && (
+                            <span className="text-[11px] font-mono font-normal text-slate-500">
+                              · {p.health.deviceLabel}
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 font-mono mt-0.5">
+                          Mode Server: {mode} ·{' '}
+                          {configured
+                            ? 'Token Environment Aktif'
+                            : 'Simulasi Sandbox (Tambahkan env server untuk Live)'}
+                        </div>
+                        {p.health?.detail && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+                            {p.health.detail}
+                          </div>
+                        )}
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={checkingConn}
+                        onClick={() => handleTestConnection(p.id)}
+                      >
+                        Uji Koneksi
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {connTestResult && (
+                <div className="p-2.5 rounded-lg bg-blue-500/10 border border-blue-500/30 text-[11px]">
+                  <span className="font-semibold">{connTestResult.provider}</span> ({connTestResult.mode}):{' '}
+                  {connTestResult.message}
+                </div>
+              )}
+
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1 font-mono text-[11px]">
+                <div className="font-sans font-semibold text-slate-700 dark:text-slate-200">
+                  Endpoint Webhook Siap Terima Balasan 2 Arah:
+                </div>
+                <div className="text-slate-500">
+                  Fonnte Inbound: POST {runtimeStatus?.webhookEndpoints.fonnte || '/api/webhooks/fonnte'}
+                </div>
+                <div className="text-slate-500">
+                  Meta Cloud API: GET/POST{' '}
+                  {runtimeStatus?.webhookEndpoints.whatsappCloud || '/api/webhooks/whatsapp-cloud'}
+                </div>
+              </div>
+            </Surface>
+          </div>
+
+          {/* Meta WA Business Cloud API Template Mapping */}
+          <Surface className="p-4 space-y-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Kesiapan Template Resmi WhatsApp Business Cloud API (Meta)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Pemetaan otomatis pesan operasional ke template kategori UTILITY Meta agar transisi dari Fonnte ke WA Business API berjalan mulus.
+              </p>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500">
+                    <th className="py-2 px-3">Keperluan (Intent)</th>
+                    <th className="py-2 px-3">Nama Template Meta</th>
+                    <th className="py-2 px-3">Kategori</th>
+                    <th className="py-2 px-3">Pratinjau Isi Template</th>
+                    <th className="py-2 px-3">Status Kesiapan</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {communicationConfig.whatsappBusinessTemplates.map((tpl) => (
+                    <tr key={tpl.id}>
+                      <td className="py-2.5 px-3 font-semibold">{formatWaIntentLabel(tpl.intent)}</td>
+                      <td className="py-2.5 px-3 font-mono text-blue-600 dark:text-blue-400">
+                        {tpl.templateName}
+                      </td>
+                      <td className="py-2.5 px-3">{tpl.category}</td>
+                      <td className="py-2.5 px-3 text-slate-500 max-w-md truncate">
+                        {tpl.bodyPreview}
+                      </td>
+                      <td className="py-2.5 px-3 font-medium text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Siap Meta ({tpl.languageCode})</span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Surface>
+
+          {/* Extensible Multi-Channel Architecture */}
+          <Surface className="p-4 space-y-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Arsitektur Channel Komunikasi Fleksibel (Multi-Channel Registry)
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Selain WhatsApp (Fonnte & WA Cloud), adapter backend dan registry siap ditambahkan channel komunikasi lain tanpa mengubah alur pesanan.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+              {EXTENSIBLE_CHANNEL_CATALOG.map((ch) => {
+                const isEnabled = communicationConfig.enabledChannels.includes(ch.id);
+                return (
+                  <div
+                    key={ch.id}
+                    className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5 flex flex-col justify-between"
+                  >
+                    <div>
+                      <div className="font-semibold text-slate-900 dark:text-white">{ch.label}</div>
+                      <div className="text-[11px] font-mono text-blue-600 dark:text-blue-400 mt-0.5">
+                        {ch.providerName}
+                      </div>
+                    </div>
+                    <div className="text-[11px] font-medium text-slate-500 pt-2 border-t border-slate-200 dark:border-slate-800">
+                      {isEnabled ? ch.readinessLabel : 'Siap Ekspansi Adapter'}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </Surface>
+        </div>
+      )}
+
+      {/* New Chat Picker Modal */}
+      <Modal
+        open={newChatOpen}
+        onClose={() => setNewChatOpen(false)}
+        title="Mulai Percakapan WhatsApp Baru"
+        subtitle="Pilih Pembeli atau Mitra Supplier dan kaitkan dengan pesanan terkait jika ada."
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleStartNewChat} className="space-y-3.5 text-xs">
+          <div>
+            <label className="block font-medium mb-1">Pihak Tujuan</label>
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={newChatPartyType === 'SUPPLIER' ? 'primary' : 'secondary'}
+                onClick={() => {
+                  setNewChatPartyType('SUPPLIER');
+                  setNewChatPartyId(bizSuppliers[0]?.id || '');
+                }}
+              >
+                Supplier
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={newChatPartyType === 'CUSTOMER' ? 'primary' : 'secondary'}
+                onClick={() => {
+                  setNewChatPartyType('CUSTOMER');
+                  setNewChatPartyId(bizCustomers[0]?.id || '');
+                }}
+              >
+                Pembeli
+              </Button>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="new-chat-party" className="block font-medium mb-1">
+              {newChatPartyType === 'SUPPLIER' ? 'Pilih Supplier' : 'Pilih Pembeli'}
+            </label>
+            <select
+              id="new-chat-party"
+              value={newChatPartyId}
+              onChange={(e) => setNewChatPartyId(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+            >
+              {newChatPartyType === 'SUPPLIER'
+                ? bizSuppliers.map((sup) => (
+                    <option key={sup.id} value={sup.id}>
+                      {sup.name} ({sup.contactPerson}) · {sup.whatsapp}
+                    </option>
+                  ))
+                : bizCustomers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.city}) · {c.whatsapp}
+                    </option>
+                  ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="new-chat-order" className="block font-medium mb-1">
+              Tautkan Pesanan (Opsional)
+            </label>
+            <select
+              id="new-chat-order"
+              value={newChatOrderId}
+              onChange={(e) => setNewChatOrderId(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+            >
+              <option value="">Tanpa tautan pesanan spesifik</option>
+              {bizOrders.slice(0, 20).map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.orderNumber} · {o.customerName} ({ORDER_STATUS_META[o.fulfillmentStatus].label})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <Button type="button" variant="secondary" size="sm" onClick={() => setNewChatOpen(false)}>
+              Batal
+            </Button>
+            <Button type="submit" size="sm">
+              Buka Ruang Chat
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }

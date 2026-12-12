@@ -3,6 +3,7 @@ import {
   Business,
   Campaign,
   ChannelType,
+  CommunicationDispatchLog,
   ContentCalendarItem,
   Conversation,
   Customer,
@@ -11,6 +12,7 @@ import {
   FinanceTransaction,
   Order,
   OrderStatus,
+  OrderVerificationEvidence,
   Product,
   PurchaseOrder,
   QuestItem,
@@ -23,6 +25,7 @@ import {
   XpTransaction,
 } from '../types/domain';
 import { calculateLevelFromXp } from '../utils/businessLogic';
+import { DEFAULT_COMMUNICATION_CONFIG } from '../utils/communicationTemplates';
 
 function daysAgoIso(daysAgo: number, hour = 10): string {
   const base = new Date('2026-12-12T09:00:00+07:00');
@@ -951,6 +954,69 @@ export function createSeedData(): DropshipStateData {
       });
     }
 
+    const isAlreadyVerifiedOrBeyond =
+      status === 'VERIFIED' ||
+      status === 'WAITING FOR SUPPLIER' ||
+      status === 'SUPPLIER PROCESSING' ||
+      status === 'READY TO SHIP' ||
+      status === 'SHIPPED' ||
+      status === 'DELIVERED' ||
+      status === 'COMPLETED';
+
+    const verificationTimestamp = daysAgoIso(Math.max(0, daysAgo - 1), 13);
+    const verificationEvidence: OrderVerificationEvidence | undefined = isAlreadyVerifiedOrBeyond
+      ? {
+          payment: {
+            key: 'payment',
+            verified: true,
+            method: paymentMethod === 'COD' ? 'COD_RISK_ENGINE' : 'AUTO_GATEWAY',
+            executedBy: 'Rina (Admin Order)',
+            executedAt: verificationTimestamp,
+            evidenceRef: paymentMethod === 'COD' ? `COD-OK-${orderNumber.slice(-4)}` : `PAY-${orderNumber.slice(-4)}`,
+            summary:
+              paymentMethod === 'COD'
+                ? 'Validasi COD & kesiapan penerima disetujui'
+                : 'Pembayaran terverifikasi sebelum rilis PO',
+          },
+          duplicate_customer: {
+            key: 'duplicate_customer',
+            verified: true,
+            method: 'DUPLICATE_CUSTOMER_AUDIT',
+            executedBy: 'Sistem Audit Order',
+            executedAt: verificationTimestamp,
+            evidenceRef: `DUP-PASS-${orderNumber.slice(-4)}`,
+            summary: 'Tidak ada duplikasi order & riwayat pelanggan aman',
+          },
+          address_courier: {
+            key: 'address_courier',
+            verified: true,
+            method: 'ADDRESS_COURIER_AUDIT',
+            executedBy: 'Sistem Audit Order',
+            executedAt: verificationTimestamp,
+            evidenceRef: `ADDR-PASS-${orderNumber.slice(-4)}`,
+            summary: `Alamat & kurir ${courier} tervalidasi`,
+          },
+          supplier_stock: {
+            key: 'supplier_stock',
+            verified: true,
+            method: 'CATALOG_STOCK_AUDIT',
+            executedBy: 'Ardian Wijaya',
+            executedAt: verificationTimestamp,
+            evidenceRef: `STK-${supplier.code}`,
+            summary: `Stok supplier ${supplier.name} dikonfirmasi mencukupi`,
+          },
+          margin: {
+            key: 'margin',
+            verified: true,
+            method: 'MARGIN_AUDIT',
+            executedBy: 'Sistem Audit Margin',
+            executedAt: verificationTimestamp,
+            evidenceRef: `MRG-PASS-${orderNumber.slice(-4)}`,
+            summary: 'Margin bersih berada di atas ambang aman',
+          },
+        }
+      : undefined;
+
     const order: Order = {
       id: `ord-${i + 1}`,
       businessId: 'biz-nusantara',
@@ -993,6 +1059,29 @@ export function createSeedData(): DropshipStateData {
       trackingNumber,
       notes: i % 4 === 0 ? 'Mohon bungkus rapi untuk kado.' : '',
       internalNotes: '',
+      verificationChecklist: isAlreadyVerifiedOrBeyond
+        ? {
+            payment: true,
+            duplicate_customer: true,
+            address_courier: true,
+            supplier_stock: true,
+            margin: true,
+          }
+        : undefined,
+      verificationEvidence,
+      operationalLogs: isAlreadyVerifiedOrBeyond
+        ? [
+            {
+              id: `op-${i}-1`,
+              stage: 'VERIFICATION',
+              actionCode: 'VERIFICATION_5_OF_5',
+              label: 'Audit 5 Proses Verifikasi Selesai',
+              actor: 'Rina (Admin Order)',
+              timestamp: verificationTimestamp,
+              detail: 'Seluruh 5 poin verifikasi teraudit dan lolos ke antrean fulfillment.',
+            },
+          ]
+        : [],
       statusHistory: history,
       isDemoData: true,
     };
@@ -1259,10 +1348,15 @@ export function createSeedData(): DropshipStateData {
     {
       id: 'conv-1',
       businessId: 'biz-nusantara',
+      partyType: 'CUSTOMER',
       customerId: 'cust-1',
       customerName: 'Rizky Ramadhan',
+      phone: customers[0].whatsapp,
       channel: 'WhatsApp',
-      label: 'Cek Resi',
+      provider: 'fonnte',
+      relatedOrderId: orders[0]?.id,
+      relatedOrderNumber: orders[0]?.orderNumber,
+      label: 'Order & Invoice',
       priority: 'MEDIUM',
       assignedTo: 'Rina Kusuma',
       followUpStatus: 'OPEN',
@@ -1272,6 +1366,11 @@ export function createSeedData(): DropshipStateData {
           id: 'm1',
           sender: 'CUSTOMER',
           senderName: 'Rizky Ramadhan',
+          channel: 'whatsapp',
+          provider: 'fonnte',
+          deliveryStatus: 'DELIVERED',
+          intent: 'KIRIM_STATUS_PESANAN',
+          relatedOrderNumber: orders[0]?.orderNumber,
           text: 'Halo kak, pesanan lampu meja saya atas nama Rizky apakah sudah diserahkan ke kurir?',
           timestamp: daysAgoIso(0, 7),
         },
@@ -1279,16 +1378,101 @@ export function createSeedData(): DropshipStateData {
           id: 'm2',
           sender: 'AGENT',
           senderName: 'Rina Kusuma',
-          text: 'Halo Kak Rizky, saat ini sedang diproses packing oleh gudang supplier Bandung. Resi akan terbit sore ini ya kak.',
+          channel: 'whatsapp',
+          provider: 'fonnte',
+          deliveryStatus: 'SENT',
+          intent: 'KIRIM_STATUS_PESANAN',
+          relatedOrderNumber: orders[0]?.orderNumber,
+          text: 'Halo Kak Rizky, saat ini sedang diproses verifikasi & koordinasi gudang Bandung. Update resi akan kami kirim otomatis via WhatsApp ya kak.',
           timestamp: daysAgoIso(0, 8),
+        },
+      ],
+    },
+    {
+      id: 'conv-sup-1',
+      businessId: 'biz-nusantara',
+      partyType: 'SUPPLIER',
+      customerId: '',
+      supplierId: 'sup-1',
+      customerName: 'Sentra Home Bandung (Hendra Wijaya)',
+      phone: suppliers[0].whatsapp,
+      channel: 'WhatsApp',
+      provider: 'fonnte',
+      relatedOrderId: orders[6]?.id,
+      relatedOrderNumber: orders[6]?.orderNumber,
+      relatedPoId: purchaseOrders[0]?.id,
+      label: 'Supplier Stok',
+      priority: 'HIGH',
+      assignedTo: 'Ardian Wijaya',
+      followUpStatus: 'OPEN',
+      lastMessageAt: daysAgoIso(0, 9),
+      messages: [
+        {
+          id: 'ms1',
+          sender: 'AGENT',
+          senderName: 'Ardian Wijaya',
+          channel: 'whatsapp',
+          provider: 'fonnte',
+          deliveryStatus: 'SENT',
+          intent: 'TANYA_STOK',
+          relatedOrderNumber: orders[6]?.orderNumber,
+          text: `Halo Pak Hendra (${suppliers[0].name}), mohon info ketersediaan stok Tumbler Vakum Stainless 750ml untuk ${orders[6]?.orderNumber || 'antrean hari ini'} sebelum kami terbitkan PO ya.`,
+          timestamp: daysAgoIso(0, 8),
+        },
+        {
+          id: 'ms2',
+          sender: 'SUPPLIER',
+          senderName: 'Hendra Wijaya · Sentra Home Bandung',
+          channel: 'whatsapp',
+          provider: 'fonnte',
+          deliveryStatus: 'DELIVERED',
+          intent: 'TANYA_STOK',
+          relatedOrderNumber: orders[6]?.orderNumber,
+          text: 'Ready stok aman Pak Ardian, 40+ unit siap kirim sebelum cut-off jam 15.00 WIB. Silakan kirim PO & label dropship.',
+          timestamp: daysAgoIso(0, 9),
+        },
+      ],
+    },
+    {
+      id: 'conv-sup-2',
+      businessId: 'biz-nusantara',
+      partyType: 'SUPPLIER',
+      customerId: '',
+      supplierId: 'sup-2',
+      customerName: 'Gudang Tech Glodok (Kevin Pratama)',
+      phone: suppliers[1].whatsapp,
+      channel: 'WhatsApp',
+      provider: 'fonnte',
+      relatedOrderId: orders[8]?.id,
+      relatedOrderNumber: orders[8]?.orderNumber,
+      relatedPoId: purchaseOrders[1]?.id,
+      label: 'Supplier PO',
+      priority: 'HIGH',
+      assignedTo: 'Ardian Wijaya',
+      followUpStatus: 'WAITING_CUSTOMER',
+      lastMessageAt: daysAgoIso(0, 9),
+      messages: [
+        {
+          id: 'ms3',
+          sender: 'AGENT',
+          senderName: 'Ardian Wijaya',
+          channel: 'whatsapp',
+          provider: 'fonnte',
+          deliveryStatus: 'SENT',
+          intent: 'TANYA_STATUS_PROSES',
+          relatedOrderNumber: orders[8]?.orderNumber,
+          text: `Halo Ko Kevin (${suppliers[1].name}), izin cek progres packing & estimasi nomor resi untuk ${purchaseOrders[1]?.poNumber || 'PO aktif'} hari ini.`,
+          timestamp: daysAgoIso(0, 9),
         },
       ],
     },
     {
       id: 'conv-2',
       businessId: 'biz-nusantara',
+      partyType: 'CUSTOMER',
       customerId: 'cust-2',
       customerName: 'Putri Ayu Lestari',
+      phone: customers[1].whatsapp,
       channel: 'Instagram',
       label: 'Tanya Produk',
       priority: 'LOW',
@@ -1300,6 +1484,7 @@ export function createSeedData(): DropshipStateData {
           id: 'm3',
           sender: 'CUSTOMER',
           senderName: 'Putri Ayu Lestari',
+          channel: 'instagram',
           text: 'Kak, Stand Laptop Aluminium muat untuk MacBook Pro 16 inch?',
           timestamp: daysAgoIso(1, 15),
         },
@@ -1308,8 +1493,10 @@ export function createSeedData(): DropshipStateData {
     {
       id: 'conv-3',
       businessId: 'biz-nusantara',
+      partyType: 'CUSTOMER',
       customerId: 'cust-29',
       customerName: 'Nanda Putra',
+      phone: customers[28].whatsapp,
       channel: 'Website Chat',
       label: 'Komplain',
       priority: 'HIGH',
@@ -1321,10 +1508,52 @@ export function createSeedData(): DropshipStateData {
           id: 'm4',
           sender: 'CUSTOMER',
           senderName: 'Nanda Putra',
+          channel: 'website_chat',
           text: 'Status resi di Banjarmasin belum bergerak sejak 2 hari lalu, mohon dibantu cek ke ekspedisi.',
           timestamp: daysAgoIso(0, 9),
         },
       ],
+    },
+  ];
+
+  const communicationLogs: CommunicationDispatchLog[] = [
+    {
+      id: 'comlog-1',
+      businessId: 'biz-nusantara',
+      direction: 'OUTBOUND',
+      channel: 'whatsapp',
+      provider: 'fonnte',
+      partyType: 'SUPPLIER',
+      partyId: 'sup-1',
+      partyName: 'Sentra Home Bandung',
+      recipientPhone: suppliers[0].whatsapp,
+      intent: 'TANYA_STOK',
+      relatedOrderId: orders[6]?.id,
+      relatedOrderNumber: orders[6]?.orderNumber,
+      messagePreview: `Cek ketersediaan stok Tumbler Vakum Stainless 750ml untuk ${orders[6]?.orderNumber || 'order aktif'}`,
+      status: 'SENT',
+      mode: 'SANDBOX',
+      gatewayMessageId: 'FNT-SEED-001',
+      timestamp: daysAgoIso(0, 8),
+    },
+    {
+      id: 'comlog-2',
+      businessId: 'biz-nusantara',
+      direction: 'INBOUND',
+      channel: 'whatsapp',
+      provider: 'fonnte',
+      partyType: 'SUPPLIER',
+      partyId: 'sup-1',
+      partyName: 'Sentra Home Bandung',
+      recipientPhone: suppliers[0].whatsapp,
+      intent: 'TANYA_STOK',
+      relatedOrderId: orders[6]?.id,
+      relatedOrderNumber: orders[6]?.orderNumber,
+      messagePreview: 'Ready stok aman Pak Ardian, 40+ unit siap kirim sebelum cut-off jam 15.00 WIB.',
+      status: 'DELIVERED',
+      mode: 'SANDBOX',
+      gatewayMessageId: 'FNT-SEED-IN-002',
+      timestamp: daysAgoIso(0, 9),
     },
   ];
 
@@ -1726,5 +1955,7 @@ export function createSeedData(): DropshipStateData {
         module: 'finance',
       },
     ],
+    communicationConfig: DEFAULT_COMMUNICATION_CONFIG,
+    communicationLogs,
   };
 }

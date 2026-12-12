@@ -4,6 +4,7 @@ import {
   Download,
   FileText,
   GitBranch,
+  MessageCircle,
   Plus,
   Search,
   ShieldAlert,
@@ -16,6 +17,10 @@ import { getNextAllowedStatuses } from '../utils/businessLogic';
 import { filterOrdersByHub, filterPurchaseOrdersByHub } from '../utils/hubFilter';
 import { isVerificationChecklistComplete } from '../utils/verificationChecklist';
 import { formatDateID, formatIDR, ORDER_STATUS_META } from '../utils/formatters';
+import {
+  WhatsAppQuickLaunchContext,
+  WhatsAppQuickModal,
+} from '../components/communication/WhatsAppQuickModal';
 import { HubSupplierFilter } from '../components/logistics/HubSupplierFilter';
 import { OrderProgress2D, SingleOrderProgress2D } from '../components/orders/OrderProgress2D';
 import { VerificationChecklistPanel } from '../components/orders/VerificationChecklistPanel';
@@ -27,20 +32,15 @@ import {
   Surface,
 } from '../components/ui/Primitives';
 
-const STATUS_FILTERS: Array<{ key: 'ALL' | OrderStatus; label: string }> = [
-  { key: 'ALL', label: 'Semua' },
-  { key: 'NEW', label: 'Baru' },
-  { key: 'VERIFICATION', label: 'Verifikasi' },
-  { key: 'VERIFIED', label: 'Terverifikasi' },
-  { key: 'WAITING FOR SUPPLIER', label: 'Menunggu Supplier' },
-  { key: 'SUPPLIER PROCESSING', label: 'Diproses Supplier' },
-  { key: 'READY TO SHIP', label: 'Siap Kirim' },
-  { key: 'SHIPPED', label: 'Dikirim' },
-  { key: 'DELIVERED', label: 'Terkirim' },
-  { key: 'COMPLETED', label: 'Selesai' },
-  { key: 'CANCELLED', label: 'Dibatalkan' },
-  { key: 'RETURNED', label: 'Retur' },
-];
+import { ArrowRight } from 'lucide-react';
+import {
+  formatPaymentMethodLabel,
+  formatPaymentStatusLabel,
+  getOrderNextGuidance,
+  ORDER_CORE_FILTER_GROUPS,
+} from '../utils/processFlow';
+
+type OrderGroupFilterId = (typeof ORDER_CORE_FILTER_GROUPS)[number]['id'];
 
 export function OrdersPage() {
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
@@ -49,8 +49,7 @@ export function OrdersPage() {
   const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
   const advanceOrderStatus = useAppStore((s) => s.advanceOrderStatus);
   const updateOrderNotes = useAppStore((s) => s.updateOrderNotes);
-  const toggleOrderVerificationCheck = useAppStore((s) => s.toggleOrderVerificationCheck);
-  const setOrderVerificationChecks = useAppStore((s) => s.setOrderVerificationChecks);
+  const executeVerificationProcess = useAppStore((s) => s.executeVerificationProcess);
   const setQuickCreateOrderOpen = useAppStore((s) => s.setQuickCreateOrderOpen);
   const createOrder = useAppStore((s) => s.createOrder);
   const customers = useAppStore((s) => s.customers);
@@ -64,15 +63,16 @@ export function OrdersPage() {
   const setActivePage = useAppStore((s) => s.setActivePage);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [viewMode, setViewMode] = useState<'progress2d' | 'table'>('progress2d');
+  const [viewMode, setViewMode] = useState<'progress2d' | 'table'>('table');
   const [progressSelectedId, setProgressSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | OrderStatus>('ALL');
+  const [statusFilter, setStatusFilter] = useState<OrderGroupFilterId>('ALL');
   const [channelFilter, setChannelFilter] = useState<string>('ALL');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [trackingInput, setTrackingInput] = useState('');
   const [noteDraft, setNoteDraft] = useState('');
   const [invoiceOrder, setInvoiceOrder] = useState<Order | null>(null);
+  const [waModalCtx, setWaModalCtx] = useState<WhatsAppQuickLaunchContext | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [csvImportText, setCsvImportText] = useState(
     'Shopee,Rizky Ramadhan,NL-LMP-01,1\nTokopedia,Putri Ayu Lestari,NL-TMB-02,2'
@@ -101,8 +101,11 @@ export function OrdersPage() {
 
   const filteredOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const activeGroup = ORDER_CORE_FILTER_GROUPS.find((g) => g.id === statusFilter);
     return hubOrders.filter((o) => {
-      if (statusFilter !== 'ALL' && o.fulfillmentStatus !== statusFilter) return false;
+      if (activeGroup?.statuses && !activeGroup.statuses.includes(o.fulfillmentStatus)) {
+        return false;
+      }
       if (channelFilter !== 'ALL' && o.channelType !== channelFilter) return false;
       if (!q) return true;
       return (
@@ -119,6 +122,20 @@ export function OrdersPage() {
     [bizOrders, selectedOrderId]
   );
 
+  const activeOrderHasPo = useMemo(
+    () =>
+      Boolean(
+        activeOrder &&
+          bizPos.some((po) => po.items.some((item) => item.orderId === activeOrder.id))
+      ),
+    [activeOrder, bizPos]
+  );
+
+  const activeOrderGuidance = useMemo(
+    () => (activeOrder ? getOrderNextGuidance(activeOrder, activeOrderHasPo) : null),
+    [activeOrder, activeOrderHasPo]
+  );
+
   const toggleSelect = (id: string) => {
     setSelectedIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
@@ -127,8 +144,9 @@ export function OrdersPage() {
 
   const handleBulkAdvance = (targetStatus: OrderStatus) => {
     let count = 0;
+    const label = ORDER_STATUS_META[targetStatus].label;
     for (const id of selectedIds) {
-      if (advanceOrderStatus(id, targetStatus, `Pembaruan massal ke ${targetStatus}`)) {
+      if (advanceOrderStatus(id, targetStatus, `Pembaruan massal ke ${label}`)) {
         count++;
       }
     }
@@ -136,7 +154,7 @@ export function OrdersPage() {
     if (count > 0) {
       pushToast({
         title: `${count} Pesanan Diperbarui`,
-        description: `Status berhasil diubah ke ${targetStatus}`,
+        description: `Status berhasil diubah ke ${label}`,
         variant: 'success',
       });
     }
@@ -200,25 +218,13 @@ export function OrdersPage() {
     <div className="space-y-4">
       <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white">Manajemen Pesanan</h1>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">1. Pesanan Masuk</h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Alur pesanan terstruktur dari masuk hingga selesai dengan pencatatan riwayat status otomatis.
+            Pantau pesanan dari semua kanal, lalu lanjutkan ke tahap Cek Bayar &amp; COD sebelum membuat PO supplier.
           </p>
         </div>
         <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">
           <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 p-0.5">
-            <button
-              type="button"
-              onClick={() => setViewMode('progress2d')}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer transition-colors ${
-                viewMode === 'progress2d'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-              }`}
-            >
-              <GitBranch className="w-3.5 h-3.5" />
-              <span>Progress 2D</span>
-            </button>
             <button
               type="button"
               onClick={() => setViewMode('table')}
@@ -229,12 +235,24 @@ export function OrdersPage() {
               }`}
             >
               <Table2 className="w-3.5 h-3.5" />
-              <span>Tabel Pesanan</span>
+              <span>Daftar Pesanan</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('progress2d')}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer transition-colors ${
+                viewMode === 'progress2d'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <GitBranch className="w-3.5 h-3.5" />
+              <span>Diagram Alur</span>
             </button>
           </div>
           <Button variant="secondary" size="sm" onClick={() => setActivePage('payment-validation')}>
             <ShieldAlert className="w-3.5 h-3.5" />
-            <span>Alur Validasi & COD</span>
+            <span>Cek Bayar &amp; COD</span>
           </Button>
           <Button variant="secondary" size="sm" onClick={() => setImportOpen(true)}>
             <Upload className="w-3.5 h-3.5" />
@@ -278,6 +296,8 @@ export function OrdersPage() {
               setSelectedOrderId(ordId);
               setNoteDraft(ord?.internalNotes || '');
             }}
+            onOpenInvoice={(ord) => setInvoiceOrder(ord)}
+            onLaunchWa={(ctx) => setWaModalCtx(ctx)}
           />
         </div>
       ) : (
@@ -319,20 +339,25 @@ export function OrdersPage() {
             </div>
 
             <div className="flex items-center gap-1 overflow-x-auto pb-1">
-              {STATUS_FILTERS.map((sf) => (
-                <button
-                  key={sf.key}
-                  type="button"
-                  onClick={() => setStatusFilter(sf.key)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                    statusFilter === sf.key
-                      ? 'bg-blue-600 text-white'
-                      : 'bg-slate-100 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  {sf.label}
-                </button>
-              ))}
+              {ORDER_CORE_FILTER_GROUPS.map((grp) => {
+                const count = grp.statuses
+                  ? hubOrders.filter((o) => grp.statuses!.includes(o.fulfillmentStatus)).length
+                  : hubOrders.length;
+                return (
+                  <button
+                    key={grp.id}
+                    type="button"
+                    onClick={() => setStatusFilter(grp.id)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      statusFilter === grp.id
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-100 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {grp.label} ({count})
+                  </button>
+                );
+              })}
             </div>
 
             {selectedIds.length > 0 && (
@@ -422,7 +447,9 @@ export function OrdersPage() {
                         <div className="font-medium text-slate-900 dark:text-slate-100">
                           {o.customerName}
                         </div>
-                        <div className="text-[11px] text-slate-400">{o.paymentStatus}</div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {formatPaymentMethodLabel(o.paymentMethod)} · {formatPaymentStatusLabel(o.paymentStatus)}
+                        </div>
                       </td>
                       <td className="py-2.5 px-3 max-w-[220px]">
                         <div className="truncate font-medium">{firstItem?.productName}</div>
@@ -494,6 +521,36 @@ export function OrdersPage() {
       >
         {activeOrder && (
           <div className="space-y-5">
+            {activeOrderGuidance && (
+              <div
+                data-testid="order-next-guidance"
+                className="p-3.5 rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="space-y-0.5 text-xs">
+                  <div className="font-semibold text-blue-700 dark:text-blue-300">
+                    {activeOrderGuidance.stepLabel}
+                  </div>
+                  <div className="font-bold text-slate-900 dark:text-white">
+                    {activeOrderGuidance.title}
+                  </div>
+                  <div className="text-slate-600 dark:text-slate-300">
+                    {activeOrderGuidance.description}
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  className="shrink-0"
+                  onClick={() => {
+                    const target = activeOrderGuidance.targetPage;
+                    setSelectedOrderId(null);
+                    setActivePage(target);
+                  }}
+                >
+                  <span>{activeOrderGuidance.actionLabel}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+            )}
             <div className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
               <SingleOrderProgress2D
                 order={activeOrder}
@@ -501,6 +558,8 @@ export function OrdersPage() {
                 purchaseOrders={purchaseOrders.filter((p) => p.businessId === activeBusinessId)}
                 onAdvanceStatus={advanceOrderStatus}
                 onGeneratePo={(supplierId, ordIds) => generatePurchaseOrder(supplierId, ordIds)}
+                onOpenInvoice={(ord) => setInvoiceOrder(ord)}
+                onLaunchWa={(ctx) => setWaModalCtx(ctx)}
                 compact
               />
             </div>
@@ -571,7 +630,7 @@ export function OrdersPage() {
               </div>
             </div>
 
-            {/* Interactive Verification Checklist */}
+            {/* Evidence-Backed Process Verification Checklist */}
             {(activeOrder.fulfillmentStatus === 'NEW' ||
               activeOrder.fulfillmentStatus === 'VERIFICATION' ||
               activeOrder.fulfillmentStatus === 'VERIFIED' ||
@@ -582,8 +641,12 @@ export function OrdersPage() {
                 customer={customers.find((c) => c.id === activeOrder.customerId)}
                 suppliers={suppliers.filter((s) => s.businessId === activeBusinessId)}
                 products={products.filter((p) => p.businessId === activeBusinessId)}
-                onToggleCheck={toggleOrderVerificationCheck}
-                onApplyChecks={setOrderVerificationChecks}
+                onExecuteProcess={executeVerificationProcess}
+                onJumpToPaymentValidation={() => {
+                  setSelectedOrderId(null);
+                  setActivePage('payment-validation');
+                }}
+                onLaunchWa={(ctx) => setWaModalCtx(ctx)}
               />
             )}
 
@@ -677,8 +740,10 @@ export function OrdersPage() {
                     className="flex items-center justify-between text-xs py-1.5 border-b border-slate-100 dark:border-slate-800/70"
                   >
                     <div>
-                      <span className="font-semibold">{h.toStatus}</span> ·{' '}
-                      <span className="text-slate-500">{h.note}</span>
+                      <span className="font-semibold">
+                        {ORDER_STATUS_META[h.toStatus]?.label || h.toStatus}
+                      </span>{' '}
+                      · <span className="text-slate-500">{h.note}</span>
                       <div className="text-[11px] text-slate-400">Oleh {h.changedBy}</div>
                     </div>
                     <span className="font-mono text-[11px] text-slate-400">
@@ -733,7 +798,25 @@ export function OrdersPage() {
                 Total: {formatIDR(invoiceOrder.totalOrderValue)}
               </div>
             </div>
-            <div className="flex justify-end pt-2">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  const cust = customers.find((c) => c.id === invoiceOrder.customerId);
+                  setWaModalCtx({
+                    partyType: 'CUSTOMER',
+                    partyId: cust?.id || invoiceOrder.customerId,
+                    partyName: cust?.name || invoiceOrder.customerName,
+                    phone: cust?.whatsapp || cust?.phone || '',
+                    intent: 'KIRIM_INVOICE',
+                    orderId: invoiceOrder.id,
+                  });
+                }}
+              >
+                <MessageCircle className="w-3.5 h-3.5 text-emerald-500" />
+                <span>Kirim Invoice via WhatsApp</span>
+              </Button>
               <Button size="sm" onClick={() => window.print()}>
                 Cetak / Simpan PDF
               </Button>
@@ -765,6 +848,12 @@ export function OrdersPage() {
           </div>
         </div>
       </Modal>
+
+      <WhatsAppQuickModal
+        open={Boolean(waModalCtx)}
+        onClose={() => setWaModalCtx(null)}
+        context={waModalCtx}
+      />
     </div>
   );
 }

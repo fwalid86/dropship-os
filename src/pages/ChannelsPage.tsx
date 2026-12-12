@@ -3,6 +3,7 @@ import { Settings2, Store } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { SalesChannel } from '../types/domain';
 import { formatDateID, formatIDR } from '../utils/formatters';
+import { formatChannelConnectionLabel } from '../utils/processFlow';
 import { Button, Modal, Surface } from '../components/ui/Primitives';
 
 export function ChannelsPage() {
@@ -55,10 +56,10 @@ export function ChannelsPage() {
     <div className="space-y-4">
       <div>
         <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-          Kanal Penjualan & Adapter Integrasi
+          Kanal Penjualan &amp; Toko Terhubung
         </h1>
         <p className="text-xs text-slate-500 dark:text-slate-400">
-          Kelola toko marketplace, komisi platform, dan status adapter integrasi. Tidak ada sinkronisasi API palsu saat kredensial resmi belum ditautkan.
+          Kelola toko marketplace, potongan komisi platform, dan status sambungan akun.
         </p>
       </div>
 
@@ -69,12 +70,7 @@ export function ChannelsPage() {
             .filter((o) => o.fulfillmentStatus !== 'CANCELLED')
             .reduce((s, o) => s + o.subtotal - o.discount, 0);
 
-          const statusText =
-            ch.connectionStatus === 'DEMO_CONNECTED'
-              ? 'Adapter Demo Lokal'
-              : ch.connectionStatus === 'NEEDS_CREDENTIALS'
-                ? 'Menunggu Kredensial API'
-                : 'Terputus';
+          const statusText = formatChannelConnectionLabel(ch.connectionStatus);
           const statusColor =
             ch.connectionStatus === 'DEMO_CONNECTED'
               ? 'text-blue-600 dark:text-blue-400'
@@ -128,9 +124,9 @@ export function ChannelsPage() {
                     variant="ghost"
                     onClick={() =>
                       pushToast({
-                        title: `Integrasi ${ch.type} (Provider-Ready)`,
+                        title: `Koneksi ${ch.type} Siap Dikonfigurasi`,
                         description:
-                          'Menunggu kredensial Official Partner API. Tidak melakukan sinkronisasi palsu.',
+                          'Masukkan kredensial resmi kanal penjualan saat toko siap terhubung otomatis.',
                         variant: 'info',
                       })
                     }

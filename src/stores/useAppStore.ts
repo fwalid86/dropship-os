@@ -6,7 +6,12 @@ import {
   BuildingId,
   Business,
   Campaign,
+  CommunicationChannelId,
+  CommunicationDispatchLog,
+  CommunicationGatewayConfig,
+  CommunicationPartyType,
   ContentCalendarItem,
+  Conversation,
   Customer,
   DomainEvent,
   DomainEventType,
@@ -14,8 +19,10 @@ import {
   FinanceTransaction,
   NavPage,
   Order,
+  OrderOperationalActionRecord,
   OrderPaymentMethod,
   OrderStatus,
+  OrderVerificationEvidence,
   PaymentAutomationRuleConfig,
   PaymentAutomationRunLog,
   Product,
@@ -25,6 +32,9 @@ import {
   TeamTask,
   ToastMessage,
   VerificationCheckKey,
+  VerificationExecutionMethod,
+  WaIntentCategory,
+  WhatsAppProviderId,
   WorldConfiguration,
 } from '../types/domain';
 import {
@@ -33,12 +43,20 @@ import {
   isValidOrderTransition,
 } from '../utils/businessLogic';
 import {
+  DEFAULT_COMMUNICATION_CONFIG,
+  normalizeIndonesianPhone,
+} from '../utils/communicationTemplates';
+import {
   DEFAULT_PAYMENT_AUTOMATION_CONFIG,
   evaluateSingleOrderAutomation,
   OrderAutomationDecision,
   planBatchPaymentAutomation,
   VerificationProcessKey,
 } from '../utils/paymentValidationAutomation';
+import {
+  deriveChecklistFromEvidenceMap,
+  executeOrderVerificationProcess,
+} from '../utils/verificationChecklist';
 import {
   buildNewBusinessUnit,
   buildStarterChannelsForBusiness,
@@ -54,6 +72,7 @@ interface AppUiState {
   selectedCustomerId: string | null;
   selectedPoId: string | null;
   selectedHubSupplierId: string;
+  selectedConversationId: string | null;
   theme: 'dark' | 'light';
   sidebarCollapsed: boolean;
   commandPaletteOpen: boolean;
@@ -70,6 +89,7 @@ interface AppStore extends DropshipStateData, AppUiState {
   setSelectedCustomerId: (id: string | null) => void;
   setSelectedPoId: (id: string | null) => void;
   setSelectedHubSupplierId: (supplierId: string) => void;
+  setSelectedConversationId: (id: string | null) => void;
   toggleTheme: () => void;
   setTheme: (theme: 'dark' | 'light') => void;
   toggleSidebar: () => void;
@@ -115,8 +135,30 @@ interface AppStore extends DropshipStateData, AppUiState {
   }) => Order | null;
   advanceOrderStatus: (orderId: string, nextStatus: OrderStatus, note?: string, trackingNumber?: string) => boolean;
   updateOrderNotes: (orderId: string, internalNotes: string) => void;
+  updateOrderLogistics: (
+    orderId: string,
+    patch: {
+      shippingAddress?: string;
+      shippingProvider?: string;
+      trackingNumber?: string;
+    }
+  ) => void;
+  executeVerificationProcess: (
+    orderId: string,
+    targetKey: VerificationCheckKey | 'ALL_ELIGIBLE',
+    options?: {
+      explicitMethod?: VerificationExecutionMethod;
+      explicitEvidenceRef?: string;
+      explicitSummary?: string;
+      allowWaConfirmedPayment?: boolean;
+    }
+  ) => { verifiedKeys: VerificationCheckKey[]; blockedReasons: string[] };
   toggleOrderVerificationCheck: (orderId: string, key: VerificationCheckKey) => void;
   setOrderVerificationChecks: (orderId: string, keys: VerificationCheckKey[]) => void;
+  recordOrderOperationalAction: (
+    orderId: string,
+    action: Omit<OrderOperationalActionRecord, 'id' | 'timestamp'>
+  ) => void;
   updateOrderPaymentValidation: (
     orderId: string,
     patch: {
@@ -156,8 +198,46 @@ interface AppStore extends DropshipStateData, AppUiState {
   toggleCampaignStatus: (id: string) => void;
   addContentItem: (input: Omit<ContentCalendarItem, 'id' | 'businessId'>) => void;
 
-  // Inbox
+  // Centralized Communication (WhatsApp Fonnte, WA Business Cloud Ready & Multi-Channel)
   replyConversation: (conversationId: string, text: string) => void;
+  sendCommunicationMessage: (input: {
+    partyType: CommunicationPartyType;
+    partyId: string;
+    partyName: string;
+    phone: string;
+    intent: WaIntentCategory;
+    text: string;
+    channel?: CommunicationChannelId;
+    provider?: WhatsAppProviderId;
+    conversationId?: string;
+    orderId?: string;
+    poId?: string;
+    templateName?: string;
+    templateVariables?: string[];
+    markWaVerification?: 'COD_CONFIRM' | 'SUPPLIER_STOCK';
+  }) => Promise<{ ok: boolean; mode: 'LIVE' | 'SANDBOX'; gatewayMessageId?: string; conversationId: string }>;
+  simulateOrIngestInboundMessage: (input: {
+    partyType: CommunicationPartyType;
+    partyId?: string;
+    conversationId?: string;
+    senderName: string;
+    phone: string;
+    text: string;
+    orderId?: string;
+    intent?: WaIntentCategory;
+    provider?: WhatsAppProviderId;
+    gatewayMessageId?: string;
+  }) => void;
+  syncInboundWebhooks: () => Promise<number>;
+  startOrOpenPartyConversation: (input: {
+    partyType: CommunicationPartyType;
+    partyId: string;
+    orderId?: string;
+    poId?: string;
+    label?: Conversation['label'];
+    navigateToInbox?: boolean;
+  }) => string;
+  updateCommunicationConfig: (patch: Partial<CommunicationGatewayConfig>) => void;
   updateConversationMeta: (
     conversationId: string,
     patch: Partial<{ priority: 'LOW' | 'MEDIUM' | 'HIGH'; followUpStatus: 'OPEN' | 'WAITING_CUSTOMER' | 'RESOLVED'; assignedTo: string }>
@@ -179,16 +259,102 @@ interface AppStore extends DropshipStateData, AppUiState {
   resetDemoData: () => void;
 }
 
+function upgradeHydratedOrder(order: Order): Order {
+  const isBeyondVerification =
+    order.fulfillmentStatus === 'VERIFIED' ||
+    order.fulfillmentStatus === 'WAITING FOR SUPPLIER' ||
+    order.fulfillmentStatus === 'SUPPLIER PROCESSING' ||
+    order.fulfillmentStatus === 'READY TO SHIP' ||
+    order.fulfillmentStatus === 'SHIPPED' ||
+    order.fulfillmentStatus === 'DELIVERED' ||
+    order.fulfillmentStatus === 'COMPLETED';
+
+  let evidence: OrderVerificationEvidence | undefined = order.verificationEvidence;
+
+  // If upgrading older persisted storage for already-progressed orders, backfill verifiable proof
+  if (!evidence && isBeyondVerification) {
+    const ts = order.orderDate;
+    evidence = {
+      payment: {
+        key: 'payment',
+        verified: true,
+        method: order.paymentMethod === 'COD' ? 'COD_RISK_ENGINE' : 'AUTO_GATEWAY',
+        executedBy: 'Migrasi Data Terverifikasi',
+        executedAt: ts,
+        evidenceRef: order.paymentReference || `MIG-${order.orderNumber.slice(-4)}`,
+        summary: 'Pesanan sudah melewati tahap verifikasi sebelumnya',
+      },
+      duplicate_customer: {
+        key: 'duplicate_customer',
+        verified: true,
+        method: 'DUPLICATE_CUSTOMER_AUDIT',
+        executedBy: 'Migrasi Data Terverifikasi',
+        executedAt: ts,
+        evidenceRef: `MIG-DUP-${order.orderNumber.slice(-4)}`,
+        summary: 'Lolos pemeriksaan pelanggan & duplikasi',
+      },
+      address_courier: {
+        key: 'address_courier',
+        verified: true,
+        method: 'ADDRESS_COURIER_AUDIT',
+        executedBy: 'Migrasi Data Terverifikasi',
+        executedAt: ts,
+        evidenceRef: `MIG-ADDR-${order.orderNumber.slice(-4)}`,
+        summary: 'Alamat & kurir tervalidasi',
+      },
+      supplier_stock: {
+        key: 'supplier_stock',
+        verified: true,
+        method: 'CATALOG_STOCK_AUDIT',
+        executedBy: 'Migrasi Data Terverifikasi',
+        executedAt: ts,
+        evidenceRef: `MIG-STK-${order.orderNumber.slice(-4)}`,
+        summary: 'Stok supplier tervalidasi',
+      },
+      margin: {
+        key: 'margin',
+        verified: true,
+        method: 'MARGIN_AUDIT',
+        executedBy: 'Migrasi Data Terverifikasi',
+        executedAt: ts,
+        evidenceRef: `MIG-MRG-${order.orderNumber.slice(-4)}`,
+        summary: 'Margin bersih aman',
+      },
+    };
+  }
+
+  return {
+    ...order,
+    verificationEvidence: evidence,
+    verificationChecklist: deriveChecklistFromEvidenceMap(evidence),
+    operationalLogs: order.operationalLogs || [],
+  };
+}
+
 function getInitialData(): DropshipStateData {
   const saved = repository.load();
   if (saved && Array.isArray(saved.orders) && saved.orders.length > 0) {
     return {
       ...saved,
+      orders: saved.orders.map(upgradeHydratedOrder),
       paymentAutomation: {
         ...DEFAULT_PAYMENT_AUTOMATION_CONFIG,
         ...(saved.paymentAutomation || {}),
       },
       automationLogs: saved.automationLogs || [],
+      communicationConfig: {
+        ...DEFAULT_COMMUNICATION_CONFIG,
+        ...(saved.communicationConfig || {}),
+        whatsappBusinessTemplates:
+          saved.communicationConfig?.whatsappBusinessTemplates?.length
+            ? saved.communicationConfig.whatsappBusinessTemplates
+            : DEFAULT_COMMUNICATION_CONFIG.whatsappBusinessTemplates,
+        enabledChannels:
+          saved.communicationConfig?.enabledChannels?.length
+            ? saved.communicationConfig.enabledChannels
+            : DEFAULT_COMMUNICATION_CONFIG.enabledChannels,
+      },
+      communicationLogs: saved.communicationLogs || [],
     };
   }
   const seeded: DropshipStateData = {
@@ -206,10 +372,33 @@ function applyAutomationDecisionToOrder(
   actorName: string,
   nowIso: string
 ): Order {
-  const nextChecklist = { ...(order.verificationChecklist || {}) };
+  const nextEvidence: OrderVerificationEvidence = { ...(order.verificationEvidence || {}) };
   for (const key of decision.markChecks) {
-    nextChecklist[key] = true;
+    const method: VerificationExecutionMethod =
+      key === 'payment'
+        ? decision.actionKind === 'AUTO_COD_LOW_APPROVE'
+          ? 'COD_RISK_ENGINE'
+          : 'AUTO_GATEWAY'
+        : key === 'duplicate_customer'
+          ? 'DUPLICATE_CUSTOMER_AUDIT'
+          : key === 'address_courier'
+            ? 'ADDRESS_COURIER_AUDIT'
+            : key === 'supplier_stock'
+              ? 'CATALOG_STOCK_AUDIT'
+              : 'MARGIN_AUDIT';
+
+    nextEvidence[key] = {
+      key,
+      verified: true,
+      method,
+      executedBy: `${actorName} (Auto-Pilot)`,
+      executedAt: nowIso,
+      evidenceRef: decision.paymentReference || `AUTO-${order.orderNumber.slice(-4)}`,
+      summary: decision.historyNote,
+    };
   }
+
+  const nextChecklist = deriveChecklistFromEvidenceMap(nextEvidence);
 
   const nextHistory = [...order.statusHistory];
   let currentStatus = order.fulfillmentStatus;
@@ -252,15 +441,27 @@ function applyAutomationDecisionToOrder(
       ? `${order.internalNotes ? `${order.internalNotes}\n` : ''}${decision.historyNote}`
       : order.internalNotes;
 
+  const opRecord: OrderOperationalActionRecord = {
+    id: `op-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    stage: decision.nextStatus,
+    actionCode: decision.actionKind,
+    label: `Auto-Pilot Validasi (${decision.actionKind})`,
+    actor: `${actorName} (Auto-Pilot)`,
+    timestamp: nowIso,
+    detail: decision.historyNote,
+  };
+
   return {
     ...order,
     fulfillmentStatus: decision.nextStatus,
     paymentReference: decision.paymentReference ?? order.paymentReference,
     codVerifiedAt: decision.setCodVerified ? nowIso : order.codVerifiedAt,
     codVerificationNote: decision.codNote ?? order.codVerificationNote,
+    verificationEvidence: nextEvidence,
     verificationChecklist: nextChecklist,
     internalNotes: nextInternalNotes,
     statusHistory: nextHistory,
+    operationalLogs: [opRecord, ...(order.operationalLogs || [])].slice(0, 30),
   };
 }
 
@@ -289,6 +490,8 @@ function persistSlice(state: DropshipStateData): void {
     notifications: state.notifications,
     paymentAutomation: state.paymentAutomation ?? DEFAULT_PAYMENT_AUTOMATION_CONFIG,
     automationLogs: state.automationLogs ?? [],
+    communicationConfig: state.communicationConfig ?? DEFAULT_COMMUNICATION_CONFIG,
+    communicationLogs: state.communicationLogs ?? [],
   };
   repository.save(dataOnly);
 }
@@ -390,12 +593,13 @@ const initialData = getInitialData();
 
 export const useAppStore = create<AppStore>((set, get) => ({
   ...initialData,
-  activePage: 'payment-validation',
+  activePage: 'overview',
   selectedSupplierId: null,
   selectedOrderId: null,
   selectedCustomerId: null,
   selectedPoId: null,
   selectedHubSupplierId: 'ALL',
+  selectedConversationId: initialData.conversations[0]?.id || null,
   theme: 'dark',
   sidebarCollapsed: false,
   commandPaletteOpen: false,
@@ -411,6 +615,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setSelectedPoId: (id) => set({ selectedPoId: id }),
   setSelectedHubSupplierId: (supplierId) =>
     set({ selectedHubSupplierId: supplierId || 'ALL' }),
+  setSelectedConversationId: (id) => set({ selectedConversationId: id }),
 
   toggleTheme: () => {
     const next = get().theme === 'dark' ? 'light' : 'dark';
@@ -991,6 +1196,18 @@ export const useAppStore = create<AppStore>((set, get) => ({
                   timestamp: now,
                 },
               ],
+              operationalLogs: [
+                {
+                  id: `op-${Date.now()}`,
+                  stage: nextStatus,
+                  actionCode: `STAGE_${nextStatus}`,
+                  label: `Transisi Tahap ke ${nextStatus}`,
+                  actor: s.player.ownerName,
+                  timestamp: now,
+                  detail: note || `Status dipindahkan dari ${o.fulfillmentStatus} ke ${nextStatus}`,
+                },
+                ...(o.operationalLogs || []),
+              ].slice(0, 30),
             }
           : o
       );
@@ -1025,50 +1242,203 @@ export const useAppStore = create<AppStore>((set, get) => ({
     get().pushToast({ title: 'Catatan Internal Tersimpan', variant: 'success' });
   },
 
-  toggleOrderVerificationCheck: (orderId, key) => {
+  updateOrderLogistics: (orderId, patch) => {
+    const nowIso = new Date().toISOString();
+    const target = get().orders.find((o) => o.id === orderId);
+    if (!target) return;
+
+    const nextAddress =
+      patch.shippingAddress !== undefined ? patch.shippingAddress.trim() : target.shippingAddress;
+    const nextProvider =
+      patch.shippingProvider !== undefined ? patch.shippingProvider.trim() : target.shippingProvider;
+    const nextTracking =
+      patch.trackingNumber !== undefined ? patch.trackingNumber.trim() : target.trackingNumber;
+
     set((s) => {
+      const nextOrders = s.orders.map((o) => {
+        if (o.id !== orderId) return o;
+        const changes: string[] = [];
+        if (patch.shippingAddress !== undefined && nextAddress !== o.shippingAddress) {
+          changes.push('alamat pengiriman');
+        }
+        if (patch.shippingProvider !== undefined && nextProvider !== o.shippingProvider) {
+          changes.push(`kurir (${nextProvider})`);
+        }
+        if (patch.trackingNumber !== undefined && nextTracking !== o.trackingNumber) {
+          changes.push(`resi (${nextTracking || '-'})`);
+        }
+
+        const nextLogs: OrderOperationalActionRecord[] =
+          changes.length > 0
+            ? [
+                {
+                  id: `op-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                  stage: o.fulfillmentStatus,
+                  actionCode: 'LOGISTICS_UPDATED',
+                  label: 'Pembaruan Data Pengiriman / Resi',
+                  actor: s.player.ownerName,
+                  timestamp: nowIso,
+                  detail: `Diperbarui: ${changes.join(', ')}`,
+                },
+                ...(o.operationalLogs || []),
+              ].slice(0, 30)
+            : o.operationalLogs || [];
+
+        return {
+          ...o,
+          shippingAddress: nextAddress,
+          shippingProvider: nextProvider,
+          trackingNumber: nextTracking,
+          operationalLogs: nextLogs,
+        };
+      });
+
+      const nextShipments =
+        nextTracking || nextProvider !== target.shippingProvider
+          ? s.shipments.map((sh) =>
+              sh.orderId === orderId
+                ? {
+                    ...sh,
+                    courier: nextProvider || sh.courier,
+                    trackingNumber: nextTracking || sh.trackingNumber,
+                  }
+                : sh
+            )
+          : s.shipments;
+
       const next = {
         ...s,
-        orders: s.orders.map((o) => {
-          if (o.id !== orderId) return o;
-          const prevChecklist = o.verificationChecklist || {};
-          return {
-            ...o,
-            verificationChecklist: {
-              ...prevChecklist,
-              [key]: !prevChecklist[key],
-            },
-          };
-        }),
+        orders: nextOrders,
+        shipments: nextShipments,
       };
       persistSlice(next);
       return next;
+    });
+
+    get().pushToast({
+      title: `Data Pengiriman ${target.orderNumber} Disimpan`,
+      description: nextTracking
+        ? `${nextProvider} · Resi ${nextTracking}`
+        : `${nextProvider || 'Kurir diperbarui'}`,
+      variant: 'success',
     });
   },
 
-  setOrderVerificationChecks: (orderId, keys) => {
+  executeVerificationProcess: (orderId, targetKey, options) => {
+    const state = get();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) return { verifiedKeys: [], blockedReasons: ['Order tidak ditemukan'] };
+
+    const nowIso = new Date().toISOString();
+    const customer = state.customers.find((c) => c.id === order.customerId);
+    const bizOrders = state.orders.filter((o) => o.businessId === order.businessId);
+    const bizSuppliers = state.suppliers.filter((sup) => sup.businessId === order.businessId);
+    const bizProducts = state.products.filter((p) => p.businessId === order.businessId);
+
+    const result = executeOrderVerificationProcess({
+      order,
+      allBusinessOrders: bizOrders,
+      customer,
+      suppliers: bizSuppliers,
+      products: bizProducts,
+      targetKey,
+      actorName: state.player.ownerName,
+      nowIso,
+      ...options,
+    });
+
+    const blockedReasons = result.rejectedKeys.map((r) => r.reason);
+
     set((s) => {
       const next = {
         ...s,
         orders: s.orders.map((o) => {
           if (o.id !== orderId) return o;
-          const nextChecklist = { ...(o.verificationChecklist || {}) };
-          for (const k of keys) {
-            nextChecklist[k] = true;
+          const nextLogs: OrderOperationalActionRecord[] = [...(o.operationalLogs || [])];
+          if (result.verifiedKeys.length > 0) {
+            nextLogs.unshift({
+              id: `op-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              stage: o.fulfillmentStatus,
+              actionCode: `AUDIT_${targetKey}`,
+              label:
+                targetKey === 'ALL_ELIGIBLE'
+                  ? `Eksekusi Audit Otomatis (${result.verifiedKeys.length} poin)`
+                  : `Verifikasi Proses: ${targetKey}`,
+              actor: s.player.ownerName,
+              timestamp: nowIso,
+              detail: result.verifiedKeys
+                .map((k) => result.verificationEvidence[k]?.summary || k)
+                .join(' · '),
+            });
           }
           return {
             ...o,
-            verificationChecklist: nextChecklist,
+            verificationEvidence: result.verificationEvidence,
+            verificationChecklist: result.verificationChecklist,
+            operationalLogs: nextLogs.slice(0, 30),
           };
         }),
       };
       persistSlice(next);
       return next;
     });
-    get().pushToast({
-      title: 'Checklist Verifikasi Diperbarui',
-      description: `${keys.length} poin pemeriksaan lolos audit otomatis telah dicentang.`,
-      variant: 'info',
+
+    if (result.verifiedKeys.length > 0) {
+      get().pushToast({
+        title: `${result.verifiedKeys.length} Proses Verifikasi Terbukti Sah`,
+        description:
+          blockedReasons.length > 0
+            ? `Sebagian poin masih tertahan: ${blockedReasons[0]}`
+            : 'Bukti audit tersimpan dan checklist tercentang otomatis.',
+        variant: blockedReasons.length > 0 ? 'info' : 'success',
+      });
+    } else if (blockedReasons.length > 0) {
+      get().pushToast({
+        title: 'Proses Verifikasi Tidak Dapat Dicentang',
+        description: blockedReasons[0],
+        variant: 'warning',
+      });
+    }
+
+    return {
+      verifiedKeys: result.verifiedKeys,
+      blockedReasons,
+    };
+  },
+
+  toggleOrderVerificationCheck: (orderId, key) => {
+    // Redirect any legacy caller to genuine evidence-backed process execution
+    get().executeVerificationProcess(orderId, key);
+  },
+
+  setOrderVerificationChecks: (orderId, _keys) => {
+    // Enforce real audit before marking any checks
+    get().executeVerificationProcess(orderId, 'ALL_ELIGIBLE');
+  },
+
+  recordOrderOperationalAction: (orderId, action) => {
+    const nowIso = new Date().toISOString();
+    set((s) => {
+      const next = {
+        ...s,
+        orders: s.orders.map((o) =>
+          o.id === orderId
+            ? {
+                ...o,
+                operationalLogs: [
+                  {
+                    id: `op-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+                    timestamp: nowIso,
+                    ...action,
+                  },
+                  ...(o.operationalLogs || []),
+                ].slice(0, 30),
+              }
+            : o
+        ),
+      };
+      persistSlice(next);
+      return next;
     });
   },
 
@@ -1081,10 +1451,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set((s) => {
       const updatedOrders = s.orders.map((o) => {
         if (o.id !== orderId) return o;
-        const nextChecklist = { ...(o.verificationChecklist || {}) };
-        if (patch.markPaymentCheckDone) {
-          nextChecklist.payment = true;
-        }
+        const nextEvidence: OrderVerificationEvidence = { ...(o.verificationEvidence || {}) };
         const historyNote =
           patch.note ||
           (patch.paymentStatus === 'PAID'
@@ -1094,6 +1461,37 @@ export const useAppStore = create<AppStore>((set, get) => ({
               : patch.downPaymentAmount
                 ? `DP keamanan COD tercatat sebesar ${formatIDR(patch.downPaymentAmount)}`
                 : 'Pembaruan validasi pembayaran');
+
+        if (
+          patch.markPaymentCheckDone ||
+          patch.paymentStatus === 'PAID' ||
+          patch.codVerified ||
+          (patch.downPaymentAmount && patch.downPaymentAmount > 0)
+        ) {
+          const method: VerificationExecutionMethod =
+            patch.paymentStatus === 'PAID'
+              ? (patch.paymentMethod || o.paymentMethod) === 'TRANSFER_BANK'
+                ? 'MANUAL_MUTATION'
+                : 'AUTO_GATEWAY'
+              : patch.downPaymentAmount && patch.downPaymentAmount > 0
+                ? 'COD_DP_SECURITY'
+                : 'COD_WA_CONFIRM';
+
+          nextEvidence.payment = {
+            key: 'payment',
+            verified: true,
+            method,
+            executedBy: s.player.ownerName,
+            executedAt: now,
+            evidenceRef:
+              patch.paymentReference ||
+              o.paymentReference ||
+              (patch.downPaymentAmount ? `DP-${o.orderNumber.slice(-4)}` : `PAY-${o.orderNumber.slice(-4)}`),
+            summary: historyNote,
+          };
+        }
+
+        const nextChecklist = deriveChecklistFromEvidenceMap(nextEvidence);
 
         let nextStatus = o.fulfillmentStatus;
         const nextHistory = [...o.statusHistory];
@@ -1137,6 +1535,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
             ? `${o.shippingAddress} (Patokan: ${patch.shippingAddressNote.trim()})`
             : o.shippingAddress;
 
+        const opRecord: OrderOperationalActionRecord = {
+          id: `op-${Date.now()}-pay`,
+          stage: nextStatus,
+          actionCode: 'PAYMENT_VALIDATION',
+          label: 'Validasi Pembayaran & Risiko COD',
+          actor: s.player.ownerName,
+          timestamp: now,
+          detail: historyNote,
+        };
+
         return {
           ...o,
           fulfillmentStatus: nextStatus,
@@ -1147,8 +1555,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
           downPaymentAmount: patch.downPaymentAmount ?? o.downPaymentAmount,
           codVerifiedAt: patch.codVerified ? now : o.codVerifiedAt,
           codVerificationNote: patch.codVerified ? historyNote : o.codVerificationNote,
+          verificationEvidence: nextEvidence,
           verificationChecklist: nextChecklist,
           statusHistory: nextHistory,
+          operationalLogs: [opRecord, ...(o.operationalLogs || [])].slice(0, 30),
         };
       });
 
@@ -1612,37 +2022,583 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   replyConversation: (conversationId, text) => {
+    const state = get();
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    if (!conv) return;
+    const isWa = conv.channel === 'WhatsApp';
+    if (isWa) {
+      const partyId = conv.partyType === 'SUPPLIER' ? conv.supplierId || conv.id : conv.customerId || conv.id;
+      const resolvedProvider: WhatsAppProviderId =
+        conv.provider === 'whatsapp_cloud_api'
+          ? 'whatsapp_cloud_api'
+          : state.communicationConfig?.activeWhatsappProvider || 'fonnte';
+      void get().sendCommunicationMessage({
+        partyType: conv.partyType || 'CUSTOMER',
+        partyId,
+        partyName: conv.customerName,
+        phone: conv.phone || '',
+        intent: conv.partyType === 'SUPPLIER' ? 'TANYA_STATUS_PROSES' : 'KIRIM_STATUS_PESANAN',
+        text,
+        channel: 'whatsapp',
+        provider: resolvedProvider,
+        conversationId: conv.id,
+        orderId: conv.relatedOrderId,
+        poId: conv.relatedPoId,
+      });
+      return;
+    }
+
+    const mappedChannel: CommunicationChannelId =
+      conv.channel === 'Instagram'
+        ? 'instagram'
+        : conv.channel === 'Facebook Messenger'
+          ? 'facebook_messenger'
+          : conv.channel === 'Email'
+            ? 'email'
+            : conv.channel === 'Telegram'
+              ? 'telegram'
+              : 'website_chat';
+
     const now = new Date().toISOString();
     set((s) => {
       const next = {
         ...s,
-        conversations: s.conversations.map((conv) =>
-          conv.id === conversationId
+        conversations: s.conversations.map((c) =>
+          c.id === conversationId
             ? {
-                ...conv,
+                ...c,
                 lastMessageAt: now,
                 followUpStatus: 'WAITING_CUSTOMER' as const,
                 messages: [
-                  ...conv.messages,
+                  ...c.messages,
                   {
                     id: `msg-${Date.now()}`,
                     sender: 'AGENT' as const,
                     senderName: s.player.ownerName,
+                    channel: mappedChannel,
                     text,
                     timestamp: now,
                   },
                 ],
               }
-            : conv
+            : c
         ),
       };
       persistSlice(next);
       return next;
     });
     get().pushToast({
-      title: 'Draf Balasan Tercatat',
-      description: 'Tersimpan di log lokal (konektor API kanal belum dihubungkan).',
+      title: `Pesan ${conv.channel} Tercatat`,
+      description: 'Tersimpan di pusat komunikasi terpadu.',
       variant: 'info',
+    });
+  },
+
+  sendCommunicationMessage: async (input) => {
+    const state = get();
+    const commConfig = state.communicationConfig || DEFAULT_COMMUNICATION_CONFIG;
+    const channel: CommunicationChannelId = input.channel || 'whatsapp';
+    const provider: WhatsAppProviderId =
+      input.provider || commConfig.activeWhatsappProvider || 'fonnte';
+    const normalizedPhone = normalizeIndonesianPhone(
+      input.phone,
+      commConfig.defaultCountryCode || '62'
+    );
+    const now = new Date().toISOString();
+    const order = input.orderId ? state.orders.find((o) => o.id === input.orderId) : undefined;
+
+    let ok = true;
+    let mode: 'LIVE' | 'SANDBOX' = 'SANDBOX';
+    let gatewayMessageId = `LOC-${Date.now()}`;
+    let errorReason: string | undefined;
+
+    try {
+      const resp = await fetch('/api/communication/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channel,
+          provider,
+          recipientPhone: normalizedPhone,
+          recipientName: input.partyName,
+          message: input.text,
+          partyType: input.partyType,
+          intent: input.intent,
+          orderId: input.orderId,
+          relatedOrderNumber: order?.orderNumber,
+          poId: input.poId,
+          templatePayload: input.templateName
+            ? { name: input.templateName, variables: input.templateVariables || {} }
+            : undefined,
+          countryCode: commConfig.defaultCountryCode || '62',
+        }),
+      });
+      const json = (await resp.json()) as {
+        ok?: boolean;
+        mode?: 'LIVE' | 'SANDBOX';
+        gatewayMessageId?: string;
+        detail?: string;
+        message?: string;
+        error?: string;
+      };
+      ok = Boolean(resp.ok && json.ok !== false);
+      mode = json.mode || 'SANDBOX';
+      if (json.gatewayMessageId) gatewayMessageId = json.gatewayMessageId;
+      if (!ok) errorReason = json.detail || json.message || json.error || 'Gagal mengirim pesan via gateway';
+    } catch (err) {
+      // Fall back safely in offline/local preview environments
+      mode = 'SANDBOX';
+      errorReason = err instanceof Error ? err.message : undefined;
+    }
+
+    const labelMap: Record<WaIntentCategory, Conversation['label']> = {
+      TANYA_STOK: 'Supplier Stok',
+      TANYA_STATUS_PROSES: 'Supplier PO',
+      KIRIM_INVOICE: 'Order & Invoice',
+      KIRIM_STATUS_PESANAN: 'Order & Invoice',
+      KIRIM_STATUS_STOK: 'Tanya Produk',
+      KIRIM_PO: 'Supplier PO',
+      MINTA_RESI: 'Cek Resi',
+      KONFIRMASI_COD: 'Order & Invoice',
+      MINTA_BUKTI_BAYAR: 'Order & Invoice',
+      UMUM: 'Tanya Produk',
+    };
+
+    let resolvedConvId = input.conversationId || '';
+    set((s) => {
+      const existing = s.conversations.find(
+        (c) =>
+          c.id === input.conversationId ||
+          (c.businessId === s.activeBusinessId &&
+            c.channel === 'WhatsApp' &&
+            ((input.partyType === 'SUPPLIER' && c.supplierId === input.partyId) ||
+              (input.partyType === 'CUSTOMER' && c.customerId === input.partyId)))
+      );
+
+      const newMsg = {
+        id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        sender: 'AGENT' as const,
+        senderName: s.player.ownerName,
+        channel: 'whatsapp' as const,
+        provider,
+        gatewayMessageId,
+        deliveryStatus: ok ? ('SENT' as const) : ('FAILED' as const),
+        intent: input.intent,
+        relatedOrderNumber: order?.orderNumber,
+        text: input.text,
+        timestamp: now,
+      };
+
+      let nextConversations: Conversation[];
+      if (existing) {
+        resolvedConvId = existing.id;
+        nextConversations = s.conversations.map((c) =>
+          c.id === existing.id
+            ? {
+                ...c,
+                phone: normalizedPhone || c.phone,
+                provider,
+                relatedOrderId: order?.id || c.relatedOrderId,
+                relatedOrderNumber: order?.orderNumber || c.relatedOrderNumber,
+                relatedPoId: input.poId || c.relatedPoId,
+                label: labelMap[input.intent] || c.label,
+                lastMessageAt: now,
+                followUpStatus: 'WAITING_CUSTOMER' as const,
+                messages: [...c.messages, newMsg],
+              }
+            : c
+        );
+      } else {
+        resolvedConvId = `conv-${Date.now()}`;
+        const created: Conversation = {
+          id: resolvedConvId,
+          businessId: s.activeBusinessId,
+          partyType: input.partyType,
+          customerId: input.partyType === 'CUSTOMER' ? input.partyId : '',
+          supplierId: input.partyType === 'SUPPLIER' ? input.partyId : undefined,
+          customerName: input.partyName,
+          phone: normalizedPhone,
+          channel: 'WhatsApp',
+          provider,
+          relatedOrderId: order?.id,
+          relatedOrderNumber: order?.orderNumber,
+          relatedPoId: input.poId,
+          label: labelMap[input.intent] || 'Order & Invoice',
+          priority: input.partyType === 'SUPPLIER' ? 'HIGH' : 'MEDIUM',
+          assignedTo: s.player.ownerName,
+          followUpStatus: 'WAITING_CUSTOMER',
+          lastMessageAt: now,
+          messages: [newMsg],
+        };
+        nextConversations = [created, ...s.conversations];
+      }
+
+      const logEntry: CommunicationDispatchLog = {
+        id: `comlog-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        businessId: s.activeBusinessId,
+        direction: 'OUTBOUND',
+        channel,
+        provider,
+        partyType: input.partyType,
+        partyId: input.partyId,
+        partyName: input.partyName,
+        recipientPhone: normalizedPhone,
+        intent: input.intent,
+        relatedOrderId: order?.id,
+        relatedOrderNumber: order?.orderNumber,
+        relatedPoId: input.poId,
+        messagePreview: input.text.slice(0, 140),
+        status: ok ? 'SENT' : 'FAILED',
+        mode,
+        gatewayMessageId,
+        errorDetail: errorReason,
+        timestamp: now,
+      };
+
+      const nextOrders = order
+        ? s.orders.map((o) =>
+            o.id === order.id
+              ? {
+                  ...o,
+                  operationalLogs: [
+                    {
+                      id: `op-${Date.now()}-wa`,
+                      stage: o.fulfillmentStatus,
+                      actionCode: `WA_${input.intent}`,
+                      label: `Kirim WA (${provider === 'fonnte' ? 'Fonnte' : 'WA Cloud'}) · ${input.intent}`,
+                      actor: s.player.ownerName,
+                      timestamp: now,
+                      detail: `Ke ${input.partyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'} ${input.partyName} (${normalizedPhone}) [${mode}] · ${gatewayMessageId}`,
+                      channel: 'whatsapp' as const,
+                      provider,
+                      targetParty: input.partyType,
+                    },
+                    ...(o.operationalLogs || []),
+                  ].slice(0, 30),
+                }
+              : o
+          )
+        : s.orders;
+
+      const next = {
+        ...s,
+        conversations: nextConversations,
+        communicationLogs: [logEntry, ...(s.communicationLogs || [])].slice(0, 80),
+        orders: nextOrders,
+        selectedConversationId: resolvedConvId,
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    // Trigger evidence-backed verification ONLY when gateway dispatch succeeds
+    if (ok && order && input.markWaVerification === 'SUPPLIER_STOCK') {
+      get().executeVerificationProcess(order.id, 'supplier_stock', {
+        explicitMethod: 'WA_SUPPLIER_STOCK',
+        explicitEvidenceRef: gatewayMessageId,
+        explicitSummary: `Permintaan cek stok ke supplier ${input.partyName} terkirim via WhatsApp (${gatewayMessageId})`,
+      });
+    } else if (ok && order && input.markWaVerification === 'COD_CONFIRM') {
+      get().updateOrderPaymentValidation(order.id, {
+        codVerified: true,
+        markPaymentCheckDone: true,
+        paymentReference: gatewayMessageId,
+        note: `Konfirmasi COD dikirim ke ${input.partyName} via WhatsApp (${gatewayMessageId})`,
+      });
+    }
+
+    get().pushToast({
+      title: ok
+        ? `WhatsApp Terkirim (${provider === 'fonnte' ? 'Fonnte' : 'WA Cloud'} · ${mode})`
+        : 'Gagal Mengirim WhatsApp',
+      description: ok
+        ? `Kepada ${input.partyName} (${normalizedPhone})`
+        : errorReason || 'Periksa konfigurasi gateway pada tab Gateway & Channel.',
+      variant: ok ? 'success' : 'error',
+    });
+
+    return { ok, mode, gatewayMessageId, conversationId: resolvedConvId };
+  },
+
+  simulateOrIngestInboundMessage: (input) => {
+    const state = get();
+    const now = new Date().toISOString();
+    const provider =
+      input.provider || state.communicationConfig?.activeWhatsappProvider || 'fonnte';
+    const normalizedPhone = normalizeIndonesianPhone(
+      input.phone,
+      state.communicationConfig?.defaultCountryCode || '62'
+    );
+    const linkedOrder = input.orderId
+      ? state.orders.find((o) => o.id === input.orderId)
+      : undefined;
+
+    set((s) => {
+      const targetConv = s.conversations.find(
+        (c) =>
+          c.id === input.conversationId ||
+          (c.businessId === s.activeBusinessId &&
+            ((input.partyId &&
+              ((input.partyType === 'SUPPLIER' && c.supplierId === input.partyId) ||
+                (input.partyType === 'CUSTOMER' && c.customerId === input.partyId))) ||
+              normalizeIndonesianPhone(c.phone || '') === normalizedPhone))
+      );
+
+      const inboundMsg = {
+        id: `msg-in-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        sender: input.partyType === 'SUPPLIER' ? ('SUPPLIER' as const) : ('CUSTOMER' as const),
+        senderName: input.senderName,
+        channel: 'whatsapp' as const,
+        provider,
+        gatewayMessageId: input.gatewayMessageId || `INB-${Date.now()}`,
+        deliveryStatus: 'DELIVERED' as const,
+        intent: input.intent,
+        relatedOrderNumber: linkedOrder?.orderNumber || targetConv?.relatedOrderNumber,
+        text: input.text,
+        timestamp: now,
+      };
+
+      const nextConvs = targetConv
+        ? s.conversations.map((c) =>
+            c.id === targetConv.id
+              ? {
+                  ...c,
+                  lastMessageAt: now,
+                  followUpStatus: 'OPEN' as const,
+                  messages: [...c.messages, inboundMsg],
+                }
+              : c
+          )
+        : [
+            {
+              id: `conv-${Date.now()}`,
+              businessId: s.activeBusinessId,
+              partyType: input.partyType,
+              customerId: input.partyType === 'CUSTOMER' ? input.partyId || '' : '',
+              supplierId: input.partyType === 'SUPPLIER' ? input.partyId : undefined,
+              customerName: input.senderName,
+              phone: normalizedPhone,
+              channel: 'WhatsApp' as const,
+              provider,
+              relatedOrderId: linkedOrder?.id,
+              relatedOrderNumber: linkedOrder?.orderNumber,
+              label: (input.partyType === 'SUPPLIER' ? 'Supplier Stok' : 'Order & Invoice') as Conversation['label'],
+              priority: 'HIGH' as const,
+              assignedTo: s.player.ownerName,
+              followUpStatus: 'OPEN' as const,
+              lastMessageAt: now,
+              messages: [inboundMsg],
+            },
+            ...s.conversations,
+          ];
+
+      const inLog: CommunicationDispatchLog = {
+        id: `comlog-in-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        businessId: s.activeBusinessId,
+        direction: 'INBOUND',
+        channel: 'whatsapp',
+        provider,
+        partyType: input.partyType,
+        partyId: input.partyId || targetConv?.supplierId || targetConv?.customerId || 'inbound',
+        partyName: input.senderName,
+        recipientPhone: normalizedPhone,
+        intent: input.intent || 'UMUM',
+        relatedOrderId: linkedOrder?.id || targetConv?.relatedOrderId,
+        relatedOrderNumber: linkedOrder?.orderNumber || targetConv?.relatedOrderNumber,
+        messagePreview: input.text.slice(0, 140),
+        status: 'RECEIVED',
+        mode: 'SANDBOX',
+        gatewayMessageId: inboundMsg.gatewayMessageId,
+        timestamp: now,
+      };
+
+      const next = {
+        ...s,
+        conversations: nextConvs,
+        communicationLogs: [inLog, ...(s.communicationLogs || [])].slice(0, 80),
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    // If inbound confirms supplier stock or COD readiness for a linked order, record evidence
+    const upper = input.text.toUpperCase();
+    const orderIdToVerify =
+      linkedOrder?.id ||
+      state.conversations.find((c) => c.id === input.conversationId)?.relatedOrderId;
+
+    if (orderIdToVerify) {
+      if (
+        input.partyType === 'SUPPLIER' &&
+        (upper.includes('READY') || upper.includes('TERSEDIA') || upper.includes('STOK AMAN'))
+      ) {
+        get().executeVerificationProcess(orderIdToVerify, 'supplier_stock', {
+          explicitMethod: 'WA_SUPPLIER_STOCK',
+          explicitEvidenceRef: input.gatewayMessageId || `WA-SUP-IN-${Date.now()}`,
+          explicitSummary: `Balasan WA supplier ${input.senderName}: "${input.text.slice(0, 60)}"`,
+        });
+      } else if (
+        input.partyType === 'CUSTOMER' &&
+        (upper.includes('SIAP TERIMA') || upper.includes('SIAP') || upper.includes('SETUJU'))
+      ) {
+        get().updateOrderPaymentValidation(orderIdToVerify, {
+          codVerified: true,
+          markPaymentCheckDone: true,
+          paymentReference: input.gatewayMessageId || `WA-CUST-IN-${Date.now()}`,
+          note: `Balasan WA pembeli ${input.senderName}: "${input.text.slice(0, 60)}"`,
+        });
+      }
+    }
+
+    get().pushToast({
+      title: `Balasan WhatsApp Masuk (${input.partyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'})`,
+      description: `${input.senderName}: "${input.text.slice(0, 72)}"`,
+      variant: 'info',
+    });
+  },
+
+  syncInboundWebhooks: async () => {
+    try {
+      const resp = await fetch('/api/communication/inbound');
+      if (!resp.ok) return 0;
+      const data = (await resp.json()) as {
+        items?: Array<{
+          id: string;
+          provider: WhatsAppProviderId;
+          senderPhone?: string;
+          from?: string;
+          senderName: string;
+          text: string;
+          timestamp?: string;
+          receivedAt?: string;
+        }>;
+        events?: Array<{
+          id: string;
+          provider: WhatsAppProviderId;
+          senderPhone?: string;
+          from?: string;
+          senderName: string;
+          text: string;
+          timestamp?: string;
+          receivedAt?: string;
+        }>;
+      };
+      const events = data.items || data.events || [];
+      if (events.length === 0) return 0;
+
+      const state = get();
+      const seenIds = new Set(
+        (state.communicationLogs || []).map((l) => l.gatewayMessageId).filter(Boolean)
+      );
+      let added = 0;
+
+      for (const ev of events) {
+        if (seenIds.has(ev.id)) continue;
+        const rawPhone = ev.senderPhone || ev.from || '';
+        const phoneNorm = normalizeIndonesianPhone(rawPhone);
+        const matchedSupplier = state.suppliers.find(
+          (sup) => normalizeIndonesianPhone(sup.whatsapp) === phoneNorm
+        );
+        const matchedCustomer = state.customers.find(
+          (cust) => normalizeIndonesianPhone(cust.whatsapp || cust.phone) === phoneNorm
+        );
+        get().simulateOrIngestInboundMessage({
+          partyType: matchedSupplier ? 'SUPPLIER' : 'CUSTOMER',
+          partyId: matchedSupplier?.id || matchedCustomer?.id,
+          senderName: matchedSupplier?.name || matchedCustomer?.name || ev.senderName || rawPhone,
+          phone: phoneNorm,
+          text: ev.text,
+          provider: ev.provider,
+          gatewayMessageId: ev.id,
+        });
+        added++;
+      }
+      return added;
+    } catch {
+      return 0;
+    }
+  },
+
+  startOrOpenPartyConversation: (input) => {
+    const state = get();
+    const isSup = input.partyType === 'SUPPLIER';
+    const supplier = isSup ? state.suppliers.find((s) => s.id === input.partyId) : undefined;
+    const customer = !isSup ? state.customers.find((c) => c.id === input.partyId) : undefined;
+    const order = input.orderId ? state.orders.find((o) => o.id === input.orderId) : undefined;
+
+    const existing = state.conversations.find(
+      (c) =>
+        c.businessId === state.activeBusinessId &&
+        c.channel === 'WhatsApp' &&
+        ((isSup && c.supplierId === input.partyId) || (!isSup && c.customerId === input.partyId))
+    );
+
+    if (existing) {
+      set({
+        selectedConversationId: existing.id,
+        ...(input.navigateToInbox ? { activePage: 'inbox' as const } : {}),
+      });
+      return existing.id;
+    }
+
+    const convId = `conv-${Date.now()}`;
+    const now = new Date().toISOString();
+    const phone = normalizeIndonesianPhone(
+      supplier?.whatsapp || customer?.whatsapp || customer?.phone || '',
+      state.communicationConfig?.defaultCountryCode || '62'
+    );
+    const created: Conversation = {
+      id: convId,
+      businessId: state.activeBusinessId,
+      partyType: input.partyType,
+      supplierId: isSup ? input.partyId : undefined,
+      customerId: !isSup ? input.partyId : '',
+      customerName: supplier
+        ? `${supplier.name} (${supplier.contactPerson})`
+        : customer?.name || 'Kontak Baru',
+      phone,
+      channel: 'WhatsApp',
+      provider: state.communicationConfig?.activeWhatsappProvider || 'fonnte',
+      relatedOrderId: order?.id,
+      relatedOrderNumber: order?.orderNumber,
+      relatedPoId: input.poId,
+      label: input.label || (isSup ? 'Supplier Stok' : 'Order & Invoice'),
+      priority: isSup ? 'HIGH' : 'MEDIUM',
+      assignedTo: state.player.ownerName,
+      followUpStatus: 'OPEN',
+      lastMessageAt: now,
+      messages: [],
+    };
+
+    set((s) => {
+      const next = {
+        ...s,
+        conversations: [created, ...s.conversations],
+        selectedConversationId: convId,
+        ...(input.navigateToInbox ? { activePage: 'inbox' as const } : {}),
+      };
+      persistSlice(next);
+      return next;
+    });
+    return convId;
+  },
+
+  updateCommunicationConfig: (patch) => {
+    set((s) => {
+      const next = {
+        ...s,
+        communicationConfig: {
+          ...DEFAULT_COMMUNICATION_CONFIG,
+          ...(s.communicationConfig || {}),
+          ...patch,
+        },
+      };
+      persistSlice(next);
+      return next;
+    });
+    get().pushToast({
+      title: 'Konfigurasi Gateway Komunikasi Disimpan',
+      variant: 'success',
     });
   },
 

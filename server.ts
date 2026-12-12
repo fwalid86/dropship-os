@@ -4,6 +4,16 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  channelRegistry,
+  fonnteAdapter,
+  whatsappCloudAdapter,
+} from './server/channels/channelRegistry';
+import type {
+  BackendChannelId,
+  BackendProviderId,
+  InboundWebhookMessage,
+} from './server/channels/types';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -27,13 +37,147 @@ function getGeminiClient(): GoogleGenAI | null {
   });
 }
 
+const inboundWebhookBuffer: InboundWebhookMessage[] = [];
+
 app.get('/api/health', (_req, res) => {
   const ai = getGeminiClient();
   res.json({
     ok: true,
     aiConfigured: Boolean(ai),
+    fonnteConfigured: fonnteAdapter.isConfigured(),
+    whatsappCloudConfigured: whatsappCloudAdapter.isConfigured(),
     timezone: 'Asia/Jakarta',
   });
+});
+
+app.get('/api/communication/status', async (_req, res) => {
+  const [fonnteHealth, wabaHealth] = await Promise.all([
+    fonnteAdapter.checkHealth(),
+    whatsappCloudAdapter.checkHealth(),
+  ]);
+  res.json({
+    adapters: channelRegistry.listAdapters(),
+    health: {
+      fonnte: fonnteHealth,
+      whatsapp_cloud_api: wabaHealth,
+    },
+    webhookEndpoints: {
+      fonnte: '/api/webhooks/fonnte',
+      whatsappCloud: '/api/webhooks/whatsapp-cloud',
+    },
+    recentInboundCount: inboundWebhookBuffer.length,
+  });
+});
+
+app.post('/api/communication/test-connection', async (req, res) => {
+  const { provider } = (req.body || {}) as { provider?: BackendProviderId };
+  const target = provider || 'fonnte';
+  const adapter = channelRegistry.getAdapter(target);
+  if (!adapter) {
+    res.status(404).json({ error: 'ADAPTER_NOT_FOUND', message: 'Adapter channel tidak ditemukan.' });
+    return;
+  }
+  const health = await adapter.checkHealth();
+  res.json(health);
+});
+
+app.post('/api/communication/send', async (req, res) => {
+  const {
+    channel = 'whatsapp',
+    provider = 'fonnte',
+    recipientPhone,
+    recipientName,
+    to,
+    partyName,
+    message,
+    countryCode = '62',
+    intent,
+    relatedOrderNumber,
+    orderNumber,
+    templatePayload,
+    templateName,
+    templateVariables,
+  } = (req.body || {}) as {
+    channel?: BackendChannelId;
+    provider?: BackendProviderId;
+    recipientPhone?: string;
+    recipientName?: string;
+    to?: string;
+    partyName?: string;
+    message?: string;
+    countryCode?: string;
+    intent?: string;
+    relatedOrderNumber?: string;
+    orderNumber?: string;
+    templatePayload?: Record<string, unknown>;
+    templateName?: string;
+    templateVariables?: Record<string, string>;
+  };
+
+  if (!message || typeof message !== 'string' || !message.trim()) {
+    res.status(400).json({ error: 'INVALID_MESSAGE', message: 'Isi pesan tidak boleh kosong.' });
+    return;
+  }
+
+  const adapter =
+    channelRegistry.getAdapter(provider) || channelRegistry.getAdapter('fonnte');
+  if (!adapter) {
+    res.status(500).json({ error: 'NO_ADAPTER', message: 'Adapter komunikasi belum tersedia.' });
+    return;
+  }
+
+  const resolvedTemplatePayload =
+    templatePayload ||
+    (templateName ? { name: templateName, variables: templateVariables || {} } : undefined);
+
+  const result = await adapter.sendMessage({
+    channel,
+    provider: adapter.providerId,
+    recipientPhone: recipientPhone || to || '',
+    recipientName: recipientName || partyName || 'Kontak',
+    message: message.trim(),
+    countryCode,
+    intent,
+    relatedOrderNumber: relatedOrderNumber || orderNumber,
+    templatePayload: resolvedTemplatePayload,
+  });
+
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/webhooks/fonnte', (req, res) => {
+  const parsed = fonnteAdapter.parseInboundWebhook(req.body);
+  if (!parsed) {
+    res.status(400).json({ ok: false, message: 'Payload webhook Fonnte tidak lengkap.' });
+    return;
+  }
+  inboundWebhookBuffer.unshift(parsed);
+  if (inboundWebhookBuffer.length > 50) inboundWebhookBuffer.length = 50;
+  res.json({ ok: true, received: parsed });
+});
+
+app.get('/api/webhooks/whatsapp-cloud', (req, res) => {
+  const check = whatsappCloudAdapter.verifyWebhookChallenge(
+    req.query as Record<string, unknown>
+  );
+  if (check.ok && check.challenge) {
+    res.status(200).send(check.challenge);
+    return;
+  }
+  res.status(403).send('Webhook verification failed');
+});
+
+app.post('/api/webhooks/whatsapp-cloud', (req, res) => {
+  const parsed = whatsappCloudAdapter.parseInboundWebhook(req.body);
+  if (parsed) {
+    inboundWebhookBuffer.unshift(parsed);
+    if (inboundWebhookBuffer.length > 50) inboundWebhookBuffer.length = 50;
+  }
+  res.json({ ok: true, received: parsed });
+});
+
+app.get('/api/communication/inbound', (_req, res) => {
+  res.json({ items: inboundWebhookBuffer });
 });
 
 app.post('/api/ai/chat', async (req, res) => {

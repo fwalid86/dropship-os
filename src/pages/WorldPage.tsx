@@ -118,10 +118,10 @@ export function WorldPage() {
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-            Control Tower & Peta Logistik Nusantara
+            4. Lacak Pengiriman &amp; Peta Ekspedisi
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Pantau rute pengiriman dari hub supplier ke seluruh kota Indonesia dan proses antrean pesanan dalam satu layar.
+            Pantau paket yang sedang dikirim dari kota supplier ke kota pembeli dan tangani kendala pengiriman.
           </p>
         </div>
 
@@ -157,12 +157,12 @@ export function WorldPage() {
               }`}
             >
               <GitBranch className="w-3.5 h-3.5" />
-              <span>Progress 2D Pesanan</span>
+              <span>Diagram Alur Pesanan</span>
             </button>
           </div>
 
           <Button size="sm" variant="secondary" onClick={() => setActivePage('fulfillment')}>
-            <span>Buka Fulfillment</span>
+            <span>3. Pesan ke Supplier (PO)</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </Button>
         </div>
@@ -191,7 +191,7 @@ export function WorldPage() {
             {summary.queueCount} Pesanan
           </div>
           <div className="mt-1 text-[11px] text-slate-400 font-mono tabular-nums">
-            Perlu verifikasi/kirim · {formatCompactIDR(summary.queueValue)}
+            Masih diproses / tunggu PO · {formatCompactIDR(summary.queueValue)}
           </div>
         </Surface>
 

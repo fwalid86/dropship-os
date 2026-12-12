@@ -2,6 +2,11 @@ import { useMemo, useState } from 'react';
 import { Calendar, Megaphone, Plus, Sparkles } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { formatIDR, formatPercent } from '../utils/formatters';
+import {
+  formatCampaignStatusLabel,
+  formatContentStatusLabel,
+  formatContentTypeLabel,
+} from '../utils/processFlow';
 import { Button, Modal, SectionHeader, Surface } from '../components/ui/Primitives';
 
 export function MarketingPage() {
@@ -194,7 +199,7 @@ export function MarketingPage() {
                           variant="secondary"
                           onClick={() => toggleCampaignStatus(c.id)}
                         >
-                          {c.status}
+                          {formatCampaignStatusLabel(c.status)}
                         </Button>
                       </td>
                     </tr>
@@ -321,11 +326,11 @@ export function MarketingPage() {
                   <Calendar className="w-3 h-3" />
                   {item.scheduledDate}
                 </span>
-                <span>{item.status}</span>
+                <span>{formatContentStatusLabel(item.status)}</span>
               </div>
               <div className="font-semibold">{item.title}</div>
               <div className="text-[11px] text-slate-500">
-                {item.platform} · {item.contentType}
+                {item.platform} · {formatContentTypeLabel(item.contentType)}
               </div>
               <p className="text-slate-600 dark:text-slate-300 line-clamp-2">{item.copyText}</p>
             </div>

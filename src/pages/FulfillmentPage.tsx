@@ -1,10 +1,13 @@
 import { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   ClipboardCopy,
   FileCheck,
+  Map as MapIcon,
   MessageCircle,
+  ShieldAlert,
   Truck,
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
@@ -15,7 +18,17 @@ import {
   filterShipmentsByHub,
   isAllHubsFilter,
 } from '../utils/hubFilter';
-import { formatDateID, formatIDR } from '../utils/formatters';
+import { formatDateID, formatIDR, ORDER_STATUS_META } from '../utils/formatters';
+import {
+  formatPaymentMethodLabel,
+  formatPoStatusLabel,
+  formatShipmentStatusLabel,
+  partitionFulfillmentQueue,
+} from '../utils/processFlow';
+import {
+  WhatsAppQuickLaunchContext,
+  WhatsAppQuickModal,
+} from '../components/communication/WhatsAppQuickModal';
 import { HubSupplierFilter } from '../components/logistics/HubSupplierFilter';
 import { Button, Modal, SectionHeader, Surface } from '../components/ui/Primitives';
 
@@ -29,6 +42,8 @@ export function FulfillmentPage() {
   const selectedHubSupplierId = useAppStore((s) => s.selectedHubSupplierId);
   const setSelectedPoId = useAppStore((s) => s.setSelectedPoId);
   const setSelectedHubSupplierId = useAppStore((s) => s.setSelectedHubSupplierId);
+  const setActivePage = useAppStore((s) => s.setActivePage);
+  const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
   const generatePurchaseOrder = useAppStore((s) => s.generatePurchaseOrder);
   const updatePurchaseOrderStatus = useAppStore((s) => s.updatePurchaseOrderStatus);
   const markPurchaseOrderPaid = useAppStore((s) => s.markPurchaseOrderPaid);
@@ -38,6 +53,7 @@ export function FulfillmentPage() {
   const [trackingDraft, setTrackingDraft] = useState('');
   const [courierDraft, setCourierDraft] = useState('SiCepat BEST');
   const [actualCostDraft, setActualCostDraft] = useState<number>(0);
+  const [waModalCtx, setWaModalCtx] = useState<WhatsAppQuickLaunchContext | null>(null);
 
   const bizSuppliers = useMemo(
     () => suppliers.filter((s) => s.businessId === activeBusinessId),
@@ -49,15 +65,20 @@ export function FulfillmentPage() {
     [orders, activeBusinessId]
   );
 
-  // Orders waiting for PO generation
+  const allBizPos = useMemo(
+    () => purchaseOrders.filter((po) => po.businessId === activeBusinessId),
+    [purchaseOrders, activeBusinessId]
+  );
+
+  // Partition orders into PO-ready (verified) vs blocked by payment/COD validation
+  const { readyForPo, blockedByValidation } = useMemo(
+    () => partitionFulfillmentQueue(filterOrdersByHub(bizOrders, selectedHubSupplierId), allBizPos),
+    [bizOrders, selectedHubSupplierId, allBizPos]
+  );
+
   const unfulfilledGroupedBySupplier = useMemo(() => {
-    const queueStatuses = new Set(['NEW', 'VERIFICATION', 'VERIFIED', 'WAITING FOR SUPPLIER']);
-    const pendingOrders = filterOrdersByHub(
-      bizOrders.filter((o) => queueStatuses.has(o.fulfillmentStatus)),
-      selectedHubSupplierId
-    );
-    const groups = new Map<string, typeof pendingOrders>();
-    for (const o of pendingOrders) {
+    const groups = new Map<string, typeof readyForPo>();
+    for (const o of readyForPo) {
       const supId = isAllHubsFilter(selectedHubSupplierId)
         ? o.items[0]?.supplierId || 'unknown'
         : selectedHubSupplierId;
@@ -70,7 +91,7 @@ export function FulfillmentPage() {
       supplierId,
       orders: list,
     }));
-  }, [bizOrders, bizSuppliers, selectedHubSupplierId]);
+  }, [readyForPo, bizSuppliers, selectedHubSupplierId]);
 
   const bizPos = useMemo(
     () =>
@@ -118,7 +139,7 @@ export function FulfillmentPage() {
     navigator.clipboard?.writeText(lines);
     pushToast({
       title: 'Instruksi PO Disalin',
-      description: 'Kirim manual via WhatsApp/Email (API WhatsApp Business belum terhubung).',
+      description: 'Siap ditempel manual ke WhatsApp/Email, atau klik "Kirim PO via WA" untuk kirim langsung.',
       variant: 'info',
     });
   };
@@ -128,10 +149,10 @@ export function FulfillmentPage() {
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-            Fulfillment & Purchase Order Supplier
+            3. Pesan ke Supplier (PO) &amp; Input Resi
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Kelompokkan pesanan berdasarkan supplier, terbitkan PO, catat biaya aktual, dan tautkan resi pengiriman.
+            Hanya pesanan yang lolos tahap Cek Bayar &amp; COD yang siap dibuatkan PO supplier. Setelah supplier mengirim, simpan nomor resinya di sini.
           </p>
         </div>
 
@@ -147,9 +168,9 @@ export function FulfillmentPage() {
           <div className="inline-flex p-1 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
             {(
               [
-                ['queue', `Antrean Supplier (${unfulfilledGroupedBySupplier.reduce((s, g) => s + g.orders.length, 0)})`],
-                ['pos', `Purchase Order (${bizPos.length})`],
-                ['shipments', `Pengiriman & Resi (${bizShipments.length})`],
+                ['queue', `1. Siap Buat PO (${readyForPo.length})`],
+                ['pos', `2. Pantau PO & Follow-up (${bizPos.length})`],
+                ['shipments', `3. Resi & Pengiriman (${bizShipments.length})`],
               ] as const
             ).map(([k, label]) => (
               <button
@@ -194,12 +215,27 @@ export function FulfillmentPage() {
         </Surface>
       )}
 
-      {/* Tab 1: Queue Grouped by Supplier */}
+      {/* Tab 1: Queue Grouped by Supplier (Verified Gate Enforced) */}
       {tab === 'queue' && (
         <div className="space-y-4">
           {unfulfilledGroupedBySupplier.length === 0 ? (
-            <Surface className="p-8 text-center text-xs text-slate-400">
-              Semua pesanan aktif sudah diterbitkan Purchase Order-nya.
+            <Surface className="p-6 text-center space-y-2">
+              <div className="text-sm font-semibold text-slate-900 dark:text-white">
+                Belum ada pesanan terverifikasi yang menunggu PO baru
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {blockedByValidation.length > 0
+                  ? `Ada ${blockedByValidation.length} pesanan yang masih tertahan di tahap Cek Bayar & COD.`
+                  : 'Semua pesanan terverifikasi sudah dibuatkan Purchase Order.'}
+              </p>
+              {blockedByValidation.length > 0 && (
+                <div className="pt-1">
+                  <Button size="sm" onClick={() => setActivePage('payment-validation')}>
+                    <span>Buka 2. Cek Bayar &amp; COD</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </Button>
+                </div>
+              )}
             </Surface>
           ) : (
             unfulfilledGroupedBySupplier.map((group) => {
@@ -215,7 +251,7 @@ export function FulfillmentPage() {
                         {group.supplier?.name || 'Supplier Tidak Diketahui'}
                       </h3>
                       <p className="text-xs text-slate-500">
-                        {group.orders.length} pesanan menunggu · Estimasi modal{' '}
+                        {group.orders.length} pesanan siap dibuatkan PO · Estimasi modal{' '}
                         <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
                           {formatIDR(totalModal)}
                         </span>
@@ -250,7 +286,9 @@ export function FulfillmentPage() {
                           </div>
                         </div>
                         <div className="font-mono text-right">
-                          <div>{o.fulfillmentStatus}</div>
+                          <div className="text-emerald-600 dark:text-emerald-400 font-medium">
+                            {ORDER_STATUS_META[o.fulfillmentStatus].label}
+                          </div>
                           <div className="text-[11px] text-slate-400">{o.shippingProvider}</div>
                         </div>
                       </div>
@@ -259,6 +297,70 @@ export function FulfillmentPage() {
                 </Surface>
               );
             })
+          )}
+
+          {/* Blocked Orders Waiting for Payment / COD Validation */}
+          {blockedByValidation.length > 0 && (
+            <Surface className="p-4 space-y-3" data-testid="fulfillment-blocked-orders">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-start gap-2.5">
+                  <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-900 dark:text-white">
+                      Tertahan Sebelum PO: Menunggu Cek Bayar &amp; COD ({blockedByValidation.length})
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Pesanan berikut belum bisa dibuatkan PO ke supplier sebelum pembayaran atau risiko COD-nya disetujui.
+                    </p>
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => setActivePage('payment-validation')}
+                  className="shrink-0"
+                >
+                  <span>Validasi di Cek Bayar &amp; COD</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Button>
+              </div>
+
+              <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800 text-xs">
+                {blockedByValidation.map(({ order: o, reason }) => (
+                  <div
+                    key={o.id}
+                    className="p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                          {o.orderNumber}
+                        </span>
+                        <span>{o.customerName}</span>
+                        <span className="text-slate-400">·</span>
+                        <span className="text-slate-500 dark:text-slate-400">
+                          {formatPaymentMethodLabel(o.paymentMethod)}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">
+                        {reason}
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setSelectedOrderId(o.id);
+                        setActivePage('payment-validation');
+                      }}
+                      className="shrink-0"
+                    >
+                      <span>Cek Pembayaran</span>
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </Surface>
           )}
         </div>
       )}
@@ -290,10 +392,10 @@ export function FulfillmentPage() {
                     </td>
                     <td className="py-2.5 px-3">
                       <span className={po.isPaid ? 'text-emerald-500 font-medium' : 'text-amber-500'}>
-                        {po.isPaid ? 'Lunas' : `Jatuh Tempo ${po.paymentDueDate}`}
+                        {po.isPaid ? 'Lunas' : `Jatuh Tempo ${formatDateID(po.paymentDueDate)}`}
                       </span>
                     </td>
-                    <td className="py-2.5 px-3 font-medium">{po.status}</td>
+                    <td className="py-2.5 px-3 font-medium">{formatPoStatusLabel(po.status)}</td>
                     <td className="py-2.5 px-4 text-right">
                       <Button
                         size="sm"
@@ -338,7 +440,7 @@ export function FulfillmentPage() {
                     <td className="py-2.5 px-3 font-mono text-blue-600 dark:text-blue-400">
                       {sh.trackingNumber}
                     </td>
-                    <td className="py-2.5 px-3">{sh.status}</td>
+                    <td className="py-2.5 px-3">{formatShipmentStatusLabel(sh.status)}</td>
                     <td className="py-2.5 px-4 font-mono text-slate-400">
                       {formatDateID(sh.shippedAt)}
                     </td>
@@ -346,6 +448,15 @@ export function FulfillmentPage() {
                 ))}
               </tbody>
             </table>
+          </div>
+          <div className="p-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+            <span className="text-slate-500 dark:text-slate-400">
+              Ingin melihat rute perjalanan dan paket terlambat?
+            </span>
+            <Button size="sm" variant="secondary" onClick={() => setActivePage('world')}>
+              <MapIcon className="w-3.5 h-3.5" />
+              <span>Buka 4. Lacak Pengiriman</span>
+            </Button>
           </div>
         </Surface>
       )}
@@ -356,7 +467,9 @@ export function FulfillmentPage() {
         onClose={() => setSelectedPoId(null)}
         title={activePo ? `Detail Purchase Order ${activePo.poNumber}` : ''}
         subtitle={
-          activePo ? `Supplier: ${activePo.supplierName} · Status: ${activePo.status}` : undefined
+          activePo
+            ? `Supplier: ${activePo.supplierName} · Status: ${formatPoStatusLabel(activePo.status)}`
+            : undefined
         }
         maxWidth="max-w-3xl"
       >
@@ -364,15 +477,54 @@ export function FulfillmentPage() {
           <div className="space-y-4 text-xs">
             <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <div>
-                <div className="font-semibold">Konektor Komunikasi Supplier (Provider-Ready)</div>
+                <div className="font-semibold">Komunikasi Supplier Terpusat (Fonnte / WA Cloud)</div>
                 <div className="text-slate-500">
-                  WhatsApp Gateway belum ditautkan secara live. Salin draf instruksi resmi untuk dikirim ke supplier.
+                  Kirim instruksi PO resmi atau follow-up proses & nomor resi langsung ke WhatsApp {activePo.supplierName}.
                 </div>
               </div>
-              <Button size="sm" variant="secondary" onClick={() => copyInstructions(activePo)}>
-                <ClipboardCopy className="w-3.5 h-3.5" />
-                <span>Salin Instruksi & Pengingat</span>
-              </Button>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  onClick={() => {
+                    const sup = bizSuppliers.find((s) => s.id === activePo.supplierId);
+                    setWaModalCtx({
+                      partyType: 'SUPPLIER',
+                      partyId: activePo.supplierId,
+                      partyName: sup?.name || activePo.supplierName,
+                      phone: sup?.whatsapp || sup?.phone || '',
+                      intent: 'KIRIM_PO',
+                      poId: activePo.id,
+                      orderId: activePo.items[0]?.orderId,
+                    });
+                  }}
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>Kirim PO via WA</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    const sup = bizSuppliers.find((s) => s.id === activePo.supplierId);
+                    setWaModalCtx({
+                      partyType: 'SUPPLIER',
+                      partyId: activePo.supplierId,
+                      partyName: sup?.name || activePo.supplierName,
+                      phone: sup?.whatsapp || sup?.phone || '',
+                      intent: 'TANYA_STATUS_PROSES',
+                      poId: activePo.id,
+                      orderId: activePo.items[0]?.orderId,
+                    });
+                  }}
+                >
+                  <span>Tanya Proses / Resi</span>
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => copyInstructions(activePo)}>
+                  <ClipboardCopy className="w-3.5 h-3.5" />
+                  <span>Salin</span>
+                </Button>
+              </div>
             </div>
 
             <div>
@@ -467,7 +619,7 @@ export function FulfillmentPage() {
                   }}
                 >
                   <Truck className="w-3.5 h-3.5" />
-                  <span>Simpan Resi & Ubah Order ke SHIPPED</span>
+                  <span>Simpan Resi &amp; Tandai Dikirim</span>
                 </Button>
               </div>
             </div>
@@ -482,6 +634,12 @@ export function FulfillmentPage() {
           </div>
         )}
       </Modal>
+
+      <WhatsAppQuickModal
+        open={Boolean(waModalCtx)}
+        onClose={() => setWaModalCtx(null)}
+        context={waModalCtx}
+      />
     </div>
   );
 }

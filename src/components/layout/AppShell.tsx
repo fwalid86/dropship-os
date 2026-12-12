@@ -34,6 +34,8 @@ import { NavPage } from '../../types/domain';
 import { calculateLevelFromXp } from '../../utils/businessLogic';
 import { formatDateID } from '../../utils/formatters';
 
+import { buildDailyWorkflowStages } from '../../utils/processFlow';
+
 interface NavGroup {
   label: string;
   items: Array<{ id: NavPage; label: string; icon: React.ComponentType<{ className?: string }> }>;
@@ -41,57 +43,70 @@ interface NavGroup {
 
 export const NAV_GROUPS: NavGroup[] = [
   {
-    label: 'Workspace',
+    label: 'Mulai Hari Ini',
+    items: [{ id: 'overview', label: 'Ringkasan & Alur Kerja', icon: LayoutDashboard }],
+  },
+  {
+    label: 'Alur Pesanan Harian',
     items: [
-      { id: 'overview', label: 'Ringkasan', icon: LayoutDashboard },
-      { id: 'world', label: 'Control Tower', icon: MapIcon },
-      { id: 'orders', label: 'Pesanan', icon: ShoppingCart },
-      { id: 'payment-validation', label: 'Validasi & Risiko COD', icon: ShieldAlert },
-      { id: 'products', label: 'Produk', icon: Package },
-      { id: 'suppliers', label: 'Supplier', icon: Building2 },
-      { id: 'fulfillment', label: 'Fulfillment', icon: Truck },
-      { id: 'customers', label: 'Pelanggan', icon: Users },
+      { id: 'orders', label: '1. Pesanan Masuk', icon: ShoppingCart },
+      { id: 'payment-validation', label: '2. Cek Bayar & COD', icon: ShieldAlert },
+      { id: 'fulfillment', label: '3. Pesan ke Supplier (PO)', icon: Truck },
+      { id: 'world', label: '4. Lacak Pengiriman', icon: MapIcon },
     ],
   },
   {
-    label: 'Growth',
+    label: 'Persiapan Toko & Mitra',
     items: [
+      { id: 'suppliers', label: 'Mitra Supplier', icon: Building2 },
+      { id: 'products', label: 'Produk & Harga', icon: Package },
       { id: 'channels', label: 'Kanal Penjualan', icon: Store },
-      { id: 'marketing', label: 'Pemasaran & Konten', icon: Megaphone },
-      { id: 'inbox', label: 'Pusat Komunikasi', icon: MessageSquare },
-      { id: 'analytics', label: 'Analitik', icon: BarChart3 },
     ],
   },
   {
-    label: 'Management',
+    label: 'Pelanggan & Promosi',
     items: [
-      { id: 'finance', label: 'Keuangan', icon: Wallet },
-      { id: 'team', label: 'Manajemen Tim', icon: UserCheck },
-      { id: 'assistant', label: 'Asisten AI', icon: Bot },
-      { id: 'achievements', label: 'Pencapaian', icon: Award },
+      { id: 'inbox', label: 'Chat Pembeli & Supplier', icon: MessageSquare },
+      { id: 'customers', label: 'Data Pelanggan', icon: Users },
+      { id: 'marketing', label: 'Promosi & Konten', icon: Megaphone },
+    ],
+  },
+  {
+    label: 'Keuangan & Laporan',
+    items: [
+      { id: 'finance', label: 'Keuangan & Laba Rugi', icon: Wallet },
+      { id: 'analytics', label: 'Laporan Analitik', icon: BarChart3 },
+    ],
+  },
+  {
+    label: 'Tim & Pengaturan',
+    items: [
+      { id: 'team', label: 'Tim & Tugas', icon: UserCheck },
+      { id: 'assistant', label: 'Asisten Bisnis', icon: Bot },
+      { id: 'achievements', label: 'Target & Level', icon: Award },
       { id: 'settings', label: 'Pengaturan', icon: Settings },
     ],
   },
 ];
 
 const PAGE_TITLES: Record<NavPage, { group: string; title: string }> = {
-  overview: { group: 'Workspace', title: 'Ringkasan Bisnis' },
-  world: { group: 'Workspace', title: 'Control Tower & Peta Logistik' },
-  orders: { group: 'Workspace', title: 'Manajemen Pesanan' },
-  'payment-validation': { group: 'Workspace', title: 'Validasi Pembayaran & Risiko COD' },
-  products: { group: 'Workspace', title: 'Katalog Produk & SKU' },
-  suppliers: { group: 'Workspace', title: 'Direktori Supplier' },
-  fulfillment: { group: 'Workspace', title: 'Fulfillment & Purchase Order' },
-  customers: { group: 'Workspace', title: 'CRM Pelanggan' },
-  channels: { group: 'Growth', title: 'Kanal Penjualan' },
-  marketing: { group: 'Growth', title: 'Pemasaran & Konten' },
-  inbox: { group: 'Growth', title: 'Pusat Komunikasi' },
-  analytics: { group: 'Growth', title: 'Analitik Bisnis' },
-  finance: { group: 'Management', title: 'Keuangan & Arus Kas' },
-  team: { group: 'Management', title: 'Tim & Tugas' },
-  assistant: { group: 'Management', title: 'Asisten Bisnis AI' },
-  achievements: { group: 'Management', title: 'Pencapaian & Level' },
-  settings: { group: 'Management', title: 'Pengaturan Sistem' },
+  overview: { group: 'Mulai Hari Ini', title: 'Ringkasan & Alur Kerja' },
+  orders: { group: 'Alur Pesanan Harian', title: '1. Pesanan Masuk' },
+  'payment-validation': { group: 'Alur Pesanan Harian', title: '2. Cek Bayar & COD' },
+  fulfillment: { group: 'Alur Pesanan Harian', title: '3. Pesan ke Supplier (PO)' },
+  world: { group: 'Alur Pesanan Harian', title: '4. Lacak Pengiriman' },
+  suppliers: { group: 'Persiapan Toko & Mitra', title: 'Mitra Supplier' },
+  products: { group: 'Persiapan Toko & Mitra', title: 'Produk & Harga' },
+  channels: { group: 'Persiapan Toko & Mitra', title: 'Kanal Penjualan' },
+  inbox: { group: 'Pelanggan & Promosi', title: 'Chat Pembeli & Supplier' },
+  customers: { group: 'Pelanggan & Promosi', title: 'Data Pelanggan' },
+  marketing: { group: 'Pelanggan & Promosi', title: 'Promosi & Konten' },
+  finance: { group: 'Keuangan & Laporan', title: 'Keuangan & Laba Rugi' },
+  analytics: { group: 'Keuangan & Laporan', title: 'Laporan Analitik' },
+  team: { group: 'Tim & Pengaturan', title: 'Tim & Tugas' },
+  assistant: { group: 'Tim & Pengaturan', title: 'Asisten Bisnis' },
+  achievements: { group: 'Tim & Pengaturan', title: 'Target & Level' },
+  settings: { group: 'Tim & Pengaturan', title: 'Pengaturan Sistem' },
 };
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -112,6 +127,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const setCreateBusinessOpen = useAppStore((s) => s.setCreateBusinessOpen);
   const player = useAppStore((s) => s.player);
   const orders = useAppStore((s) => s.orders);
+  const purchaseOrders = useAppStore((s) => s.purchaseOrders);
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -120,9 +136,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   const activeBiz = businesses.find((b) => b.id === activeBusinessId) || businesses[0];
   const unreadNotifs = notifications.filter((n) => !n.read).length;
-  const newOrderCount = orders.filter(
-    (o) => o.businessId === activeBusinessId && o.fulfillmentStatus === 'NEW'
-  ).length;
+  const bizOrders = orders.filter((o) => o.businessId === activeBusinessId);
+  const bizPos = purchaseOrders.filter((po) => po.businessId === activeBusinessId);
+  const workflowStages = buildDailyWorkflowStages(bizOrders, bizPos);
+  const stepCounts: Partial<Record<NavPage, number>> = {
+    orders: workflowStages[0]?.count || 0,
+    'payment-validation': workflowStages[1]?.count || 0,
+    fulfillment: (workflowStages[2]?.count || 0) + (workflowStages[3]?.count || 0),
+    world: workflowStages[4]?.count || 0,
+  };
   const levelInfo = calculateLevelFromXp(player.xp);
   const crumb = PAGE_TITLES[activePage];
 
@@ -217,9 +239,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       {!sidebarCollapsed && (
                         <>
                           <span className="flex-1 text-left truncate">{item.label}</span>
-                          {item.id === 'orders' && newOrderCount > 0 && (
+                          {(stepCounts[item.id] ?? 0) > 0 && (
                             <span className="font-mono text-[11px] text-blue-600 dark:text-blue-400 tabular-nums">
-                              {newOrderCount}
+                              {stepCounts[item.id]}
                             </span>
                           )}
                         </>
@@ -232,33 +254,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
 
-        {/* Bottom Player Level Summary & Collapse Toggle */}
-        <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2 shrink-0">
-          {!sidebarCollapsed && (
-            <button
-              type="button"
-              onClick={() => handleNavClick('achievements')}
-              className="w-full text-left p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 hover:border-blue-500/40 transition-colors cursor-pointer"
-            >
-              <div className="flex items-center justify-between text-xs">
-                <span className="font-semibold text-slate-800 dark:text-slate-200">
-                  Level {levelInfo.level}
-                </span>
-                <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                  {player.xp} XP
-                </span>
-              </div>
-              <div className="mt-1.5 h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full bg-blue-600 dark:bg-blue-500 transition-all duration-300"
-                  style={{ width: `${levelInfo.progressPercent}%` }}
-                />
-              </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 truncate">
-                {levelInfo.rankTitle}
-              </p>
-            </button>
-          )}
+        {/* Bottom Collapse Toggle */}
+        <div className="p-3 border-t border-slate-200 dark:border-slate-800 shrink-0">
           <button
             type="button"
             onClick={toggleSidebar}
@@ -491,7 +488,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     }}
                     className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                   >
-                    Buka Control Tower
+                    Lacak Pengiriman
                   </button>
                   <button
                     type="button"

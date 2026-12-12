@@ -4,6 +4,7 @@ import {
   Building2,
   Edit3,
   MapPin,
+  MessageCircle,
   Phone,
   Plus,
   Search,
@@ -14,6 +15,11 @@ import { useAppStore } from '../stores/useAppStore';
 import { Supplier } from '../types/domain';
 import { extractUniqueHubCities } from '../utils/hubFilter';
 import { formatDateID, formatIDR } from '../utils/formatters';
+import { formatSupplierStatusLabel } from '../utils/processFlow';
+import {
+  WhatsAppQuickLaunchContext,
+  WhatsAppQuickModal,
+} from '../components/communication/WhatsAppQuickModal';
 import {
   Button,
   ConfirmDialog,
@@ -42,6 +48,7 @@ export function SuppliersPage() {
   const [editing, setEditing] = useState<Supplier | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Supplier | null>(null);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [waModalCtx, setWaModalCtx] = useState<WhatsAppQuickLaunchContext | null>(null);
 
   // Form fields
   const [code, setCode] = useState('');
@@ -191,17 +198,52 @@ export function SuppliersPage() {
               </p>
             </div>
           </div>
-          <Button size="sm" variant="secondary" onClick={() => openEdit(activeSupplier)}>
-            <Edit3 className="w-3.5 h-3.5" />
-            <span>Edit Profil</span>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() =>
+                setWaModalCtx({
+                  partyType: 'SUPPLIER',
+                  partyId: activeSupplier.id,
+                  partyName: activeSupplier.name,
+                  phone: activeSupplier.whatsapp || activeSupplier.phone,
+                  intent: 'TANYA_STOK',
+                })
+              }
+            >
+              <MessageCircle className="w-3.5 h-3.5 text-emerald-500" />
+              <span>Tanya Stok (WA)</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() =>
+                setWaModalCtx({
+                  partyType: 'SUPPLIER',
+                  partyId: activeSupplier.id,
+                  partyName: activeSupplier.name,
+                  phone: activeSupplier.whatsapp || activeSupplier.phone,
+                  intent: 'TANYA_STATUS_PROSES',
+                })
+              }
+            >
+              <span>Cek Proses (WA)</span>
+            </Button>
+            <Button size="sm" variant="secondary" onClick={() => openEdit(activeSupplier)}>
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>Edit Profil</span>
+            </Button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3.5">
           <Surface className="p-4">
             <div className="text-xs text-slate-400">Rating Mitra</div>
             <div className="text-xl font-bold font-mono mt-1">{activeSupplier.rating.toFixed(1)} / 5.0</div>
-            <div className="text-[11px] text-slate-400 mt-0.5">Status: {activeSupplier.status}</div>
+            <div className="text-[11px] text-slate-400 mt-0.5">
+              Status: {formatSupplierStatusLabel(activeSupplier.status)}
+            </div>
           </Surface>
           <Surface className="p-4">
             <div className="text-xs text-slate-400">Rata-rata Proses</div>
@@ -289,6 +331,12 @@ export function SuppliersPage() {
             )}
           </Surface>
         </div>
+
+        <WhatsAppQuickModal
+          open={Boolean(waModalCtx)}
+          onClose={() => setWaModalCtx(null)}
+          context={waModalCtx}
+        />
       </div>
     );
   }
@@ -349,7 +397,7 @@ export function SuppliersPage() {
           <option value="ALL">Semua Status</option>
           <option value="ACTIVE">Aktif</option>
           <option value="PAUSED">Dijeda</option>
-          <option value="BLACKLISTED">Blacklist</option>
+          <option value="BLACKLISTED">Nonaktif</option>
         </select>
       </Surface>
 
@@ -386,7 +434,7 @@ export function SuppliersPage() {
                         {sup.name}
                       </button>
                       <div className="text-[11px] font-mono text-slate-400">
-                        {sup.code} · {sup.status}
+                        {sup.code} · {formatSupplierStatusLabel(sup.status)}
                       </div>
                     </div>
                     <div className="flex items-center gap-1 text-xs font-mono font-semibold text-amber-500">
@@ -418,6 +466,23 @@ export function SuppliersPage() {
                     {skuCount} SKU · {sup.avgProcessingHours}j proses
                   </div>
                   <div className="flex items-center gap-1">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        setWaModalCtx({
+                          partyType: 'SUPPLIER',
+                          partyId: sup.id,
+                          partyName: sup.name,
+                          phone: sup.whatsapp || sup.phone,
+                          intent: 'TANYA_STOK',
+                        })
+                      }
+                      aria-label={`WhatsApp ${sup.name}`}
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>WA</span>
+                    </Button>
                     <Button
                       size="sm"
                       variant="secondary"
@@ -621,7 +686,7 @@ export function SuppliersPage() {
               >
                 <option value="ACTIVE">Aktif</option>
                 <option value="PAUSED">Dijeda</option>
-                <option value="BLACKLISTED">Blacklist</option>
+                <option value="BLACKLISTED">Nonaktif</option>
               </select>
             </div>
           </div>
@@ -655,6 +720,12 @@ export function SuppliersPage() {
         message={`Hapus mitra "${deleteTarget?.name}" dari daftar supplier aktif?`}
         confirmLabel="Hapus Supplier"
         danger
+      />
+
+      <WhatsAppQuickModal
+        open={Boolean(waModalCtx)}
+        onClose={() => setWaModalCtx(null)}
+        context={waModalCtx}
       />
     </div>
   );

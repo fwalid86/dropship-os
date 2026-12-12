@@ -1,30 +1,29 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   Check,
   CheckCircle2,
-  ClipboardList,
   ExternalLink,
   Package,
   Search,
   Truck,
   UserCheck,
 } from 'lucide-react';
+import { useAppStore } from '../../stores/useAppStore';
 import { Order, OrderStatus, PurchaseOrder, Supplier } from '../../types/domain';
 import {
   calculateOrderProgressSummary,
   calculateOverallOrderPipeline,
-  getNextAllowedStatuses,
   getOrderStageOwnerRole,
 } from '../../utils/businessLogic';
-import {
-  countCompletedVerificationChecks,
-  isVerificationChecklistComplete,
-  VERIFICATION_CHECK_KEYS,
-} from '../../utils/verificationChecklist';
 import { formatCompactIDR, formatDateID, formatIDR, ORDER_STATUS_META } from '../../utils/formatters';
+import {
+  WhatsAppQuickLaunchContext,
+  WhatsAppQuickModal,
+} from '../communication/WhatsAppQuickModal';
 import { Button, OrderStatusText, Surface } from '../ui/Primitives';
+import { OrderStageControlPanel } from './OrderStageControlPanel';
 
 interface SingleOrderProgress2DProps {
   order: Order;
@@ -38,6 +37,8 @@ interface SingleOrderProgress2DProps {
   ) => boolean;
   onGeneratePo?: (supplierId: string, orderIds: string[]) => void;
   onOpenDetail?: (orderId: string) => void;
+  onOpenInvoice?: (order: Order) => void;
+  onLaunchWa?: (ctx: WhatsAppQuickLaunchContext) => void;
   compact?: boolean;
 }
 
@@ -48,13 +49,33 @@ export function SingleOrderProgress2D({
   onAdvanceStatus,
   onGeneratePo,
   onOpenDetail,
+  onOpenInvoice,
+  onLaunchWa,
   compact = false,
 }: SingleOrderProgress2DProps) {
-  const [trackingDraft, setTrackingDraft] = useState(order.trackingNumber || '');
+  const allOrders = useAppStore((s) => s.orders);
+  const customers = useAppStore((s) => s.customers);
+  const products = useAppStore((s) => s.products);
+
+  const [inspectedStage, setInspectedStage] = useState<OrderStatus>(order.fulfillmentStatus);
+  const [localWaContext, setLocalWaContext] = useState<WhatsAppQuickLaunchContext | null>(null);
+
+  useEffect(() => {
+    setInspectedStage(order.fulfillmentStatus);
+  }, [order.id, order.fulfillmentStatus]);
+
   const summary = useMemo(() => calculateOrderProgressSummary(order), [order]);
-  const nextAllowed = useMemo(
-    () => getNextAllowedStatuses(order.fulfillmentStatus),
-    [order.fulfillmentStatus]
+  const bizOrders = useMemo(
+    () => allOrders.filter((o) => o.businessId === order.businessId),
+    [allOrders, order.businessId]
+  );
+  const bizProducts = useMemo(
+    () => products.filter((p) => p.businessId === order.businessId),
+    [products, order.businessId]
+  );
+  const customer = useMemo(
+    () => customers.find((c) => c.id === order.customerId),
+    [customers, order.customerId]
   );
 
   const primarySupplierId = order.items[0]?.supplierId;
@@ -63,16 +84,13 @@ export function SingleOrderProgress2D({
     po.items.some((item) => item.orderId === order.id)
   );
 
-  const needsTrackingInput = nextAllowed.includes('SHIPPED');
-  const checklistDoneCount = countCompletedVerificationChecks(order.verificationChecklist);
-  const checklistComplete = isVerificationChecklistComplete(order.verificationChecklist);
-  const needsChecklistGate =
-    order.fulfillmentStatus === 'VERIFICATION' && !checklistComplete;
-  const canCreatePo =
-    !linkedPo &&
-    Boolean(primarySupplierId) &&
-    (order.fulfillmentStatus === 'VERIFIED' ||
-      order.fulfillmentStatus === 'WAITING FOR SUPPLIER');
+  const handleLaunchWa = (ctx: WhatsAppQuickLaunchContext) => {
+    if (onLaunchWa) {
+      onLaunchWa(ctx);
+    } else {
+      setLocalWaContext(ctx);
+    }
+  };
 
   return (
     <div className="space-y-4" data-testid="single-order-progress-2d">
@@ -92,9 +110,15 @@ export function SingleOrderProgress2D({
             <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200">
               {formatIDR(order.totalOrderValue)}
             </span>
-            <span>· Penanggung Jawab Saat Ini: <strong className="text-slate-800 dark:text-slate-200">{summary.ownerRole}</strong></span>
+            <span>
+              · Penanggung Jawab Saat Ini:{' '}
+              <strong className="text-slate-800 dark:text-slate-200">{summary.ownerRole}</strong>
+            </span>
             {supplier && (
-              <span>· Supplier: <strong className="text-slate-800 dark:text-slate-200">{supplier.name}</strong></span>
+              <span>
+                · Supplier:{' '}
+                <strong className="text-slate-800 dark:text-slate-200">{supplier.name}</strong>
+              </span>
             )}
             {linkedPo && (
               <span className="font-mono text-indigo-600 dark:text-indigo-400">
@@ -146,25 +170,40 @@ export function SingleOrderProgress2D({
         />
       </div>
 
-      {/* 2D Node-and-Track Journey Diagram */}
+      {/* Interactive 2D Node-and-Track Journey Diagram */}
       <div className="overflow-x-auto pb-2">
         <div className="min-w-[650px]">
-          {/* 9 Sequential Nodes Connected by Horizontal Track */}
+          <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-2">
+            Klik tahap mana pun pada diagram di bawah untuk membuka kontrol operasional & WhatsApp tahap tersebut.
+          </div>
+
+          {/* 9 Sequential Interactive Nodes Connected by Horizontal Track */}
           <div className="relative grid grid-cols-9 gap-1 pt-1">
             {summary.steps.map((step, idx) => {
               const meta = ORDER_STATUS_META[step.status];
               const isDone = step.state === 'completed';
               const isCurrent = step.state === 'current';
+              const isInspected = inspectedStage === step.status;
               const isCompletedLine = idx < summary.currentStepNumber - 1;
               const owner = getOrderStageOwnerRole(step.status);
 
               return (
-                <div key={step.status} className="relative flex flex-col items-center text-center">
+                <button
+                  key={step.status}
+                  type="button"
+                  onClick={() => setInspectedStage(step.status)}
+                  aria-pressed={isInspected}
+                  className={`relative flex flex-col items-center text-center rounded-lg py-1.5 px-1 cursor-pointer transition-colors ${
+                    isInspected
+                      ? 'bg-blue-50/70 dark:bg-blue-950/30 ring-1 ring-blue-500/60'
+                      : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                  }`}
+                >
                   {/* Connector line to next node */}
                   {idx < summary.steps.length - 1 && (
                     <div
                       aria-hidden="true"
-                      className={`absolute top-4 left-1/2 w-full h-0.5 z-0 ${
+                      className={`absolute top-5 left-1/2 w-full h-0.5 z-0 ${
                         isCompletedLine
                           ? 'bg-emerald-500'
                           : 'bg-slate-200 dark:bg-slate-800'
@@ -188,10 +227,10 @@ export function SingleOrderProgress2D({
                   </div>
 
                   {/* Stage Label & Metadata */}
-                  <div className="mt-2 px-1 space-y-0.5">
+                  <div className="mt-2 px-0.5 space-y-0.5">
                     <div
                       className={`text-[11px] font-semibold leading-tight ${
-                        isCurrent
+                        isInspected || isCurrent
                           ? 'text-blue-600 dark:text-blue-400'
                           : isDone
                             ? 'text-slate-900 dark:text-slate-100'
@@ -209,102 +248,66 @@ export function SingleOrderProgress2D({
                       </div>
                     )}
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
 
           {/* Exception Branch Visual Connector if Order is in Exception State */}
           {summary.isException && summary.exceptionStatus && (
-            <div className="mt-3 pt-3 border-t border-dashed border-red-500/40 flex items-center gap-3 px-3 py-2.5 rounded-lg bg-red-500/10 border border-red-500/30">
-              <AlertTriangle className="w-4 h-4 text-red-500 shrink-0" />
-              <div className="text-xs">
-                <span className="font-semibold text-red-600 dark:text-red-400">
-                  Jalur Pengecualian Aktif: {ORDER_STATUS_META[summary.exceptionStatus].label}
-                </span>
-                <span className="text-slate-600 dark:text-slate-300 ml-2">
-                  · Beralih setelah tahap {summary.currentStepNumber} (
-                  {ORDER_STATUS_META[summary.steps[summary.currentStepNumber - 1].status].label})
-                </span>
+            <button
+              type="button"
+              onClick={() => setInspectedStage(summary.exceptionStatus!)}
+              className={`w-full text-left mt-3 pt-3 border-t border-dashed border-red-500/40 flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg bg-red-500/10 border cursor-pointer ${
+                inspectedStage === summary.exceptionStatus
+                  ? 'border-red-500 ring-1 ring-red-500/50'
+                  : 'border-red-500/30'
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                <AlertTriangle className="w-4 h-4 text-red-500 shrink-0" />
+                <div className="text-xs">
+                  <span className="font-semibold text-red-600 dark:text-red-400">
+                    Jalur Pengecualian Aktif: {ORDER_STATUS_META[summary.exceptionStatus].label}
+                  </span>
+                  <span className="text-slate-600 dark:text-slate-300 ml-2">
+                    · Beralih setelah tahap {summary.currentStepNumber} (
+                    {ORDER_STATUS_META[summary.steps[summary.currentStepNumber - 1].status].label})
+                  </span>
+                </div>
               </div>
-            </div>
+              <span className="text-[11px] font-medium text-red-600 dark:text-red-400 shrink-0">
+                Kelola Tahap
+              </span>
+            </button>
           )}
         </div>
       </div>
 
-      {/* Action Controls Bar */}
-      {(nextAllowed.length > 0 || canCreatePo) && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-200 dark:border-slate-800">
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            {needsChecklistGate
-              ? `Checklist verifikasi: ${checklistDoneCount}/${VERIFICATION_CHECK_KEYS.length} poin selesai`
-              : 'Tindakan lanjutan langsung dari alur 2D:'}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {needsTrackingInput && (
-              <input
-                type="text"
-                value={trackingDraft}
-                onChange={(e) => setTrackingDraft(e.target.value)}
-                placeholder="Input nomor resi (mis. JNE-88120)"
-                className="px-2.5 py-1.5 text-xs font-mono rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 w-52"
-              />
-            )}
-            {canCreatePo && onGeneratePo && primarySupplierId && (
-              <Button
-                size="sm"
-                variant="secondary"
-                onClick={() => onGeneratePo(primarySupplierId, [order.id])}
-              >
-                <ClipboardList className="w-3.5 h-3.5" />
-                <span>Terbitkan PO Supplier</span>
-              </Button>
-            )}
-            {nextAllowed.map((nextSt) => {
-              const isDanger =
-                nextSt === 'CANCELLED' ||
-                nextSt === 'REFUNDED' ||
-                nextSt === 'FAILED DELIVERY';
-              const isVerifyGate = needsChecklistGate && nextSt === 'VERIFIED';
+      {/* Per-Stage Operational Control & Centralized WhatsApp Panel */}
+      {!compact && (
+        <OrderStageControlPanel
+          order={order}
+          inspectedStage={inspectedStage}
+          allBusinessOrders={bizOrders}
+          customer={customer}
+          suppliers={suppliers}
+          products={bizProducts}
+          purchaseOrders={purchaseOrders}
+          onAdvanceStatus={onAdvanceStatus}
+          onGeneratePo={onGeneratePo}
+          onOpenDetail={onOpenDetail}
+          onOpenInvoice={onOpenInvoice}
+          onLaunchWa={handleLaunchWa}
+        />
+      )}
 
-              if (isVerifyGate && onOpenDetail) {
-                return (
-                  <Button
-                    key={nextSt}
-                    size="sm"
-                    variant="primary"
-                    onClick={() => onOpenDetail(order.id)}
-                  >
-                    <span>
-                      Buka Checklist ({checklistDoneCount}/{VERIFICATION_CHECK_KEYS.length})
-                    </span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </Button>
-                );
-              }
-
-              return (
-                <Button
-                  key={nextSt}
-                  size="sm"
-                  disabled={isVerifyGate}
-                  variant={isDanger ? 'danger' : 'primary'}
-                  onClick={() => {
-                    onAdvanceStatus(
-                      order.id,
-                      nextSt,
-                      `Diperbarui lewat Progress 2D ke ${ORDER_STATUS_META[nextSt].label}`,
-                      trackingDraft.trim() || undefined
-                    );
-                  }}
-                >
-                  <span>Lanjut: {ORDER_STATUS_META[nextSt].label}</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </Button>
-              );
-            })}
-          </div>
-        </div>
+      {!onLaunchWa && (
+        <WhatsAppQuickModal
+          open={Boolean(localWaContext)}
+          onClose={() => setLocalWaContext(null)}
+          context={localWaContext}
+        />
       )}
     </div>
   );
@@ -324,6 +327,8 @@ interface OrderProgress2DProps {
   ) => boolean;
   onGeneratePo?: (supplierId: string, orderIds: string[]) => void;
   onOpenOrderDetail?: (orderId: string) => void;
+  onOpenInvoice?: (order: Order) => void;
+  onLaunchWa?: (ctx: WhatsAppQuickLaunchContext) => void;
 }
 
 export function OrderProgress2D({
@@ -335,6 +340,8 @@ export function OrderProgress2D({
   onAdvanceStatus,
   onGeneratePo,
   onOpenOrderDetail,
+  onOpenInvoice,
+  onLaunchWa,
 }: OrderProgress2DProps) {
   const [focusedStage, setFocusedStage] = useState<'ALL_ACTIVE' | OrderStatus>('ALL_ACTIVE');
   const [orderSearch, setOrderSearch] = useState('');
@@ -474,9 +481,14 @@ export function OrderProgress2D({
                 <button
                   key={bucket.status}
                   type="button"
-                  onClick={() =>
-                    setFocusedStage(isSelected ? 'ALL_ACTIVE' : bucket.status)
-                  }
+                  onClick={() => {
+                    const nextStage = isSelected ? 'ALL_ACTIVE' : bucket.status;
+                    setFocusedStage(nextStage);
+                    if (nextStage !== 'ALL_ACTIVE') {
+                      const firstInStage = orders.find((o) => o.fulfillmentStatus === nextStage);
+                      if (firstInStage) onSelectOrder(firstInStage.id);
+                    }
+                  }}
                   className={`relative text-left p-2.5 rounded-lg border transition-colors cursor-pointer flex flex-col justify-between min-h-[112px] ${
                     isSelected
                       ? 'bg-blue-50/70 dark:bg-blue-950/40 border-blue-500'
@@ -579,7 +591,7 @@ export function OrderProgress2D({
             />
           </div>
 
-          <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
+          <div className="space-y-2 max-h-[540px] overflow-y-auto pr-1">
             {stageOrders.length === 0 ? (
               <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                 Tidak ada pesanan pada filter tahap ini.
@@ -624,7 +636,7 @@ export function OrderProgress2D({
           </div>
         </Surface>
 
-        {/* Right: Selected Individual Order 2D Diagram */}
+        {/* Right: Selected Individual Order 2D Diagram + Operational Stage Controls */}
         <Surface className="xl:col-span-8 p-4">
           {inspectedOrder ? (
             <div className="space-y-3">
@@ -639,7 +651,7 @@ export function OrderProgress2D({
                   ) : (
                     <Package className="w-4 h-4 text-amber-500" />
                   )}
-                  <span>Progress 2D Per Pesanan</span>
+                  <span>Progress 2D & Kontrol Operasional Per Tahap</span>
                 </div>
                 <span className="text-[11px] text-slate-400">
                   {inspectedOrder.items[0]?.productName} ({inspectedOrder.items[0]?.quantity}x)
@@ -653,6 +665,8 @@ export function OrderProgress2D({
                 onAdvanceStatus={onAdvanceStatus}
                 onGeneratePo={onGeneratePo}
                 onOpenDetail={onOpenOrderDetail}
+                onOpenInvoice={onOpenInvoice}
+                onLaunchWa={onLaunchWa}
               />
             </div>
           ) : (

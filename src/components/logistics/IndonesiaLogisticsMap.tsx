@@ -804,7 +804,7 @@ export function IndonesiaLogisticsMap({
                                 onAdvanceStatus(
                                   order.id,
                                   nextForward,
-                                  `Diperbarui dari Control Tower ke ${ORDER_STATUS_META[nextForward].label}`,
+                                  `Diperbarui dari Pelacakan Pengiriman ke ${ORDER_STATUS_META[nextForward].label}`,
                                   draft || undefined
                                 );
                               }}

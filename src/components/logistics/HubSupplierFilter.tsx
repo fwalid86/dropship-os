@@ -2,6 +2,7 @@ import { useMemo } from 'react';
 import { Warehouse, X } from 'lucide-react';
 import { Order, Supplier } from '../../types/domain';
 import { ALL_HUBS_VALUE, buildHubFilterOptions, isAllHubsFilter } from '../../utils/hubFilter';
+import { formatSupplierStatusLabel } from '../../utils/processFlow';
 
 interface HubSupplierFilterProps {
   suppliers: Supplier[];
@@ -28,8 +29,8 @@ export function HubSupplierFilter({
   const isFiltered = !isAllHubsFilter(value);
 
   return (
-    <div className={`inline-flex items-center gap-1.5 ${className}`}>
-      <div className="relative flex items-center">
+    <div className={`inline-flex max-w-full min-w-0 items-center gap-1.5 ${className}`}>
+      <div className="relative flex items-center min-w-0 max-w-full flex-1 sm:flex-initial">
         <Warehouse
           className={`w-3.5 h-3.5 absolute left-2.5 pointer-events-none ${
             isFiltered ? 'text-blue-500' : 'text-slate-400'
@@ -40,7 +41,7 @@ export function HubSupplierFilter({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           aria-label="Filter hub gudang atau supplier"
-          className={`pl-8 pr-7 rounded-lg border transition-colors cursor-pointer ${
+          className={`w-full sm:w-auto max-w-full min-w-0 truncate pl-8 pr-7 rounded-lg border transition-colors cursor-pointer ${
             compact ? 'py-1.5 text-xs' : 'py-2 text-sm'
           } ${
             isFiltered
@@ -53,7 +54,7 @@ export function HubSupplierFilter({
             <option key={opt.id} value={opt.id}>
               {opt.name} · {opt.city}
               {orders ? ` (${opt.activeOrderCount} order)` : ''}
-              {opt.status !== 'ACTIVE' ? ` [${opt.status}]` : ''}
+              {opt.status !== 'ACTIVE' ? ` [${formatSupplierStatusLabel(opt.status)}]` : ''}
             </option>
           ))}
         </select>

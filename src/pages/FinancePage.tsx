@@ -4,6 +4,11 @@ import { useAppStore } from '../stores/useAppStore';
 import { TransactionCategory } from '../types/domain';
 import { calculateDashboardMetrics } from '../utils/businessLogic';
 import { formatDateID, formatIDR, formatPercent } from '../utils/formatters';
+import {
+  formatPaymentStatusLabel,
+  formatTxPaymentMethodLabel,
+  formatTxSourceLabel,
+} from '../utils/processFlow';
 import { Button, Modal, SectionHeader, Surface } from '../components/ui/Primitives';
 
 const CATEGORY_LABELS: Record<TransactionCategory, string> = {
@@ -127,7 +132,7 @@ export function FinancePage() {
           </div>
         </Surface>
         <Surface className="p-3.5">
-          <div className="text-[11px] text-slate-400">Kas Masuk (Settled)</div>
+          <div className="text-[11px] text-slate-400">Kas Masuk Tercatat</div>
           <div className="text-base font-bold font-mono mt-1 tabular-nums text-emerald-600 dark:text-emerald-400">
             {formatIDR(metrics.cashReceived)}
           </div>
@@ -145,13 +150,13 @@ export function FinancePage() {
           </div>
         </Surface>
         <Surface className="p-3.5">
-          <div className="text-[11px] text-slate-400">Piutang (Receivable)</div>
+          <div className="text-[11px] text-slate-400">Piutang Pembeli</div>
           <div className="text-base font-bold font-mono mt-1 tabular-nums text-amber-600 dark:text-amber-400">
             {formatIDR(metrics.accountsReceivable)}
           </div>
         </Surface>
         <Surface className="p-3.5">
-          <div className="text-[11px] text-slate-400">Hutang Supplier (Payable)</div>
+          <div className="text-[11px] text-slate-400">Hutang ke Supplier</div>
           <div className="text-base font-bold font-mono mt-1 tabular-nums text-red-500">
             {formatIDR(metrics.accountsPayable)}
           </div>
@@ -230,10 +235,12 @@ export function FinancePage() {
                       <div>{t.description}</div>
                       <div className="text-[11px] text-slate-400">
                         {t.relatedOrderNumber ? `Order ${t.relatedOrderNumber} · ` : ''}
-                        Sumber: {t.sourceType}
+                        Sumber: {formatTxSourceLabel(t.sourceType)}
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 text-slate-500">{t.paymentMethod}</td>
+                    <td className="py-2.5 px-3 text-slate-500">
+                      {formatTxPaymentMethodLabel(t.paymentMethod)}
+                    </td>
                     <td
                       className={`py-2.5 px-4 text-right font-mono font-semibold tabular-nums ${
                         t.type === 'INFLOW'
@@ -256,7 +263,7 @@ export function FinancePage() {
         <Surface className="p-5 max-w-2xl space-y-3 text-xs">
           <SectionHeader
             title="Laporan Laba Rugi (Profit & Loss)"
-            subtitle="Berbasis pengakuan pendapatan pesanan DELIVERED/COMPLETED"
+            subtitle="Dihitung dari pesanan yang sudah diterima pembeli atau selesai"
           />
           <div className="divide-y divide-slate-100 dark:divide-slate-800">
             <div className="py-2.5 flex justify-between font-semibold">
@@ -346,7 +353,7 @@ export function FinancePage() {
                     <div>
                       <div className="font-mono font-semibold">{o.orderNumber}</div>
                       <div className="text-slate-400">
-                        {o.customerName} · {o.paymentStatus}
+                        {o.customerName} · {formatPaymentStatusLabel(o.paymentStatus)}
                       </div>
                     </div>
                     <div className="font-mono font-semibold">

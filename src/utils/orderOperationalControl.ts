@@ -1,0 +1,1186 @@
+import {
+  CommunicationPartyType,
+  Customer,
+  Order,
+  OrderStatus,
+  Product,
+  PurchaseOrder,
+  Supplier,
+  WaIntentCategory,
+} from '../types/domain';
+import { getNextAllowedStatuses, getOrderStageOwnerRole } from './businessLogic';
+import { formatIDR, ORDER_STATUS_META } from './formatters';
+import {
+  COD_RISK_LEVEL_META,
+  evaluateOrderPaymentCodRisk,
+  PAYMENT_METHOD_META,
+  PaymentAndCodRiskEvaluation,
+} from './paymentCodRisk';
+import { formatPaymentStatusLabel, formatPoStatusLabel } from './processFlow';
+import {
+  countCompletedVerificationChecks,
+  evaluateOrderVerificationChecks,
+  getAutoPassingCheckKeys,
+  isCheckProcessVerified,
+  isVerificationChecklistComplete,
+  VERIFICATION_CHECK_KEYS,
+  VerificationCheckAudit,
+} from './verificationChecklist';
+
+export interface StageOperationalGate {
+  id: string;
+  label: string;
+  satisfied: boolean;
+  detail: string;
+}
+
+export interface StageWaQuickAction {
+  id: string;
+  label: string;
+  partyType: CommunicationPartyType;
+  intent: WaIntentCategory;
+  description: string;
+}
+
+export type StageStepControlType =
+  | 'CONFIRM_ORDER_DATA'
+  | 'WA_BUYER_INVOICE'
+  | 'WA_SUPPLIER_STOCK'
+  | 'VERIFY_PAYMENT_OR_COD'
+  | 'AUDIT_DUPLICATE_CUSTOMER'
+  | 'AUDIT_ADDRESS_COURIER'
+  | 'AUDIT_SUPPLIER_STOCK'
+  | 'AUDIT_MARGIN'
+  | 'CREATE_PO'
+  | 'WA_SEND_PO'
+  | 'CONFIRM_SUPPLIER_PO'
+  | 'MONITOR_PACKING'
+  | 'WA_BUYER_STATUS'
+  | 'INPUT_TRACKING'
+  | 'SETTLE_PAYMENT'
+  | 'WA_RETENTION'
+  | 'EXCEPTION_COORDINATION'
+  | 'ADVANCE_STAGE';
+
+export interface StageWorkflowStep {
+  id: string;
+  stepNumber: number;
+  title: string;
+  description: string;
+  status: 'done' | 'pending' | 'blocked' | 'optional';
+  statusLabel: string;
+  controlType: StageStepControlType;
+  requiredForNextStage: boolean;
+  blockReason?: string | null;
+}
+
+export interface StageOperationalControlSpec {
+  stage: OrderStatus;
+  stageLabel: string;
+  ownerRole: ReturnType<typeof getOrderStageOwnerRole>;
+  slaTarget: string;
+  controlObjective: string;
+  gates: StageOperationalGate[];
+  waActions: StageWaQuickAction[];
+  workflowSteps: StageWorkflowStep[];
+  audits: VerificationCheckAudit[];
+  autoPassingKeys: ReturnType<typeof getAutoPassingCheckKeys>;
+  paymentEvaluation: PaymentAndCodRiskEvaluation;
+  canAdvancePrimary: boolean;
+  primaryNextStatus: OrderStatus | null;
+  allowedNextStatuses: OrderStatus[];
+  blockReason: string | null;
+}
+
+export function getStageOperationalControlSpec(params: {
+  order: Order;
+  stage?: OrderStatus;
+  allBusinessOrders: Order[];
+  customer?: Customer;
+  suppliers: Supplier[];
+  products: Product[];
+  purchaseOrders: PurchaseOrder[];
+}): StageOperationalControlSpec {
+  const { order, allBusinessOrders, customer, suppliers, products, purchaseOrders } = params;
+  const stage = params.stage ?? order.fulfillmentStatus;
+  const stageLabel = ORDER_STATUS_META[stage].label;
+  const ownerRole = getOrderStageOwnerRole(stage);
+
+  const primarySupplierId = order.items[0]?.supplierId;
+  const supplier = suppliers.find((s) => s.id === primarySupplierId);
+  const linkedPo = purchaseOrders.find((po) =>
+    po.items.some((item) => item.orderId === order.id)
+  );
+  const audits = evaluateOrderVerificationChecks({
+    order,
+    allBusinessOrders,
+    customer,
+    suppliers,
+    products,
+  });
+  const autoPassingKeys = getAutoPassingCheckKeys(audits);
+  const paymentEvaluation = evaluateOrderPaymentCodRisk({
+    order,
+    allBusinessOrders,
+    customer,
+  });
+
+  const checklistDone = countCompletedVerificationChecks(order.verificationChecklist);
+  const checklistComplete = isVerificationChecklistComplete(order.verificationChecklist);
+  const auditByKey = new Map(audits.map((a) => [a.key, a]));
+
+  const isKeyVerified = (key: (typeof VERIFICATION_CHECK_KEYS)[number]) =>
+    isCheckProcessVerified({ order, key, audit: auditByKey.get(key) });
+
+  const hasPaymentPass = auditByKey.get('payment')?.autoPassed ?? false;
+  const hasStockPass = auditByKey.get('supplier_stock')?.autoPassed ?? false;
+  const addressOk =
+    order.shippingAddress.trim().length >= 12 && order.shippingProvider.trim().length >= 2;
+  const hasItemsAndSupplier = order.items.length > 0 && Boolean(supplier);
+  const hasTracking = order.trackingNumber.trim().length >= 5;
+  const allowedNextStatuses = getNextAllowedStatuses(stage);
+
+  const logs = order.operationalLogs || [];
+  const hasWaBuyerNotified = (intent?: WaIntentCategory) =>
+    logs.some(
+      (l) => l.targetParty === 'CUSTOMER' && (!intent || l.actionCode === `WA_${intent}`)
+    );
+  const hasWaSupplierContacted = (intent?: WaIntentCategory) =>
+    logs.some(
+      (l) => l.targetParty === 'SUPPLIER' && (!intent || l.actionCode === `WA_${intent}`)
+    );
+
+  const codRiskMeta = COD_RISK_LEVEL_META[paymentEvaluation.riskLevel];
+  const methodLabel = PAYMENT_METHOD_META[paymentEvaluation.paymentMethod].label;
+
+  switch (stage) {
+    case 'NEW': {
+      const dataOk = hasItemsAndSupplier && addressOk;
+      const buyerWaDone = hasWaBuyerNotified('KIRIM_INVOICE') || hasWaBuyerNotified();
+      const supWaDone = hasWaSupplierContacted('TANYA_STOK');
+
+      const workflowSteps: StageWorkflowStep[] = [
+        {
+          id: 'step-new-data',
+          stepNumber: 1,
+          title: 'Cek Kelengkapan Item, Alamat & Kurir',
+          description: dataOk
+            ? `${order.items.length} item · Supplier ${supplier!.name} · ${order.shippingProvider} · ${order.shippingAddress}`
+            : !hasItemsAndSupplier
+              ? 'Item atau supplier belum tertaut dengan benar.'
+              : 'Alamat pengiriman (<12 karakter) atau nama kurir belum lengkap. Lengkapi langsung di sini.',
+          status: dataOk ? 'done' : 'pending',
+          statusLabel: dataOk ? 'Terpenuhi' : 'Perlu Dilengkapi',
+          controlType: 'CONFIRM_ORDER_DATA',
+          requiredForNextStage: true,
+        },
+        {
+          id: 'step-new-wa-buyer',
+          stepNumber: 2,
+          title: 'Kirim Invoice / Sapaan Awal ke Pembeli (WA)',
+          description: buyerWaDone
+            ? 'Pesan WhatsApp awal / invoice sudah terkirim ke pembeli.'
+            : 'Kirim rincian tagihan & konfirmasi pesanan ke WhatsApp pembeli.',
+          status: buyerWaDone ? 'done' : 'optional',
+          statusLabel: buyerWaDone ? 'Terkirim' : 'Disarankan',
+          controlType: 'WA_BUYER_INVOICE',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-new-wa-supplier',
+          stepNumber: 3,
+          title: 'Tanya Kesiapan Stok Awal ke Supplier (WA)',
+          description: supWaDone
+            ? `Permintaan cek stok sudah dikirim ke ${supplier?.name || 'supplier'}.`
+            : `Pastikan stok fisik di gudang ${supplier?.name || 'supplier'} tersedia sebelum verifikasi.`,
+          status: supWaDone ? 'done' : 'optional',
+          statusLabel: supWaDone ? 'Terkirim' : 'Opsional',
+          controlType: 'WA_SUPPLIER_STOCK',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-new-advance',
+          stepNumber: 4,
+          title: 'Masukkan ke Antrean Verifikasi & Cek Bayar',
+          description: dataOk
+            ? 'Data pesanan lengkap. Pindahkan ke tahap Verifikasi untuk validasi pembayaran & audit 5 poin.'
+            : 'Lengkapi alamat & kurir pada langkah 1 terlebih dahulu sebelum masuk verifikasi.',
+          status: dataOk ? 'pending' : 'blocked',
+          statusLabel: dataOk ? 'Siap Diproses' : 'Menunggu Langkah 1',
+          controlType: 'ADVANCE_STAGE',
+          requiredForNextStage: true,
+          blockReason: dataOk ? null : 'Lengkapi alamat pengiriman dan kurir pada langkah 1.',
+        },
+      ];
+
+      return {
+        stage,
+        stageLabel,
+        ownerRole,
+        slaTarget: '< 15 menit setelah order masuk',
+        controlObjective:
+          'Pastikan data order & alamat lengkap, kirim invoice/sapaan awal WA, lalu teruskan ke tahap verifikasi.',
+        gates: [
+          {
+            id: 'gate-new-items',
+            label: 'Item, alamat & supplier tertaut',
+            satisfied: dataOk,
+            detail: dataOk
+              ? `${order.items.length} item · Supplier ${supplier!.name}`
+              : 'Lengkapi alamat/kurir atau supplier tertaut',
+          },
+          {
+            id: 'gate-new-wa',
+            label: 'Sapaan / Invoice awal WA ke Pembeli',
+            satisfied: buyerWaDone,
+            detail: buyerWaDone
+              ? 'Notifikasi WA awal sudah dikirim ke pembeli'
+              : 'Disarankan kirim invoice atau konfirmasi order via WhatsApp',
+          },
+        ],
+        waActions: [
+          {
+            id: 'wa-new-inv',
+            label: 'Kirim Invoice ke Pembeli',
+            partyType: 'CUSTOMER',
+            intent: 'KIRIM_INVOICE',
+            description: 'Kirim rincian tagihan & instruksi bayar via Fonnte.',
+          },
+          {
+            id: 'wa-new-stock',
+            label: 'Tanya Stok ke Supplier',
+            partyType: 'SUPPLIER',
+            intent: 'TANYA_STOK',
+            description: 'Pastikan stok fisik gudang supplier aman sebelum lanjut.',
+          },
+        ],
+        workflowSteps,
+        audits,
+        autoPassingKeys,
+        paymentEvaluation,
+        canAdvancePrimary: dataOk,
+        primaryNextStatus: 'VERIFICATION',
+        allowedNextStatuses,
+        blockReason: dataOk ? null : 'Lengkapi alamat pengiriman dan kurir terlebih dahulu.',
+      };
+    }
+
+    case 'VERIFICATION': {
+      const payDone = isKeyVerified('payment');
+      const dupDone = isKeyVerified('duplicate_customer');
+      const addrDone = isKeyVerified('address_courier');
+      const stockDone = isKeyVerified('supplier_stock');
+      const marginDone = isKeyVerified('margin');
+
+      const payAudit = auditByKey.get('payment')!;
+      const dupAudit = auditByKey.get('duplicate_customer')!;
+      const addrAudit = auditByKey.get('address_courier')!;
+      const stockAudit = auditByKey.get('supplier_stock')!;
+      const marginAudit = auditByKey.get('margin')!;
+
+      const payProof = order.verificationEvidence?.payment;
+      const dupProof = order.verificationEvidence?.duplicate_customer;
+      const addrProof = order.verificationEvidence?.address_courier;
+      const stockProof = order.verificationEvidence?.supplier_stock;
+      const marginProof = order.verificationEvidence?.margin;
+
+      const payDesc = payDone && payProof
+        ? `${payProof.summary} (Bukti: ${payProof.evidenceRef})`
+        : paymentEvaluation.paymentPath === 'COD'
+          ? `Metode COD · Skor Risiko ${paymentEvaluation.riskScore}/100 (${codRiskMeta.label}) · Eksposur RTS ${formatIDR(paymentEvaluation.estimatedTotalRtsExposure)}. ${payAudit.auditDetail}`
+          : `${methodLabel} · Status: ${formatPaymentStatusLabel(order.paymentStatus)}. ${payAudit.auditDetail}`;
+
+      const workflowSteps: StageWorkflowStep[] = [
+        {
+          id: 'step-ver-payment',
+          stepNumber: 1,
+          title: 'Validasi Pembayaran & Mitigasi Risiko COD',
+          description: payDesc,
+          status: payDone ? 'done' : 'pending',
+          statusLabel: payDone
+            ? 'Terpenuhi'
+            : hasPaymentPass
+              ? 'Siap Disahkan'
+              : 'Belum Terpenuhi',
+          controlType: 'VERIFY_PAYMENT_OR_COD',
+          requiredForNextStage: true,
+        },
+        {
+          id: 'step-ver-dup',
+          stepNumber: 2,
+          title: 'Audit Duplikat Order & Riwayat Pelanggan',
+          description:
+            dupDone && dupProof
+              ? `${dupProof.summary} (Bukti: ${dupProof.evidenceRef})`
+              : dupAudit.auditDetail,
+          status: dupDone ? 'done' : 'pending',
+          statusLabel: dupDone
+            ? 'Terpenuhi'
+            : dupAudit.autoPassed
+              ? 'Siap Diaudit'
+              : 'Perlu Klarifikasi',
+          controlType: 'AUDIT_DUPLICATE_CUSTOMER',
+          requiredForNextStage: true,
+        },
+        {
+          id: 'step-ver-addr',
+          stepNumber: 3,
+          title: 'Audit Kelengkapan Alamat & Ekspedisi',
+          description:
+            addrDone && addrProof
+              ? `${addrProof.summary} (Bukti: ${addrProof.evidenceRef})`
+              : `${addrAudit.auditDetail} Alamat: ${order.shippingAddress || '-'}`,
+          status: addrDone ? 'done' : 'pending',
+          statusLabel: addrDone
+            ? 'Terpenuhi'
+            : addrAudit.autoPassed
+              ? 'Siap Diaudit'
+              : 'Perlu Dilengkapi',
+          controlType: 'AUDIT_ADDRESS_COURIER',
+          requiredForNextStage: true,
+        },
+        {
+          id: 'step-ver-stock',
+          stepNumber: 4,
+          title: 'Verifikasi Stok & Kesiapan Supplier',
+          description:
+            stockDone && stockProof
+              ? `${stockProof.summary} (Bukti: ${stockProof.evidenceRef})`
+              : stockAudit.auditDetail,
+          status: stockDone ? 'done' : 'pending',
+          statusLabel: stockDone
+            ? 'Terpenuhi'
+            : stockAudit.autoPassed
+              ? 'Siap Diaudit'
+              : 'Wajib Cek WA Supplier',
+          controlType: 'AUDIT_SUPPLIER_STOCK',
+          requiredForNextStage: true,
+        },
+        {
+          id: 'step-ver-margin',
+          stepNumber: 5,
+          title: 'Validasi Margin Bersih Transaksi',
+          description:
+            marginDone && marginProof
+              ? `${marginProof.summary} (Bukti: ${marginProof.evidenceRef})`
+              : marginAudit.auditDetail,
+          status: marginDone ? 'done' : marginAudit.autoPassed ? 'pending' : 'blocked',
+          statusLabel: marginDone
+            ? 'Terpenuhi'
+            : marginAudit.autoPassed
+              ? 'Siap Diaudit'
+              : 'Margin Negatif',
+          controlType: 'AUDIT_MARGIN',
+          requiredForNextStage: true,
+        },
+        {
+          id: 'step-ver-advance',
+          stepNumber: 6,
+          title: `Loloskan ke Status Terverifikasi (${checklistDone}/${VERIFICATION_CHECK_KEYS.length} Selesai)`,
+          description: checklistComplete
+            ? 'Seluruh 5 proses verifikasi terbukti sah. Pesanan siap masuk tahap pembuatan PO supplier.'
+            : 'Selesaikan semua langkah 1–5 di atas langsung dari kontrol masing-masing hingga 5/5 terpenuhi.',
+          status: checklistComplete ? 'pending' : 'blocked',
+          statusLabel: checklistComplete ? 'Siap Lanjut' : 'Terkunci',
+          controlType: 'ADVANCE_STAGE',
+          requiredForNextStage: true,
+          blockReason: checklistComplete
+            ? null
+            : `Masih ${VERIFICATION_CHECK_KEYS.length - checklistDone} proses verifikasi yang belum diselesaikan.`,
+        },
+      ];
+
+      return {
+        stage,
+        stageLabel,
+        ownerRole,
+        slaTarget: '< 30 menit (Prepaid) / < 6 jam (COD)',
+        controlObjective:
+          'Jalankan seluruh 5 proses verifikasi langsung pada setiap langkah di bawah agar pesanan siap dibuatkan PO tanpa pindah halaman.',
+        gates: [
+          {
+            id: 'gate-ver-pay',
+            label: 'Proses validasi pembayaran / COD dijalankan',
+            satisfied: payDone && hasPaymentPass,
+            detail: payDone
+              ? 'Bukti pembayaran / verifikasi COD tercatat'
+              : 'Jalankan validasi mutasi, gateway, atau konfirmasi WA COD',
+          },
+          {
+            id: 'gate-ver-stock',
+            label: 'Stok & kesiapan supplier terverifikasi',
+            satisfied: stockDone,
+            detail: stockDone
+              ? 'Stok supplier terkonfirmasi aman'
+              : hasStockPass
+                ? 'Jalankan konfirmasi stok katalog atau tanya stok via WA supplier'
+                : 'Stok katalog kurang — wajib konfirmasi stok via WA supplier',
+          },
+          {
+            id: 'gate-ver-5',
+            label: `Checklist proses lengkap (${checklistDone}/${VERIFICATION_CHECK_KEYS.length})`,
+            satisfied: checklistComplete,
+            detail: checklistComplete
+              ? 'Semua 5 proses verifikasi telah dijalankan dan lolos'
+              : 'Selesaikan seluruh proses verifikasi (tidak bisa asal centang)',
+          },
+        ],
+        waActions: [
+          {
+            id: 'wa-ver-cod',
+            label:
+              order.paymentMethod === 'COD'
+                ? 'Konfirmasi COD ke Pembeli'
+                : 'Minta Bukti Bayar (WA)',
+            partyType: 'CUSTOMER',
+            intent: order.paymentMethod === 'COD' ? 'KONFIRMASI_COD' : 'MINTA_BUKTI_BAYAR',
+            description:
+              order.paymentMethod === 'COD'
+                ? 'Kirim skrip konfirmasi SIAP TERIMA + patokan rumah.'
+                : 'Minta bukti transfer atau kirim pengingat pembayaran.',
+          },
+          {
+            id: 'wa-ver-stock',
+            label: 'Tanya Stok ke Supplier',
+            partyType: 'SUPPLIER',
+            intent: 'TANYA_STOK',
+            description: 'Kirim WA cek stok SKU & qty ke supplier (membantu verifikasi stok).',
+          },
+        ],
+        workflowSteps,
+        audits,
+        autoPassingKeys,
+        paymentEvaluation,
+        canAdvancePrimary: checklistComplete,
+        primaryNextStatus: 'VERIFIED',
+        allowedNextStatuses,
+        blockReason: checklistComplete
+          ? null
+          : 'Jalankan seluruh 5 proses verifikasi hingga checklist otomatis lengkap 5/5.',
+      };
+    }
+
+    case 'VERIFIED': {
+      const buyerNotified = hasWaBuyerNotified('KIRIM_STATUS_PESANAN');
+      const auditOk = checklistComplete || order.fulfillmentStatus !== 'VERIFIED';
+
+      const workflowSteps: StageWorkflowStep[] = [
+        {
+          id: 'step-vfd-buyer',
+          stepNumber: 1,
+          title: 'Konfirmasi Lolos Verifikasi & Kabari Pembeli (WA)',
+          description: auditOk
+            ? `Skor audit ${checklistDone}/${VERIFICATION_CHECK_KEYS.length} terkonfirmasi. ${
+                buyerNotified
+                  ? 'Pembeli sudah dikabari pesanan lolos verifikasi.'
+                  : 'Kabari pembeli bahwa pesanan lolos & segera diproses ke gudang.'
+              }`
+            : `Audit verifikasi baru ${checklistDone}/${VERIFICATION_CHECK_KEYS.length}. Jalankan audit pelengkap jika perlu.`,
+          status: buyerNotified && auditOk ? 'done' : auditOk ? 'optional' : 'pending',
+          statusLabel: buyerNotified && auditOk ? 'Terkirim' : auditOk ? 'Siap Dikabari' : 'Perlu Audit',
+          controlType: 'WA_BUYER_STATUS',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-vfd-po',
+          stepNumber: 2,
+          title: 'Terbitkan Purchase Order (PO) ke Supplier',
+          description: linkedPo
+            ? `PO ${linkedPo.poNumber} sudah dibuat ke ${linkedPo.supplierName} (${formatPoStatusLabel(linkedPo.status)}).`
+            : `Terbitkan PO resmi ke ${supplier?.name || 'supplier'} agar pesanan langsung masuk antrean pengemasan.`,
+          status: linkedPo ? 'done' : 'pending',
+          statusLabel: linkedPo ? 'PO Terbit' : 'Belum Ada PO',
+          controlType: 'CREATE_PO',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-vfd-advance',
+          stepNumber: 3,
+          title: 'Lanjutkan ke Antrean Menunggu Supplier',
+          description: linkedPo
+            ? 'PO sudah terbit. Jika status belum berpindah, lanjutkan ke tahap pemrosesan supplier.'
+            : 'Atau pindahkan ke Menunggu Supplier sembari menunggu konfirmasi kesiapan dari gudang supplier.',
+          status: 'pending',
+          statusLabel: 'Siap Lanjut',
+          controlType: 'ADVANCE_STAGE',
+          requiredForNextStage: true,
+        },
+      ];
+
+      return {
+        stage,
+        stageLabel,
+        ownerRole,
+        slaTarget: '< 1 jam untuk terbit PO',
+        controlObjective:
+          'Kabari pembeli pesanan lolos, terbitkan Purchase Order resmi ke supplier, atau lanjutkan ke antrean supplier.',
+        gates: [
+          {
+            id: 'gate-vfd-check',
+            label: 'Audit verifikasi 5/5 terkonfirmasi',
+            satisfied: auditOk,
+            detail: `Skor checklist ${checklistDone}/${VERIFICATION_CHECK_KEYS.length}`,
+          },
+          {
+            id: 'gate-vfd-po',
+            label: 'Purchase Order (PO) diterbitkan',
+            satisfied: Boolean(linkedPo),
+            detail: linkedPo
+              ? `PO ${linkedPo.poNumber} sudah dibuat (${linkedPo.status})`
+              : 'Terbitkan PO ke supplier agar masuk antrean pengemasan',
+          },
+        ],
+        waActions: [
+          {
+            id: 'wa-vfd-buyer',
+            label: 'Kirim Status Terverifikasi',
+            partyType: 'CUSTOMER',
+            intent: 'KIRIM_STATUS_PESANAN',
+            description: 'Kabari pembeli bahwa pembayaran/order lolos & segera diproses.',
+          },
+          {
+            id: 'wa-vfd-sup',
+            label: 'Tanya Kesiapan Supplier',
+            partyType: 'SUPPLIER',
+            intent: 'TANYA_STOK',
+            description: 'Pastikan supplier siap menerima PO & kirim hari ini.',
+          },
+        ],
+        workflowSteps,
+        audits,
+        autoPassingKeys,
+        paymentEvaluation,
+        canAdvancePrimary: true,
+        primaryNextStatus: 'WAITING FOR SUPPLIER',
+        allowedNextStatuses,
+        blockReason: null,
+      };
+    }
+
+    case 'WAITING FOR SUPPLIER': {
+      const poSent = Boolean(linkedPo) && hasWaSupplierContacted('KIRIM_PO');
+      const supConfirmed =
+        Boolean(linkedPo?.supplierConfirmedAt) || hasWaSupplierContacted('TANYA_STATUS_PROSES');
+
+      const workflowSteps: StageWorkflowStep[] = [
+        {
+          id: 'step-wait-po',
+          stepNumber: 1,
+          title: 'Terbitkan & Kirim PO ke Supplier via WhatsApp',
+          description: linkedPo
+            ? `PO ${linkedPo.poNumber} (${formatPoStatusLabel(linkedPo.status)}). ${
+                poSent
+                  ? 'Rincian PO sudah dikirim via WhatsApp.'
+                  : 'Kirim rincian PO & alamat tujuan ke WhatsApp supplier.'
+              }`
+            : `Belum ada PO untuk ${supplier?.name || 'supplier'}. Terbitkan PO langsung di sini lalu kirim via WhatsApp.`,
+          status: linkedPo && poSent ? 'done' : 'pending',
+          statusLabel: linkedPo && poSent ? 'Terkirim' : linkedPo ? 'Kirim WA PO' : 'Buat & Kirim PO',
+          controlType: 'WA_SEND_PO',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-wait-confirm',
+          stepNumber: 2,
+          title: 'Konfirmasi Antrean Packing dari Supplier',
+          description: supConfirmed
+            ? `Konfirmasi supplier tercatat (${linkedPo?.supplierConfirmedAt ? 'PO terkonfirmasi' : 'sudah di-follow-up WA'}).`
+            : `Pastikan ${supplier?.name || 'supplier'} mengonfirmasi stok & jadwal pengemasan.`,
+          status: supConfirmed ? 'done' : 'pending',
+          statusLabel: supConfirmed ? 'Terkonfirmasi' : 'Menunggu Konfirmasi',
+          controlType: 'CONFIRM_SUPPLIER_PO',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-wait-advance',
+          stepNumber: 3,
+          title: 'Masuk Tahap Diproses Supplier',
+          description: 'Setelah supplier menyanggupi pesanan, pindahkan ke status Diproses Supplier.',
+          status: 'pending',
+          statusLabel: 'Siap Lanjut',
+          controlType: 'ADVANCE_STAGE',
+          requiredForNextStage: true,
+        },
+      ];
+
+      return {
+        stage,
+        stageLabel,
+        ownerRole,
+        slaTarget: 'Konfirmasi supplier < 4 jam',
+        controlObjective:
+          'Terbitkan & kirim PO ke WhatsApp supplier, konfirmasi kesiapan packing, lalu lanjutkan ke Diproses Supplier.',
+        gates: [
+          {
+            id: 'gate-wait-po',
+            label: 'PO dikirim ke Supplier',
+            satisfied: Boolean(linkedPo) || hasWaSupplierContacted('KIRIM_PO'),
+            detail: linkedPo
+              ? `PO ${linkedPo.poNumber} berstatus ${linkedPo.status}`
+              : 'Terbitkan PO atau kirim detail pesanan via WhatsApp ke supplier',
+          },
+          {
+            id: 'gate-wait-confirm',
+            label: 'Konfirmasi proses dari Supplier',
+            satisfied: supConfirmed,
+            detail: linkedPo?.supplierConfirmedAt
+              ? 'Supplier sudah mengonfirmasi PO'
+              : 'Follow-up konfirmasi supplier via WhatsApp',
+          },
+        ],
+        waActions: [
+          {
+            id: 'wa-wait-po',
+            label: linkedPo ? 'Kirim PO via WhatsApp' : 'Tanya Stok & Kirim Detail',
+            partyType: 'SUPPLIER',
+            intent: linkedPo ? 'KIRIM_PO' : 'TANYA_STOK',
+            description: 'Kirim rincian PO white-label & alamat tujuan ke WhatsApp supplier.',
+          },
+          {
+            id: 'wa-wait-proc',
+            label: 'Tanya Status Proses',
+            partyType: 'SUPPLIER',
+            intent: 'TANYA_STATUS_PROSES',
+            description: 'Tanyakan apakah PO sudah masuk antrean packing gudang.',
+          },
+        ],
+        workflowSteps,
+        audits,
+        autoPassingKeys,
+        paymentEvaluation,
+        canAdvancePrimary: true,
+        primaryNextStatus: 'SUPPLIER PROCESSING',
+        allowedNextStatuses,
+        blockReason: null,
+      };
+    }
+
+    case 'SUPPLIER PROCESSING': {
+      const packingFollowed =
+        hasWaSupplierContacted('TANYA_STATUS_PROSES') ||
+        linkedPo?.status === 'PROCESSING' ||
+        Boolean(linkedPo?.supplierConfirmedAt);
+      const buyerUpdated = hasWaBuyerNotified('KIRIM_STATUS_PESANAN');
+
+      const workflowSteps: StageWorkflowStep[] = [
+        {
+          id: 'step-proc-sup',
+          stepNumber: 1,
+          title: 'Pantau Pengemasan & QC Gudang Supplier',
+          description: linkedPo
+            ? `PO ${linkedPo.poNumber} berstatus ${formatPoStatusLabel(linkedPo.status)}. Pastikan QC & pengemasan selesai sebelum cut-off 15.00 WIB.`
+            : 'Follow-up progres packing & QC pesanan di gudang supplier via WhatsApp.',
+          status: packingFollowed ? 'done' : 'pending',
+          statusLabel: packingFollowed ? 'Terpantau' : 'Perlu Follow-up',
+          controlType: 'MONITOR_PACKING',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-proc-buyer',
+          stepNumber: 2,
+          title: 'Update Status Sedang Dikemas ke Pembeli (WA)',
+          description: buyerUpdated
+            ? 'Pembeli sudah menerima informasi bahwa pesanan sedang dikemas.'
+            : 'Kirim pembaruan status pengemasan agar pembeli merasa tenang.',
+          status: buyerUpdated ? 'done' : 'optional',
+          statusLabel: buyerUpdated ? 'Terkirim' : 'Opsional',
+          controlType: 'WA_BUYER_STATUS',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-proc-advance',
+          stepNumber: 3,
+          title: 'Tandai Siap Dikirim (Masuk Tahap Input Resi)',
+          description:
+            'Setelah barang selesai dikemas oleh gudang supplier, lanjutkan ke Siap Dikirim untuk mencatat nomor resi.',
+          status: 'pending',
+          statusLabel: 'Siap Lanjut',
+          controlType: 'ADVANCE_STAGE',
+          requiredForNextStage: true,
+        },
+      ];
+
+      return {
+        stage,
+        stageLabel,
+        ownerRole,
+        slaTarget: 'Cut-off resi pukul 15.00 WIB',
+        controlObjective:
+          'Pantau pengemasan & QC di gudang supplier, kabari pembeli, lalu lanjutkan ke tahap Siap Dikirim.',
+        gates: [
+          {
+            id: 'gate-proc-wa',
+            label: 'Monitoring status proses supplier',
+            satisfied: packingFollowed,
+            detail: hasWaSupplierContacted('TANYA_STATUS_PROSES')
+              ? 'Sudah di-follow-up via WhatsApp ke supplier'
+              : 'Tanya progres packing & QC di gudang supplier via WA',
+          },
+          {
+            id: 'gate-proc-buyer',
+            label: 'Update progres ke Pembeli',
+            satisfied: buyerUpdated,
+            detail: buyerUpdated
+              ? 'Pembeli sudah menerima update sedang dikemas'
+              : 'Opsional: kirim info sedang dikemas ke pembeli',
+          },
+        ],
+        waActions: [
+          {
+            id: 'wa-proc-sup',
+            label: 'Tanya Status Proses Packing',
+            partyType: 'SUPPLIER',
+            intent: 'TANYA_STATUS_PROSES',
+            description: 'Tanya progres packing & kesiapan pickup kurir hari ini.',
+          },
+          {
+            id: 'wa-proc-resi',
+            label: 'Minta Nomor Resi',
+            partyType: 'SUPPLIER',
+            intent: 'MINTA_RESI',
+            description: 'Minta resi segera jika pengemasan hampir selesai.',
+          },
+          {
+            id: 'wa-proc-buyer',
+            label: 'Kirim Status ke Pembeli',
+            partyType: 'CUSTOMER',
+            intent: 'KIRIM_STATUS_PESANAN',
+            description: 'Kabari pembeli bahwa pesanan sedang dikemas oleh gudang.',
+          },
+        ],
+        workflowSteps,
+        audits,
+        autoPassingKeys,
+        paymentEvaluation,
+        canAdvancePrimary: true,
+        primaryNextStatus: 'READY TO SHIP',
+        allowedNextStatuses,
+        blockReason: null,
+      };
+    }
+
+    case 'READY TO SHIP': {
+      const buyerNotified = hasWaBuyerNotified('KIRIM_STATUS_PESANAN');
+
+      const workflowSteps: StageWorkflowStep[] = [
+        {
+          id: 'step-rts-resi',
+          stepNumber: 1,
+          title: 'Minta & Input Nomor Resi Ekspedisi',
+          description: hasTracking
+            ? `Resi tercatat: ${order.trackingNumber} (${order.shippingProvider}). Siap diserahkan ke kurir.`
+            : 'Isi nama kurir dan nomor resi (min. 5 karakter) atau minta resi dari supplier via WhatsApp.',
+          status: hasTracking ? 'done' : 'pending',
+          statusLabel: hasTracking ? 'Resi Tercatat' : 'Wajib Diisi',
+          controlType: 'INPUT_TRACKING',
+          requiredForNextStage: true,
+        },
+        {
+          id: 'step-rts-wa',
+          stepNumber: 2,
+          title: 'Kirim Nomor Resi & Info Kurir ke Pembeli (WA)',
+          description: buyerNotified
+            ? 'Notifikasi nomor resi sudah terkirim ke WhatsApp pembeli.'
+            : 'Kirim nomor resi agar pembeli dapat melacak paket dan bersiap menerima kiriman.',
+          status: buyerNotified ? 'done' : 'optional',
+          statusLabel: buyerNotified ? 'Terkirim' : 'Disarankan',
+          controlType: 'WA_BUYER_STATUS',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-rts-advance',
+          stepNumber: 3,
+          title: 'Serahkan ke Kurir & Tandai Dikirim',
+          description: hasTracking
+            ? `Resi ${order.trackingNumber} siap. Klik untuk memindahkan status pesanan menjadi Dikirim.`
+            : 'Masukkan nomor resi minimal 5 karakter pada langkah 1 agar status dapat diubah ke Dikirim.',
+          status: hasTracking ? 'pending' : 'blocked',
+          statusLabel: hasTracking ? 'Siap Dikirim' : 'Menunggu Resi',
+          controlType: 'ADVANCE_STAGE',
+          requiredForNextStage: true,
+          blockReason: hasTracking
+            ? null
+            : 'Masukkan nomor resi terlebih dahulu pada langkah 1.',
+        },
+      ];
+
+      return {
+        stage,
+        stageLabel,
+        ownerRole,
+        slaTarget: 'Serah kurir & input resi hari yang sama',
+        controlObjective:
+          'Catat nomor resi & ekspedisi pada langkah 1, kirim info resi ke pembeli, lalu tandai Dikirim.',
+        gates: [
+          {
+            id: 'gate-rts-resi',
+            label: 'Nomor resi ekspedisi terisi',
+            satisfied: hasTracking,
+            detail: order.trackingNumber
+              ? `Resi ${order.trackingNumber} (${order.shippingProvider})`
+              : 'Input nomor resi terlebih dahulu atau minta resi dari supplier via WA',
+          },
+        ],
+        waActions: [
+          {
+            id: 'wa-rts-sup',
+            label: 'Minta Resi ke Supplier',
+            partyType: 'SUPPLIER',
+            intent: 'MINTA_RESI',
+            description: 'Tagih nomor resi pengiriman dari supplier via WhatsApp.',
+          },
+          {
+            id: 'wa-rts-buyer',
+            label: 'Kirim Resi & Status ke Pembeli',
+            partyType: 'CUSTOMER',
+            intent: 'KIRIM_STATUS_PESANAN',
+            description: 'Kirim nomor resi & info kurir langsung ke WhatsApp pembeli.',
+          },
+        ],
+        workflowSteps,
+        audits,
+        autoPassingKeys,
+        paymentEvaluation,
+        canAdvancePrimary: hasTracking,
+        primaryNextStatus: 'SHIPPED',
+        allowedNextStatuses,
+        blockReason: hasTracking
+          ? null
+          : 'Masukkan nomor resi terlebih dahulu sebelum mengubah status ke Dikirim.',
+      };
+    }
+
+    case 'SHIPPED': {
+      const buyerNotified = hasWaBuyerNotified('KIRIM_STATUS_PESANAN');
+
+      const workflowSteps: StageWorkflowStep[] = [
+        {
+          id: 'step-shp-resi',
+          stepNumber: 1,
+          title: 'Verifikasi Resi & Ekspedisi Pengiriman',
+          description: order.trackingNumber
+            ? `Paket dalam perjalanan via ${order.shippingProvider} · Resi ${order.trackingNumber}.`
+            : 'Nomor resi belum tercatat — lengkapi agar pelacakan akurat.',
+          status: Boolean(order.trackingNumber) ? 'done' : 'pending',
+          statusLabel: Boolean(order.trackingNumber) ? 'Aktif' : 'Perlu Resi',
+          controlType: 'INPUT_TRACKING',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-shp-wa',
+          stepNumber: 2,
+          title: 'Kirim Notifikasi Resi & Pengingat Penerimaan (WA)',
+          description: buyerNotified
+            ? 'Pembeli sudah dikirimi detail resi & pengingat penerimaan paket.'
+            : order.paymentMethod === 'COD'
+              ? 'Penting untuk COD: ingatkan pembeli menyiapkan uang tunai sesuai tagihan saat kurir tiba.'
+              : 'Kirim nomor resi & tautan cek paket ke WhatsApp pembeli.',
+          status: buyerNotified ? 'done' : 'optional',
+          statusLabel: buyerNotified ? 'Terkirim' : 'Disarankan',
+          controlType: 'WA_BUYER_STATUS',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-shp-advance',
+          stepNumber: 3,
+          title: 'Konfirmasi Paket Tiba di Pembeli (atau Catat Kendala)',
+          description:
+            'Jika kurir melaporkan paket telah diterima, tandai Terkirim. Jika gagal kirim/alamat bermasalah, catat Gagal Kirim.',
+          status: 'pending',
+          statusLabel: 'Menunggu Tiba',
+          controlType: 'ADVANCE_STAGE',
+          requiredForNextStage: true,
+        },
+      ];
+
+      return {
+        stage,
+        stageLabel,
+        ownerRole,
+        slaTarget: 'Pantau pengiriman H+1 s/d H+5',
+        controlObjective:
+          'Pantau resi pengiriman, kirim pengingat ke pembeli, dan konfirmasi saat paket tiba atau tangani jika gagal kirim.',
+        gates: [
+          {
+            id: 'gate-shp-resi',
+            label: 'Resi tercatat aktif',
+            satisfied: Boolean(order.trackingNumber),
+            detail: order.trackingNumber
+              ? `${order.shippingProvider} · ${order.trackingNumber}`
+              : 'Resi belum tercatat',
+          },
+          {
+            id: 'gate-shp-wa',
+            label: 'Notifikasi resi terkirim ke Pembeli',
+            satisfied: buyerNotified,
+            detail: buyerNotified
+              ? 'Pembeli sudah dikirimi status pengiriman & resi'
+              : 'Kirim nomor resi via WhatsApp agar pembeli siaga menerima paket',
+          },
+        ],
+        waActions: [
+          {
+            id: 'wa-shp-buyer',
+            label: 'Kirim Status & Resi ke Pembeli',
+            partyType: 'CUSTOMER',
+            intent: 'KIRIM_STATUS_PESANAN',
+            description: 'Kirim detail pengiriman, resi, & pengingat penerimaan paket.',
+          },
+          {
+            id: 'wa-shp-inv',
+            label: 'Kirim Ulang Invoice',
+            partyType: 'CUSTOMER',
+            intent: 'KIRIM_INVOICE',
+            description: 'Kirim salinan invoice resmi sebagai bukti transaksi.',
+          },
+        ],
+        workflowSteps,
+        audits,
+        autoPassingKeys,
+        paymentEvaluation,
+        canAdvancePrimary: true,
+        primaryNextStatus: 'DELIVERED',
+        allowedNextStatuses,
+        blockReason: null,
+      };
+    }
+
+    case 'DELIVERED': {
+      const settled = order.paymentStatus === 'PAID';
+      const buyerWa =
+        hasWaBuyerNotified('KIRIM_STATUS_PESANAN') || hasWaBuyerNotified('KIRIM_INVOICE');
+
+      const workflowSteps: StageWorkflowStep[] = [
+        {
+          id: 'step-del-pay',
+          stepNumber: 1,
+          title: 'Verifikasi Pelunasan / Settlement Dana COD & Escrow',
+          description: settled
+            ? `Dana pembayaran sudah lunas (${formatPaymentStatusLabel(order.paymentStatus)}).`
+            : `Status bayar saat ini: ${formatPaymentStatusLabel(order.paymentStatus)}. Pastikan dana COD dari kurir / escrow marketplace sudah masuk sebelum menutup pesanan.`,
+          status: settled ? 'done' : 'pending',
+          statusLabel: settled ? 'Lunas' : 'Perlu Pelunasan',
+          controlType: 'SETTLE_PAYMENT',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-del-wa',
+          stepNumber: 2,
+          title: 'Konfirmasi Kepuasan & Kirim Invoice Lunas (WA)',
+          description: buyerWa
+            ? 'Konfirmasi terima paket / nota lunas sudah dikirim ke pembeli.'
+            : 'Pastikan pembeli puas dengan kondisi barang sebelum pesanan ditutup selesai.',
+          status: buyerWa ? 'done' : 'optional',
+          statusLabel: buyerWa ? 'Terkirim' : 'Disarankan',
+          controlType: 'WA_BUYER_STATUS',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-del-advance',
+          stepNumber: 3,
+          title: 'Tutup Pesanan ke Selesai & Akui Pendapatan',
+          description:
+            'Menandai Selesai akan mencatat pendapatan & komisi ke buku keuangan. Jika ada komplain retur/sengketa, pilih status kendala.',
+          status: 'pending',
+          statusLabel: 'Siap Diselesaikan',
+          controlType: 'ADVANCE_STAGE',
+          requiredForNextStage: true,
+        },
+      ];
+
+      return {
+        stage,
+        stageLabel,
+        ownerRole,
+        slaTarget: 'Konfirmasi & settlement < 48 jam',
+        controlObjective:
+          'Pastikan dana COD/Escrow sudah lunas, konfirmasi kondisi paket ke pembeli, lalu tutup pesanan ke Selesai.',
+        gates: [
+          {
+            id: 'gate-del-pay',
+            label: 'Status dana lunas / settlement aman',
+            satisfied: settled || order.paymentMethod === 'COD',
+            detail: `Status bayar saat ini: ${formatPaymentStatusLabel(order.paymentStatus)}`,
+          },
+          {
+            id: 'gate-del-wa',
+            label: 'Konfirmasi kepuasan & invoice final',
+            satisfied: buyerWa,
+            detail: 'Kirim pesan konfirmasi terima paket & jaminan garansi via WhatsApp',
+          },
+        ],
+        waActions: [
+          {
+            id: 'wa-del-buyer',
+            label: 'Konfirmasi Paket Diterima',
+            partyType: 'CUSTOMER',
+            intent: 'KIRIM_STATUS_PESANAN',
+            description: 'Tanyakan kondisi paket & bantu kendala sebelum order selesai.',
+          },
+          {
+            id: 'wa-del-inv',
+            label: 'Kirim Invoice Lunas',
+            partyType: 'CUSTOMER',
+            intent: 'KIRIM_INVOICE',
+            description: 'Kirim bukti nota lunas resmi ke WhatsApp pembeli.',
+          },
+        ],
+        workflowSteps,
+        audits,
+        autoPassingKeys,
+        paymentEvaluation,
+        canAdvancePrimary: true,
+        primaryNextStatus: 'COMPLETED',
+        allowedNextStatuses,
+        blockReason: null,
+      };
+    }
+
+    case 'COMPLETED': {
+      const paid = order.paymentStatus === 'PAID';
+      const retentionSent = hasWaBuyerNotified('KIRIM_STATUS_STOK');
+
+      const workflowSteps: StageWorkflowStep[] = [
+        {
+          id: 'step-cmp-finance',
+          stepNumber: 1,
+          title: 'Pembukuan Pendapatan, HPP & Salinan Invoice',
+          description: paid
+            ? 'Transaksi selesai, status pembayaran Lunas, dan laba tercatat pada laporan keuangan.'
+            : `Pesanan selesai namun status bayar masih ${formatPaymentStatusLabel(order.paymentStatus)}. Konfirmasi pelunasan jika dana sudah diterima.`,
+          status: paid ? 'done' : 'pending',
+          statusLabel: paid ? 'Tercatat Lunas' : 'Cek Pelunasan',
+          controlType: 'SETTLE_PAYMENT',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-cmp-retention',
+          stepNumber: 2,
+          title: 'Retensi Pelanggan & Penawaran Repeat Order (WA)',
+          description: retentionSent
+            ? 'Pesan pembaruan stok / penawaran repeat order sudah dikirim ke pelanggan.'
+            : 'Kirim info ketersediaan stok atau produk pelengkap via WhatsApp untuk mendorong pembelian ulang.',
+          status: retentionSent ? 'done' : 'optional',
+          statusLabel: retentionSent ? 'Terkirim' : 'Retensi',
+          controlType: 'WA_RETENTION',
+          requiredForNextStage: false,
+        },
+      ];
+
+      return {
+        stage,
+        stageLabel,
+        ownerRole,
+        slaTarget: 'Selesai & Retensi Pelanggan',
+        controlObjective:
+          'Pesanan telah selesai & pendapatan diakui. Pastikan pelunasan tercatat dan lakukan retensi pelanggan.',
+        gates: [
+          {
+            id: 'gate-cmp-done',
+            label: 'Pendapatan & HPP tercatat di Keuangan',
+            satisfied: paid,
+            detail: 'Transaksi selesai dan tercatat pada buku kas',
+          },
+        ],
+        waActions: [
+          {
+            id: 'wa-cmp-inv',
+            label: 'Kirim Salinan Invoice',
+            partyType: 'CUSTOMER',
+            intent: 'KIRIM_INVOICE',
+            description: 'Kirim ulang invoice resmi jika dibutuhkan pelanggan.',
+          },
+          {
+            id: 'wa-cmp-stock',
+            label: 'Kirim Update Stok Produk',
+            partyType: 'CUSTOMER',
+            intent: 'KIRIM_STATUS_STOK',
+            description: 'Informasikan ketersediaan stok terbaru untuk repeat order.',
+          },
+        ],
+        workflowSteps,
+        audits,
+        autoPassingKeys,
+        paymentEvaluation,
+        canAdvancePrimary: false,
+        primaryNextStatus: null,
+        allowedNextStatuses,
+        blockReason: null,
+      };
+    }
+
+    default: {
+      // CANCELLED | FAILED DELIVERY | RETURNED | REFUNDED | DISPUTED
+      const hasCoord = logs.some((l) => l.stage === stage);
+
+      const workflowSteps: StageWorkflowStep[] = [
+        {
+          id: 'step-exc-coord',
+          stepNumber: 1,
+          title: 'Koordinasi Penyelesaian Kendala via WhatsApp',
+          description: hasCoord
+            ? 'Riwayat koordinasi kendala dengan pembeli/supplier telah tercatat pada tahap ini.'
+            : 'Hubungi pembeli (penjadwalan ulang / refund) dan supplier (retur / klaim) langsung melalui WhatsApp.',
+          status: hasCoord ? 'done' : 'pending',
+          statusLabel: hasCoord ? 'Terkoordinasi' : 'Perlu Koordinasi',
+          controlType: 'EXCEPTION_COORDINATION',
+          requiredForNextStage: false,
+        },
+        {
+          id: 'step-exc-next',
+          stepNumber: 2,
+          title: 'Tindak Lanjut Status Akhir Pesanan',
+          description:
+            allowedNextStatuses.length > 0
+              ? 'Pilih tindakan lanjutan yang sesuai setelah koordinasi selesai.'
+              : 'Status ini bersifat final. Tidak ada transisi status lanjutan.',
+          status: allowedNextStatuses.length > 0 ? 'pending' : 'done',
+          statusLabel: allowedNextStatuses.length > 0 ? 'Pilih Tindak Lanjut' : 'Final',
+          controlType: 'ADVANCE_STAGE',
+          requiredForNextStage: false,
+        },
+      ];
+
+      return {
+        stage,
+        stageLabel,
+        ownerRole,
+        slaTarget: 'Penanganan kendala < 12 jam',
+        controlObjective:
+          'Koordinasikan penyelesaian kendala dengan pembeli dan supplier melalui WhatsApp, lalu tentukan status akhir.',
+        gates: [
+          {
+            id: 'gate-exc-log',
+            label: 'Koordinasi kendala tercatat',
+            satisfied: hasCoord,
+            detail: 'Hubungi pembeli atau supplier untuk penyelesaian kasus',
+          },
+        ],
+        waActions: [
+          {
+            id: 'wa-exc-buyer',
+            label: 'Hubungi Pembeli (WA)',
+            partyType: 'CUSTOMER',
+            intent: 'KIRIM_STATUS_PESANAN',
+            description: 'Informasikan tindak lanjut kendala, pengiriman ulang, atau refund.',
+          },
+          {
+            id: 'wa-exc-sup',
+            label: 'Koordinasi Supplier (WA)',
+            partyType: 'SUPPLIER',
+            intent: 'TANYA_STATUS_PROSES',
+            description: 'Laporkan retur / kendala pengiriman ke supplier terkait.',
+          },
+        ],
+        workflowSteps,
+        audits,
+        autoPassingKeys,
+        paymentEvaluation,
+        canAdvancePrimary: stage === 'FAILED DELIVERY',
+        primaryNextStatus: stage === 'FAILED DELIVERY' ? 'SHIPPED' : null,
+        allowedNextStatuses,
+        blockReason: null,
+      };
+    }
+  }
+}

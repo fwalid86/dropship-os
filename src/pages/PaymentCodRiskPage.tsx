@@ -6,6 +6,7 @@ import {
   ClipboardCopy,
   GitBranch,
   ListChecks,
+  MessageCircle,
   Play,
   Plus,
   Search,
@@ -22,6 +23,7 @@ import {
   OrderPaymentMethod,
 } from '../types/domain';
 import { formatDateID, formatIDR, formatPercent, ORDER_STATUS_META } from '../utils/formatters';
+import { formatCustomerSegmentLabel, formatPaymentStatusLabel } from '../utils/processFlow';
 import {
   calculateCodPortfolioMetrics,
   COD_RISK_LEVEL_META,
@@ -40,6 +42,10 @@ import {
   planBatchPaymentAutomation,
   VerificationProcessKey,
 } from '../utils/paymentValidationAutomation';
+import {
+  WhatsAppQuickLaunchContext,
+  WhatsAppQuickModal,
+} from '../components/communication/WhatsAppQuickModal';
 import { PaymentCodFlowDiagram } from '../components/orders/PaymentCodFlowDiagram';
 import { ProcessVerificationWorkbench } from '../components/orders/ProcessVerificationWorkbench';
 import {
@@ -52,7 +58,13 @@ import {
 } from '../components/ui/Primitives';
 
 type PageTab = 'flowchart' | 'process-verify' | 'queue' | 'simulator' | 'sop';
-type QueueFilter = 'NEEDS_ACTION' | 'COD_HIGH' | 'COD_MEDIUM' | 'MANUAL_TRANSFER' | 'ALL';
+type QueueFilter =
+  | 'NEEDS_ACTION'
+  | 'COD_HIGH'
+  | 'COD_MEDIUM'
+  | 'MANUAL_TRANSFER'
+  | 'COD_SETTLEMENT'
+  | 'ALL';
 
 export function PaymentCodRiskPage() {
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
@@ -71,7 +83,8 @@ export function PaymentCodRiskPage() {
   const setQuickCreateOrderOpen = useAppStore((s) => s.setQuickCreateOrderOpen);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [tab, setTab] = useState<PageTab>('flowchart');
+  const [tab, setTab] = useState<PageTab>('queue');
+  const [showAutomationRules, setShowAutomationRules] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<FlowNodeId>('cod_scoring');
   const [activeProcessKey, setActiveProcessKey] = useState<VerificationProcessKey>('manual_mutation');
   const [tracedOrderId, setTracedOrderId] = useState<string>('');
@@ -80,6 +93,7 @@ export function PaymentCodRiskPage() {
   const [auditOrderId, setAuditOrderId] = useState<string | null>(null);
   const [dpDraft, setDpDraft] = useState<number>(50_000);
   const [paymentRefDraft, setPaymentRefDraft] = useState('');
+  const [waModalCtx, setWaModalCtx] = useState<WhatsAppQuickLaunchContext | null>(null);
 
   // Simulator state
   const [simMethod, setSimMethod] = useState<OrderPaymentMethod>('COD');
@@ -180,27 +194,48 @@ export function PaymentCodRiskPage() {
     [bizOrders, evaluationMap, selectedNodeId]
   );
 
+  const prePoValidationCount = useMemo(
+    () =>
+      bizOrders.filter((o) => {
+        if (o.fulfillmentStatus === 'VERIFICATION') return true;
+        if (o.fulfillmentStatus === 'NEW') {
+          return o.paymentMethod === 'COD' ? !o.codVerifiedAt : o.paymentStatus !== 'PAID';
+        }
+        return false;
+      }).length,
+    [bizOrders]
+  );
+
   const filteredQueueOrders = useMemo(() => {
     const q = search.trim().toLowerCase();
     return bizOrders
       .filter((o) => {
         const ev = evaluationMap.get(o.id);
         if (!ev) return false;
-        const isClosed =
-          o.fulfillmentStatus === 'COMPLETED' ||
-          o.fulfillmentStatus === 'DELIVERED' ||
-          o.fulfillmentStatus === 'CANCELLED' ||
-          o.fulfillmentStatus === 'REFUNDED' ||
-          o.fulfillmentStatus === 'RETURNED';
+        const isPrePoStage = o.fulfillmentStatus === 'NEW' || o.fulfillmentStatus === 'VERIFICATION';
 
         if (queueFilter === 'NEEDS_ACTION') {
-          if (isClosed || o.paymentStatus === 'PAID') return false;
+          const needsVal =
+            o.fulfillmentStatus === 'VERIFICATION' ||
+            (o.fulfillmentStatus === 'NEW' &&
+              (o.paymentMethod === 'COD' ? !o.codVerifiedAt : o.paymentStatus !== 'PAID'));
+          if (!needsVal) return false;
         } else if (queueFilter === 'COD_HIGH') {
-          if (ev.paymentMethod !== 'COD' || ev.riskLevel !== 'HIGH') return false;
+          if (!isPrePoStage || ev.paymentMethod !== 'COD' || ev.riskLevel !== 'HIGH') return false;
         } else if (queueFilter === 'COD_MEDIUM') {
-          if (ev.paymentMethod !== 'COD' || ev.riskLevel !== 'MEDIUM') return false;
+          if (!isPrePoStage || ev.paymentMethod !== 'COD' || ev.riskLevel !== 'MEDIUM') return false;
         } else if (queueFilter === 'MANUAL_TRANSFER') {
-          if (ev.paymentMethod !== 'TRANSFER_BANK') return false;
+          if (ev.paymentMethod !== 'TRANSFER_BANK' || o.paymentStatus === 'PAID') return false;
+        } else if (queueFilter === 'COD_SETTLEMENT') {
+          if (
+            ev.paymentMethod !== 'COD' ||
+            o.paymentStatus === 'PAID' ||
+            (o.fulfillmentStatus !== 'SHIPPED' &&
+              o.fulfillmentStatus !== 'DELIVERED' &&
+              o.fulfillmentStatus !== 'FAILED DELIVERY')
+          ) {
+            return false;
+          }
         }
 
         if (!q) return true;
@@ -333,17 +368,16 @@ export function PaymentCodRiskPage() {
       <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-            Alur Validasi Pembayaran & Risiko COD
+            2. Cek Pembayaran &amp; Risiko COD
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Standar keputusan pembayaran sebelum rilis Purchase Order: rekonsiliasi mutasi non-COD, skoring 6 faktor risiko COD, dan mitigasi RTS.
+            Pastikan pembayaran non-COD sudah masuk atau pembeli COD aman sebelum pesanan diteruskan untuk membuat PO ke supplier.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <Button variant="secondary" size="sm" onClick={() => setTab('simulator')}>
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>Simulasi Skor COD</span>
+          <Button variant="secondary" size="sm" onClick={() => setActivePage('fulfillment')}>
+            <span>Lanjut ke 3. Pesan ke Supplier (PO)</span>
           </Button>
           <Button size="sm" onClick={() => setQuickCreateOrderOpen(true)}>
             <Plus className="w-3.5 h-3.5" />
@@ -408,98 +442,109 @@ export function PaymentCodRiskPage() {
         </Surface>
       </div>
 
-      {/* Automation Engine Control Strip */}
-      <Surface className="p-4 space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex items-start gap-2.5">
-            <Bot className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-            <div>
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Otomasi Validasi Pembayaran & Penjaga Risiko COD
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Jalankan aturan otomatis saat pesanan masuk atau secara batch untuk meloloskan pembayaran terverifikasi dan menahan COD berisiko tinggi.
+      {/* Automation Engine Control Strip (Compact by default) */}
+      <Surface className="p-3.5 space-y-2.5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Bot className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Pengecekan Otomatis Pembayaran &amp; Filter COD
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                Loloskan otomatis order prepaid lunas &amp; COD risiko rendah, sambil menahan COD risiko tinggi.
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs cursor-pointer">
+            <label className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs cursor-pointer">
               <input
                 type="checkbox"
                 checked={paymentAutomation.enabledOnOrderCreate}
                 onChange={(e) =>
                   updatePaymentAutomationConfig({ enabledOnOrderCreate: e.target.checked })
                 }
-                className="w-4 h-4 rounded border-slate-300 text-blue-600"
+                className="w-3.5 h-3.5 rounded border-slate-300 text-blue-600"
               />
-              <span>Auto-Pilot Order Baru</span>
+              <span>Otomatis Saat Order Masuk</span>
             </label>
+            <Button
+              size="sm"
+              variant="secondary"
+              aria-expanded={showAutomationRules}
+              onClick={() => setShowAutomationRules((v) => !v)}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>{showAutomationRules ? 'Tutup Aturan' : 'Atur Aturan'}</span>
+            </Button>
             <Button
               size="sm"
               onClick={() => runPaymentAutomationBatch()}
               disabled={plannedAutomationCount === 0}
             >
               <Play className="w-3.5 h-3.5" />
-              <span>Jalankan Otomasi Sekarang ({plannedAutomationCount})</span>
+              <span>Jalankan Otomasi ({plannedAutomationCount})</span>
             </Button>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 text-xs pt-1 border-t border-slate-100 dark:border-slate-800">
-          <label className="flex items-center gap-2 cursor-pointer py-1">
-            <input
-              type="checkbox"
-              checked={paymentAutomation.autoVerifyPaidPrepaid}
-              onChange={(e) =>
-                updatePaymentAutomationConfig({ autoVerifyPaidPrepaid: e.target.checked })
-              }
-              className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
-            />
-            <span className="text-slate-700 dark:text-slate-300">
-              Auto-rilis Escrow / VA / QRIS PAID
-            </span>
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer py-1">
-            <input
-              type="checkbox"
-              checked={paymentAutomation.autoApproveLowRiskCod}
-              onChange={(e) =>
-                updatePaymentAutomationConfig({ autoApproveLowRiskCod: e.target.checked })
-              }
-              className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
-            />
-            <span className="text-slate-700 dark:text-slate-300">
-              Auto-approve COD Rendah (0–29)
-            </span>
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer py-1">
-            <input
-              type="checkbox"
-              checked={paymentAutomation.autoHoldHighRiskCod}
-              onChange={(e) =>
-                updatePaymentAutomationConfig({ autoHoldHighRiskCod: e.target.checked })
-              }
-              className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
-            />
-            <span className="text-slate-700 dark:text-slate-300">
-              Blokir otomatis COD Tinggi (≥ 60)
-            </span>
-          </label>
-          <label className="flex items-center gap-2 cursor-pointer py-1">
-            <input
-              type="checkbox"
-              checked={paymentAutomation.autoCancelExpiredHold24h}
-              onChange={(e) =>
-                updatePaymentAutomationConfig({ autoCancelExpiredHold24h: e.target.checked })
-              }
-              className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
-            />
-            <span className="text-slate-700 dark:text-slate-300">
-              Batal aman pending &gt; 24 jam
-            </span>
-          </label>
-        </div>
+        {showAutomationRules && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2 text-xs pt-2 border-t border-slate-100 dark:border-slate-800">
+            <label className="flex items-center gap-2 cursor-pointer py-1">
+              <input
+                type="checkbox"
+                checked={paymentAutomation.autoVerifyPaidPrepaid}
+                onChange={(e) =>
+                  updatePaymentAutomationConfig({ autoVerifyPaidPrepaid: e.target.checked })
+                }
+                className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
+              />
+              <span className="text-slate-700 dark:text-slate-300">
+                Loloskan otomatis Escrow / VA / QRIS lunas
+              </span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer py-1">
+              <input
+                type="checkbox"
+                checked={paymentAutomation.autoApproveLowRiskCod}
+                onChange={(e) =>
+                  updatePaymentAutomationConfig({ autoApproveLowRiskCod: e.target.checked })
+                }
+                className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
+              />
+              <span className="text-slate-700 dark:text-slate-300">
+                Setujui otomatis COD risiko rendah (0–29)
+              </span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer py-1">
+              <input
+                type="checkbox"
+                checked={paymentAutomation.autoHoldHighRiskCod}
+                onChange={(e) =>
+                  updatePaymentAutomationConfig({ autoHoldHighRiskCod: e.target.checked })
+                }
+                className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
+              />
+              <span className="text-slate-700 dark:text-slate-300">
+                Tahan otomatis COD risiko tinggi (≥ 60)
+              </span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer py-1">
+              <input
+                type="checkbox"
+                checked={paymentAutomation.autoCancelExpiredHold24h}
+                onChange={(e) =>
+                  updatePaymentAutomationConfig({ autoCancelExpiredHold24h: e.target.checked })
+                }
+                className="w-4 h-4 rounded border-slate-300 text-blue-600 shrink-0"
+              />
+              <span className="text-slate-700 dark:text-slate-300">
+                Batalkan aman order belum bayar &gt; 24 jam
+              </span>
+            </label>
+          </div>
+        )}
 
         {bizAutoLogs.length > 0 && (
           <div
@@ -511,7 +556,7 @@ export function PaymentCodRiskPage() {
                 Eksekusi Terakhir ({formatDateID(bizAutoLogs[0].timestamp, true)}):
               </span>{' '}
               {bizAutoLogs[0].processedCount} order diproses ·{' '}
-              {bizAutoLogs[0].autoReleasedCount} Prepaid lolos ·{' '}
+              {bizAutoLogs[0].autoReleasedCount} Lunas otomatis ·{' '}
               {bizAutoLogs[0].codAutoApprovedCount} COD rendah disetujui ·{' '}
               {bizAutoLogs[0].highRiskHeldCount} COD tinggi ditahan
               {bizAutoLogs[0].expiredCancelledCount > 0
@@ -533,11 +578,11 @@ export function PaymentCodRiskPage() {
       >
         {(
           [
-            ['flowchart', 'Diagram Alur Proses', GitBranch],
-            ['process-verify', 'Verifikasi per Proses', ShieldCheck],
-            ['queue', `Antrean Validasi (${metrics.pendingValidationCount})`, ListChecks],
-            ['simulator', 'Simulator Risiko COD', SlidersHorizontal],
-            ['sop', 'Matriks SOP & Aturan', ShieldCheck],
+            ['queue', `1. Antrean Perlu Validasi (${prePoValidationCount})`, ListChecks],
+            ['process-verify', '2. Meja Cek per Jalur', ShieldCheck],
+            ['flowchart', '3. Peta Alur SOP', GitBranch],
+            ['simulator', '4. Simulasi Risiko COD', SlidersHorizontal],
+            ['sop', '5. Panduan Keputusan', ShieldCheck],
           ] as const
         ).map(([key, label, Icon]) => (
           <button
@@ -614,7 +659,7 @@ export function PaymentCodRiskPage() {
                   </div>
                   <div className="text-slate-500 dark:text-slate-400">
                     Metode: {PAYMENT_METHOD_META[tracedEval.paymentMethod].label} · Status Bayar:{' '}
-                    {tracedOrder.paymentStatus} · Rekomendasi:{' '}
+                    {formatPaymentStatusLabel(tracedOrder.paymentStatus)} · Rekomendasi:{' '}
                     <span className="font-medium text-slate-800 dark:text-slate-200">
                       {tracedEval.recommendedActionLabel}
                     </span>
@@ -788,6 +833,19 @@ export function PaymentCodRiskPage() {
           onAdvanceOrderStatus={advanceOrderStatus}
           onRunProcessAutomation={(procKey) => runPaymentAutomationBatch(procKey)}
           onCopyScript={copyScript}
+          onSendWa={(ord, intent, scriptText) => {
+            const cust = customerMap.get(ord.customerId);
+            setWaModalCtx({
+              partyType: 'CUSTOMER',
+              partyId: cust?.id || ord.customerId,
+              partyName: cust?.name || ord.customerName,
+              phone: cust?.whatsapp || cust?.phone || '',
+              intent,
+              orderId: ord.id,
+              initialMessage: scriptText,
+              markWaVerification: intent === 'KONFIRMASI_COD' ? 'COD_CONFIRM' : undefined,
+            });
+          }}
           onOpenFullAudit={openAuditModal}
         />
       )}
@@ -810,10 +868,11 @@ export function PaymentCodRiskPage() {
               <div className="flex flex-wrap items-center gap-1">
                 {(
                   [
-                    ['NEEDS_ACTION', 'Perlu Validasi'],
+                    ['NEEDS_ACTION', `Perlu Validasi (${prePoValidationCount})`],
                     ['COD_HIGH', 'COD Risiko Tinggi'],
                     ['COD_MEDIUM', 'COD Risiko Sedang'],
                     ['MANUAL_TRANSFER', 'Transfer Manual'],
+                    ['COD_SETTLEMENT', 'COD Menunggu Cair'],
                     ['ALL', 'Semua Pesanan'],
                   ] as const
                 ).map(([key, label]) => (
@@ -890,7 +949,7 @@ export function PaymentCodRiskPage() {
                               {o.customerName}
                             </div>
                             <div className="text-[11px] text-slate-400">
-                              Segmen {cust?.segment || 'NEW'} · {o.shippingProvider}
+                              {formatCustomerSegmentLabel(cust?.segment)} · {o.shippingProvider}
                             </div>
                           </td>
                           <td className="py-2.5 px-3">
@@ -898,7 +957,7 @@ export function PaymentCodRiskPage() {
                               {PAYMENT_METHOD_META[ev.paymentMethod].label}
                             </div>
                             <div className="text-[11px] font-mono text-slate-500">
-                              {o.paymentStatus}
+                              {formatPaymentStatusLabel(o.paymentStatus)}
                               {o.codVerifiedAt ? ' · WA Terkonfirmasi' : ''}
                               {o.downPaymentAmount ? ` · DP ${formatIDR(o.downPaymentAmount)}` : ''}
                             </div>
@@ -920,8 +979,8 @@ export function PaymentCodRiskPage() {
                               ? formatIDR(ev.estimatedTotalRtsExposure)
                               : '-'}
                           </td>
-                          <td className="py-2.5 px-3 max-w-[220px]">
-                            <div className="truncate font-medium text-slate-800 dark:text-slate-200">
+                          <td className="py-2.5 px-3 min-w-[190px]">
+                            <div className="font-medium text-slate-800 dark:text-slate-200 leading-snug">
                               {ev.recommendedActionLabel}
                             </div>
                           </td>
@@ -1034,10 +1093,10 @@ export function PaymentCodRiskPage() {
                   onChange={(e) => setSimSegment(e.target.value as Customer['segment'])}
                   className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                 >
-                  <option value="VIP">VIP (Loyal)</option>
-                  <option value="REPEAT">REPEAT (Pernah Sukses)</option>
-                  <option value="NEW">NEW (Pembeli Baru)</option>
-                  <option value="AT_RISK">AT_RISK (Pernah Bermasalah)</option>
+                  <option value="VIP">Pelanggan VIP (Loyal)</option>
+                  <option value="REPEAT">Pelanggan Tetap</option>
+                  <option value="NEW">Pembeli Baru</option>
+                  <option value="AT_RISK">Perlu Perhatian (Pernah Bermasalah)</option>
                 </select>
               </div>
 
@@ -1347,7 +1406,9 @@ export function PaymentCodRiskPage() {
               </div>
               <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                 <div className="text-[11px] text-slate-400">Status Pembayaran</div>
-                <div className="text-sm font-bold font-mono mt-0.5">{auditOrder.paymentStatus}</div>
+                <div className="text-sm font-bold font-mono mt-0.5">
+                  {formatPaymentStatusLabel(auditOrder.paymentStatus)}
+                </div>
               </div>
               <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                 <div className="text-[11px] text-slate-400">Skor Risiko COD</div>
@@ -1425,18 +1486,43 @@ export function PaymentCodRiskPage() {
 
             {/* WA Script */}
             <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-semibold text-slate-900 dark:text-slate-100">
                   Template Pesan Konfirmasi WhatsApp
                 </span>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => copyScript(auditEval.waConfirmationScript)}
-                >
-                  <ClipboardCopy className="w-3.5 h-3.5" />
-                  <span>Salin Skrip WA</span>
-                </Button>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => copyScript(auditEval.waConfirmationScript)}
+                  >
+                    <ClipboardCopy className="w-3.5 h-3.5" />
+                    <span>Salin Skrip WA</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() =>
+                      setWaModalCtx({
+                        partyType: 'CUSTOMER',
+                        partyId: auditCustomer?.id || auditOrder.customerId,
+                        partyName: auditCustomer?.name || auditOrder.customerName,
+                        phone: auditCustomer?.whatsapp || auditCustomer?.phone || '',
+                        intent:
+                          auditEval.paymentMethod === 'COD'
+                            ? 'KONFIRMASI_COD'
+                            : 'MINTA_BUKTI_BAYAR',
+                        orderId: auditOrder.id,
+                        initialMessage: auditEval.waConfirmationScript,
+                        markWaVerification:
+                          auditEval.paymentMethod === 'COD' ? 'COD_CONFIRM' : undefined,
+                      })
+                    }
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    <span>Kirim via WA (Fonnte)</span>
+                  </Button>
+                </div>
               </div>
               <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
                 {auditEval.waConfirmationScript}
@@ -1504,8 +1590,8 @@ export function PaymentCodRiskPage() {
                       <Wallet className="w-3.5 h-3.5" />
                       <span>
                         {auditEval.paymentMethod === 'COD'
-                          ? 'Alihkan ke Lunas (PAID)'
-                          : 'Konfirmasi Lunas (PAID)'}
+                          ? 'Alihkan ke Sudah Lunas'
+                          : 'Konfirmasi Sudah Lunas'}
                       </span>
                     </Button>
                   )}
@@ -1586,6 +1672,12 @@ export function PaymentCodRiskPage() {
           </div>
         )}
       </Modal>
+
+      <WhatsAppQuickModal
+        open={Boolean(waModalCtx)}
+        onClose={() => setWaModalCtx(null)}
+        context={waModalCtx}
+      />
     </div>
   );
 }

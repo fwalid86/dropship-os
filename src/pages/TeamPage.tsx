@@ -3,6 +3,10 @@ import { Plus } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { NavPage, TeamTask } from '../types/domain';
 import { formatDateID } from '../utils/formatters';
+import {
+  formatPriorityLabel,
+  formatTeamMemberStatusLabel,
+} from '../utils/processFlow';
 import { Button, Modal, SectionHeader, Surface } from '../components/ui/Primitives';
 
 export function TeamPage() {
@@ -73,7 +77,9 @@ export function TeamPage() {
           <Surface key={m.id} className="p-4">
             <div className="flex items-center justify-between">
               <div className="font-semibold text-sm">{m.name}</div>
-              <span className="text-[11px] font-mono text-slate-400">{m.status}</span>
+              <span className="text-[11px] text-slate-400">
+                {formatTeamMemberStatusLabel(m.status)}
+              </span>
             </div>
             <div className="text-xs text-blue-600 dark:text-blue-400 mt-0.5">{m.role}</div>
             <div className="text-[11px] text-slate-400 mt-2">{m.email}</div>
@@ -93,7 +99,7 @@ export function TeamPage() {
                   <div className="font-semibold text-sm">{t.title}</div>
                   <div className="text-slate-500">{t.description}</div>
                   <div className="text-[11px] text-slate-400 font-mono">
-                    PIC: {t.assigneeName} · Prioritas {t.priority} · Tenggat {t.dueDate}
+                    PIC: {t.assigneeName} · {formatPriorityLabel(t.priority)} · Tenggat {t.dueDate}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -110,9 +116,9 @@ export function TeamPage() {
                     aria-label={`Ubah status tugas ${t.title}`}
                     className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                   >
-                    <option value="TODO">TODO</option>
-                    <option value="IN_PROGRESS">IN_PROGRESS</option>
-                    <option value="DONE">DONE</option>
+                    <option value="TODO">Belum Dikerjakan</option>
+                    <option value="IN_PROGRESS">Sedang Dikerjakan</option>
+                    <option value="DONE">Selesai</option>
                   </select>
                 </div>
               </div>
@@ -184,9 +190,9 @@ export function TeamPage() {
                 onChange={(e) => setPriority(e.target.value as TeamTask['priority'])}
                 className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
               >
-                <option value="LOW">LOW</option>
-                <option value="MEDIUM">MEDIUM</option>
-                <option value="HIGH">HIGH</option>
+                <option value="LOW">Prioritas Rendah</option>
+                <option value="MEDIUM">Prioritas Sedang</option>
+                <option value="HIGH">Prioritas Tinggi</option>
               </select>
             </div>
           </div>
@@ -207,10 +213,10 @@ export function TeamPage() {
                 onChange={(e) => setRelatedModule(e.target.value as NavPage)}
                 className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
               >
-                <option value="orders">Pesanan</option>
-                <option value="fulfillment">Fulfillment</option>
-                <option value="products">Produk</option>
-                <option value="finance">Keuangan</option>
+                <option value="orders">1. Pesanan Masuk</option>
+                <option value="fulfillment">3. Pesan ke Supplier (PO)</option>
+                <option value="products">Katalog Produk</option>
+                <option value="finance">Keuangan & Laporan</option>
               </select>
             </div>
           </div>

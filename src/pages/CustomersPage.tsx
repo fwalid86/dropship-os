@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowLeft,
+  MessageCircle,
   Plus,
   Search,
   UserPlus,
@@ -9,6 +10,14 @@ import { useAppStore } from '../stores/useAppStore';
 import { Customer } from '../types/domain';
 import { calculateCustomerLtv } from '../utils/businessLogic';
 import { formatDateID, formatIDR } from '../utils/formatters';
+import {
+  formatCustomerNoteTypeLabel,
+  formatCustomerSegmentLabel,
+} from '../utils/processFlow';
+import {
+  WhatsAppQuickLaunchContext,
+  WhatsAppQuickModal,
+} from '../components/communication/WhatsAppQuickModal';
 import {
   Button,
   EmptyState,
@@ -43,6 +52,7 @@ export function CustomersPage() {
 
   const [noteInput, setNoteInput] = useState('');
   const [noteType, setNoteType] = useState<'NOTE' | 'COMPLAINT' | 'FOLLOW_UP'>('NOTE');
+  const [waModalCtx, setWaModalCtx] = useState<WhatsAppQuickLaunchContext | null>(null);
 
   const bizCustomers = useMemo(
     () => customers.filter((c) => c.businessId === activeBusinessId),
@@ -108,17 +118,55 @@ export function CustomersPage() {
 
     return (
       <div className="space-y-5">
-        <div className="flex items-center gap-3">
-          <Button variant="secondary" size="sm" onClick={() => setSelectedCustomerId(null)}>
-            <ArrowLeft className="w-3.5 h-3.5" />
-            <span>Kembali</span>
-          </Button>
-          <div>
-            <h1 className="text-xl font-bold">{activeCustomer.name}</h1>
-            <p className="text-xs text-slate-500">
-              Segmen {activeCustomer.segment} · {activeCustomer.city} ·{' '}
-              {activeCustomer.tags.join(' / ')}
-            </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Button variant="secondary" size="sm" onClick={() => setSelectedCustomerId(null)}>
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Kembali</span>
+            </Button>
+            <div>
+              <h1 className="text-xl font-bold">{activeCustomer.name}</h1>
+              <p className="text-xs text-slate-500">
+                {formatCustomerSegmentLabel(activeCustomer.segment)} · {activeCustomer.city} ·{' '}
+                {activeCustomer.tags.join(' / ')}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() =>
+                setWaModalCtx({
+                  partyType: 'CUSTOMER',
+                  partyId: activeCustomer.id,
+                  partyName: activeCustomer.name,
+                  phone: activeCustomer.whatsapp || activeCustomer.phone,
+                  intent: 'KIRIM_STATUS_PESANAN',
+                  orderId: custOrders[0]?.id,
+                })
+              }
+            >
+              <MessageCircle className="w-3.5 h-3.5 text-emerald-500" />
+              <span>Kirim Status Pesanan (WA)</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() =>
+                setWaModalCtx({
+                  partyType: 'CUSTOMER',
+                  partyId: activeCustomer.id,
+                  partyName: activeCustomer.name,
+                  phone: activeCustomer.whatsapp || activeCustomer.phone,
+                  intent: 'KIRIM_STATUS_STOK',
+                  orderId: custOrders[0]?.id,
+                })
+              }
+            >
+              <span>Kirim Status Stok (WA)</span>
+            </Button>
           </div>
         </div>
 
@@ -182,7 +230,7 @@ export function CustomersPage() {
                 >
                   <option value="NOTE">Catatan</option>
                   <option value="COMPLAINT">Komplain</option>
-                  <option value="FOLLOW_UP">Follow-Up</option>
+                  <option value="FOLLOW_UP">Tindak Lanjut</option>
                 </select>
                 <input
                   type="text"
@@ -209,7 +257,7 @@ export function CustomersPage() {
                     className="p-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
                   >
                     <div className="font-semibold">
-                      {n.type} · {n.author}
+                      {formatCustomerNoteTypeLabel(n.type)} · {n.author}
                     </div>
                     <div className="text-slate-600 dark:text-slate-300 mt-0.5">{n.content}</div>
                   </div>
@@ -247,6 +295,12 @@ export function CustomersPage() {
             </div>
           </Surface>
         </div>
+
+        <WhatsAppQuickModal
+          open={Boolean(waModalCtx)}
+          onClose={() => setWaModalCtx(null)}
+          context={waModalCtx}
+        />
       </div>
     );
   }
@@ -284,10 +338,10 @@ export function CustomersPage() {
           className="px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
         >
           <option value="ALL">Semua Segmen</option>
-          <option value="VIP">VIP</option>
-          <option value="REPEAT">Repeat Buyer</option>
+          <option value="VIP">Pelanggan VIP</option>
+          <option value="REPEAT">Pelanggan Tetap</option>
           <option value="NEW">Pelanggan Baru</option>
-          <option value="AT_RISK">Perlu Follow-Up</option>
+          <option value="AT_RISK">Perlu Perhatian</option>
         </select>
       </Surface>
 
@@ -332,19 +386,41 @@ export function CustomersPage() {
                         <div className="text-[11px] text-slate-400 font-mono">{c.phone}</div>
                       </td>
                       <td className="py-2.5 px-3">{c.city}</td>
-                      <td className="py-2.5 px-3 font-medium">{c.segment}</td>
+                      <td className="py-2.5 px-3 font-medium">
+                        {formatCustomerSegmentLabel(c.segment)}
+                      </td>
                       <td className="py-2.5 px-3 text-right font-mono">{ltv.orderCount}x</td>
                       <td className="py-2.5 px-3 text-right font-mono font-semibold tabular-nums">
                         {formatIDR(ltv.totalSpent)}
                       </td>
-                      <td className="py-2.5 px-4 text-right">
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => setSelectedCustomerId(c.id)}
-                        >
-                          Profil CRM
-                        </Button>
+                      <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              const latestCustOrder = orders.find((o) => o.customerId === c.id);
+                              setWaModalCtx({
+                                partyType: 'CUSTOMER',
+                                partyId: c.id,
+                                partyName: c.name,
+                                phone: c.whatsapp || c.phone,
+                                intent: 'KIRIM_STATUS_PESANAN',
+                                orderId: latestCustOrder?.id,
+                              });
+                            }}
+                          >
+                            <MessageCircle className="w-3.5 h-3.5 text-emerald-500" />
+                            <span>WA</span>
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setSelectedCustomerId(c.id)}
+                          >
+                            Profil CRM
+                          </Button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -403,9 +479,9 @@ export function CustomersPage() {
                 className="w-full px-3 py-2 text-sm rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
               >
                 <option value="NEW">Pelanggan Baru</option>
-                <option value="REPEAT">Repeat Buyer</option>
-                <option value="VIP">VIP</option>
-                <option value="AT_RISK">Perlu Follow-Up</option>
+                <option value="REPEAT">Pelanggan Tetap</option>
+                <option value="VIP">Pelanggan VIP</option>
+                <option value="AT_RISK">Perlu Perhatian</option>
               </select>
             </div>
           </div>
@@ -446,6 +522,12 @@ export function CustomersPage() {
           </div>
         </form>
       </Modal>
+
+      <WhatsAppQuickModal
+        open={Boolean(waModalCtx)}
+        onClose={() => setWaModalCtx(null)}
+        context={waModalCtx}
+      />
     </div>
   );
 }

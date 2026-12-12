@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   countCompletedVerificationChecks,
   evaluateOrderVerificationChecks,
+  executeOrderVerificationProcess,
   getAutoPassingCheckKeys,
   isVerificationChecklistComplete,
+  syncChecklistFromEvidence,
 } from './verificationChecklist';
 import type { Customer, Order, Product, Supplier } from '../types/domain';
 
@@ -204,4 +206,80 @@ test('countCompletedVerificationChecks and isVerificationChecklistComplete track
     }),
     true
   );
+});
+
+test('syncChecklistFromEvidence never checks items without verified process execution proof', () => {
+  const order = makeOrder({
+    verificationChecklist: { payment: true, margin: true }, // unverified raw flags
+    verificationEvidence: undefined,
+  });
+  const audits = evaluateOrderVerificationChecks({
+    order,
+    allBusinessOrders: [order],
+    customer: customerOk,
+    suppliers: [supplierOk],
+    products: [productOk],
+  });
+
+  const synced = syncChecklistFromEvidence({ order, audits });
+  assert.equal(countCompletedVerificationChecks(synced), 0);
+});
+
+test('executeOrderVerificationProcess auto-checks only genuinely passing processes and rejects failing ones', () => {
+  const unpaidOrder = makeOrder({
+    paymentStatus: 'PENDING',
+    paymentMethod: 'TRANSFER_BANK',
+  });
+  const res = executeOrderVerificationProcess({
+    order: unpaidOrder,
+    targetKey: 'ALL_ELIGIBLE',
+    actorName: 'Admin',
+    allBusinessOrders: [unpaidOrder],
+    customer: customerOk,
+    suppliers: [supplierOk],
+    products: [productOk],
+  });
+
+  assert.equal(res.verificationChecklist.payment, false);
+  assert.equal(res.verificationChecklist.duplicate_customer, true);
+  assert.equal(res.verificationChecklist.address_courier, true);
+  assert.equal(res.verificationChecklist.supplier_stock, true);
+  assert.equal(res.verificationChecklist.margin, true);
+  assert.equal(res.rejectedKeys.length, 1);
+  assert.equal(res.rejectedKeys[0].key, 'payment');
+});
+
+test('executeOrderVerificationProcess accepts WhatsApp supplier stock confirmation proof', () => {
+  const lowCatalogOrder = makeOrder({
+    items: [
+      {
+        id: 'oi-1',
+        productId: 'prod-1',
+        productName: 'Lampu Meja Minimalis',
+        variantId: 'var-1',
+        variantName: 'Putih',
+        sku: 'LM-01',
+        quantity: 25,
+        sellingPrice: 150_000,
+        purchaseCost: 80_000,
+        supplierId: 'sup-1',
+      },
+    ],
+  });
+
+  const res = executeOrderVerificationProcess({
+    order: lowCatalogOrder,
+    targetKey: 'supplier_stock',
+    actorName: 'Admin',
+    allBusinessOrders: [lowCatalogOrder],
+    customer: customerOk,
+    suppliers: [supplierOk],
+    products: [productOk],
+    explicitMethod: 'WA_SUPPLIER_STOCK',
+    explicitEvidenceRef: 'WA-FNT-9001',
+    explicitSummary: 'Supplier balas READY 30 unit via Fonnte',
+  });
+
+  assert.equal(res.verificationChecklist.supplier_stock, true);
+  assert.equal(res.verificationEvidence.supplier_stock?.evidenceRef, 'WA-FNT-9001');
 });
