@@ -210,6 +210,8 @@ export function formatContentStatusLabel(status: ContentCalendarItem['status']):
       return 'Terjadwal';
     case 'PUBLISHED':
       return 'Sudah Tayang';
+    case 'FAILED':
+      return 'Gagal Tayang';
     default:
       return status;
   }
@@ -480,10 +482,10 @@ export function getOrderNextGuidance(order: Order, hasLinkedPo: boolean): OrderN
         stepLabel: 'Tahap 1/8: Audit Pra-PO & Validasi Bayar/COD',
         title:
           order.paymentMethod === 'COD'
-            ? 'Audit stok, alamat, duplikat & margin, lalu konfirmasi COD'
-            : 'Audit stok, alamat, duplikat & margin sebelum verifikasi bayar',
+            ? 'Audit duplikat, alamat, stok supplier & margin, lalu konfirmasi COD'
+            : 'Audit duplikat, alamat, stok supplier & margin sebelum verifikasi bayar',
         description:
-          'Proses berurutan: cek stok supplier, alamat & ongkir RajaOngkir, duplikat pelanggan, margin bersih, kirim invoice ke pembeli, lalu validasi pembayaran/COD.',
+          'Proses berurutan: audit duplikat & riwayat pelanggan, alamat & ongkir RajaOngkir, verifikasi stok & siap supplier, margin bersih, kirim invoice ke pembeli, lalu validasi pembayaran/COD.',
         actionLabel: 'Selesaikan di Cek Bayar & COD',
         targetPage: 'payment-validation',
         tone: 'warning',

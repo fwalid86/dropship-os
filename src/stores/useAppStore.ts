@@ -22,6 +22,9 @@ import {
   DropshipStateData,
   FinanceTransaction,
   ForwardedMessageOrigin,
+  MarketingApiLog,
+  MarketingApiProviderId,
+  MarketingConnectionSummary,
   MarketplaceConnectionSummary,
   MarketplaceInboundOrderPayload,
   MarketplaceOrderQueueItem,
@@ -55,6 +58,7 @@ import {
   WaybillTrackingResult,
   WhatsAppProviderId,
   WorldConfiguration,
+  SocialPublishPlatform,
 } from '../types/domain';
 import {
   calculateLevelFromXp,
@@ -109,6 +113,15 @@ import {
   MARKETPLACE_PROVIDER_META,
   matchMarketplaceOrderItems,
 } from '../utils/marketplaceSync';
+import {
+  createRemoteMarketingCampaignApi,
+  fetchMarketingStatuses,
+  mapChannelToMarketingProvider,
+  mapSocialPlatformToMarketingProvider,
+  mutateRemoteMarketingCampaignApi,
+  publishSocialContentViaApi,
+  syncMarketingMetricsApi,
+} from '../utils/marketingApiClient';
 
 interface AppUiState {
   activePage: NavPage;
@@ -148,6 +161,7 @@ interface AppUiState {
     updatedAt?: string;
   } | null;
   marketplaceConnections: MarketplaceConnectionSummary[];
+  marketingConnections: MarketingConnectionSummary[];
 }
 
 interface AppStore extends DropshipStateData, AppUiState {
@@ -258,6 +272,18 @@ interface AppStore extends DropshipStateData, AppUiState {
     applyToOrderShipping?: boolean
   ) => void;
   switchOrderSupplier: (orderId: string, newSupplierId: string) => boolean;
+  updateOrderMarginEconomics: (
+    orderId: string,
+    patch: {
+      discount?: number;
+      shippingFeeCharged?: number;
+      marketplaceFee?: number;
+      adCostAttributed?: number;
+      itemPurchaseCosts?: Record<string, number>;
+      itemSellingPrices?: Record<string, number>;
+      remediationNote?: string;
+    }
+  ) => boolean;
   confirmOrderInvoiceSent: (orderId: string, note?: string) => boolean;
   confirmCustomerPaymentClaim: (orderId: string, approved: boolean, note?: string) => boolean;
   recordOrderRtsReturn: (orderId: string, input: RtsResolutionInput) => boolean;
@@ -313,10 +339,34 @@ interface AppStore extends DropshipStateData, AppUiState {
   // Channels
   updateChannel: (id: string, patch: Partial<SalesChannel>) => void;
 
-  // Marketing
+  // Marketing & Ads/Social API
   addCampaign: (input: Omit<Campaign, 'id' | 'businessId'>) => void;
   toggleCampaignStatus: (id: string) => void;
   addContentItem: (input: Omit<ContentCalendarItem, 'id' | 'businessId'>) => void;
+  setMarketingConnections: (connections: MarketingConnectionSummary[]) => void;
+  refreshMarketingStatus: () => Promise<MarketingConnectionSummary[]>;
+  appendMarketingApiLog: (
+    log: Omit<MarketingApiLog, 'id' | 'businessId' | 'timestamp'>
+  ) => void;
+  syncMarketingCampaignMetrics: (
+    providerId?: MarketingApiProviderId
+  ) => Promise<{ ok: boolean; syncedCount: number; detail: string }>;
+  createMarketingCampaignViaApi: (
+    input: Omit<Campaign, 'id' | 'businessId'> & { syncWithApi?: boolean }
+  ) => Promise<Campaign>;
+  mutateMarketingCampaignViaApi: (
+    id: string,
+    patch: { status?: Campaign['status']; budget?: number }
+  ) => Promise<boolean>;
+  publishContentItemViaApi: (input: {
+    contentId?: string;
+    platform: SocialPublishPlatform;
+    title: string;
+    copyText: string;
+    productId: string;
+    contentType: ContentCalendarItem['contentType'];
+    mediaUrl?: string;
+  }) => Promise<{ ok: boolean; itemId: string; detail: string }>;
 
   // Centralized Communication (WhatsApp Fonnte, WA Business Cloud Ready & Multi-Channel)
   replyConversation: (conversationId: string, text: string) => void;
@@ -776,6 +826,7 @@ function persistSlice(state: DropshipStateData): void {
     marketplaceOrderQueue: state.marketplaceOrderQueue ?? [],
     marketplaceSettlements: state.marketplaceSettlements ?? [],
     marketplaceSyncLogs: state.marketplaceSyncLogs ?? [],
+    marketingApiLogs: state.marketingApiLogs ?? [],
   };
   repository.save(dataOnly);
 }
@@ -902,6 +953,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   active3DPulse: null,
   openWaSessionState: null,
   marketplaceConnections: [],
+  marketingConnections: [],
 
   setActivePage: (page) => set({ activePage: page }),
   setSelectedSupplierId: (id) => set({ selectedSupplierId: id }),
@@ -1887,6 +1939,104 @@ export const useAppStore = create<AppStore>((set, get) => ({
       title: `Supplier ${order.orderNumber} Dialihkan`,
       description: `Sekarang menggunakan ${newSup.name}. Silakan kirim cek stok WA atau audit ulang.`,
       variant: 'success',
+    });
+    return true;
+  },
+
+  updateOrderMarginEconomics: (orderId, patch) => {
+    const state = get();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) return false;
+
+    const nowIso = new Date().toISOString();
+    const nextItems = order.items.map((item) => {
+      const nextPurchaseCost =
+        patch.itemPurchaseCosts && patch.itemPurchaseCosts[item.id] !== undefined
+          ? Math.max(0, Math.round(patch.itemPurchaseCosts[item.id]))
+          : item.purchaseCost;
+      const nextSellingPrice =
+        patch.itemSellingPrices && patch.itemSellingPrices[item.id] !== undefined
+          ? Math.max(0, Math.round(patch.itemSellingPrices[item.id]))
+          : item.sellingPrice;
+      return {
+        ...item,
+        purchaseCost: nextPurchaseCost,
+        sellingPrice: nextSellingPrice,
+      };
+    });
+
+    const nextSubtotal = nextItems.reduce(
+      (sum, item) => sum + item.sellingPrice * item.quantity,
+      0
+    );
+    const nextDiscount =
+      patch.discount !== undefined ? Math.max(0, Math.round(patch.discount)) : order.discount;
+    const nextShippingFee =
+      patch.shippingFeeCharged !== undefined
+        ? Math.max(0, Math.round(patch.shippingFeeCharged))
+        : order.shippingFeeCharged;
+    const nextMarketplaceFee =
+      patch.marketplaceFee !== undefined
+        ? Math.max(0, Math.round(patch.marketplaceFee))
+        : order.marketplaceFee;
+    const nextAdCost =
+      patch.adCostAttributed !== undefined
+        ? Math.max(0, Math.round(patch.adCostAttributed))
+        : order.adCostAttributed;
+    const nextTotalOrderValue = Math.max(0, nextSubtotal - nextDiscount + nextShippingFee);
+
+    const nextCogs = nextItems.reduce(
+      (sum, item) => sum + item.purchaseCost * item.quantity,
+      0
+    );
+    const nextNetRevenue = nextSubtotal - nextDiscount;
+    const nextNetProfit = nextNetRevenue - nextCogs - nextMarketplaceFee - nextAdCost;
+    const nextMarginPct = nextNetRevenue > 0 ? (nextNetProfit / nextNetRevenue) * 100 : 0;
+
+    set((s) => {
+      const next = {
+        ...s,
+        orders: s.orders.map((o) => {
+          if (o.id !== orderId) return o;
+          const nextEvidence = { ...(o.verificationEvidence || {}) };
+          delete nextEvidence.margin;
+          const nextResets = { ...(o.wizardStepResets || {}) };
+          delete nextResets['step-ver-margin'];
+          return {
+            ...o,
+            items: nextItems,
+            subtotal: nextSubtotal,
+            discount: nextDiscount,
+            shippingFeeCharged: nextShippingFee,
+            marketplaceFee: nextMarketplaceFee,
+            adCostAttributed: nextAdCost,
+            totalOrderValue: nextTotalOrderValue,
+            verificationEvidence: nextEvidence,
+            verificationChecklist: deriveChecklistFromEvidenceMap(nextEvidence),
+            wizardStepResets: nextResets,
+            operationalLogs: [
+              {
+                id: `op-${Date.now()}-mrgfix`,
+                stage: o.fulfillmentStatus,
+                actionCode: 'MARGIN_REMEDIATION_APPLIED',
+                label: 'Penanggulangan & Penyesuaian Margin',
+                actor: s.player.ownerName,
+                timestamp: nowIso,
+                detail: `${patch.remediationNote ? `${patch.remediationNote} · ` : ''}Estimasi laba baru: ${nextNetProfit >= 0 ? '+' : ''}${formatIDR(nextNetProfit)} (${nextMarginPct.toFixed(1)}%).`,
+              },
+              ...(o.operationalLogs || []),
+            ].slice(0, 30),
+          };
+        }),
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    get().pushToast({
+      title: `Ekonomi Margin ${order.orderNumber} Diperbarui`,
+      description: `Estimasi laba baru: ${nextNetProfit >= 0 ? '+' : ''}${formatIDR(nextNetProfit)} (${nextMarginPct.toFixed(1)}%).`,
+      variant: nextNetProfit > 0 ? 'success' : 'warning',
     });
     return true;
   },
@@ -6908,6 +7058,457 @@ export const useAppStore = create<AppStore>((set, get) => ({
     });
   },
 
+  setMarketingConnections: (connections) => set({ marketingConnections: connections }),
+
+  refreshMarketingStatus: async () => {
+    try {
+      const connections = await fetchMarketingStatuses();
+      set({ marketingConnections: connections });
+      return connections;
+    } catch {
+      return get().marketingConnections;
+    }
+  },
+
+  appendMarketingApiLog: (log) => {
+    const entry: MarketingApiLog = {
+      ...log,
+      id: `mktlog-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      businessId: get().activeBusinessId,
+      timestamp: new Date().toISOString(),
+    };
+    set((s) => {
+      const next = {
+        ...s,
+        marketingApiLogs: [entry, ...(s.marketingApiLogs || [])].slice(0, 100),
+      };
+      persistSlice(next);
+      return next;
+    });
+  },
+
+  syncMarketingCampaignMetrics: async (providerId) => {
+    try {
+      const res = await syncMarketingMetricsApi(providerId);
+      const bizId = get().activeBusinessId;
+      const defaultProductId =
+        get().products.find((p) => p.businessId === bizId)?.id || 'prod-1';
+
+      set((s) => {
+        const nextCampaigns = [...s.campaigns];
+        for (const metric of res.campaigns) {
+          const idx = nextCampaigns.findIndex(
+            (c) =>
+              c.businessId === bizId &&
+              ((c.externalCampaignId &&
+                c.externalCampaignId === metric.externalCampaignId) ||
+                (c.channelType === metric.channelType &&
+                  c.name.trim().toLowerCase() === metric.name.trim().toLowerCase()))
+          );
+          const syncSource: Campaign['syncSource'] =
+            metric.mode === 'LIVE' ? 'API_LIVE' : 'API_SANDBOX';
+          if (idx >= 0) {
+            nextCampaigns[idx] = {
+              ...nextCampaigns[idx],
+              status: metric.status,
+              budget: metric.budget,
+              spent: metric.spent,
+              impressions: metric.impressions,
+              clicks: metric.clicks,
+              conversions: metric.conversions,
+              attributedRevenue: metric.attributedRevenue,
+              providerId: metric.providerId,
+              externalCampaignId: metric.externalCampaignId,
+              syncSource,
+              lastSyncedAt: metric.syncedAt,
+            };
+          } else {
+            nextCampaigns.unshift({
+              id: `cmp-api-${metric.externalCampaignId}`,
+              businessId: bizId,
+              name: metric.name,
+              channelType: metric.channelType,
+              productId: defaultProductId,
+              budget: metric.budget,
+              spent: metric.spent,
+              impressions: metric.impressions,
+              attributedRevenue: metric.attributedRevenue,
+              clicks: metric.clicks,
+              conversions: metric.conversions,
+              status: metric.status,
+              startDate: metric.startDate,
+              endDate: metric.endDate,
+              providerId: metric.providerId,
+              externalCampaignId: metric.externalCampaignId,
+              syncSource,
+              lastSyncedAt: metric.syncedAt,
+            });
+          }
+        }
+        const next = {
+          ...s,
+          campaigns: nextCampaigns,
+        };
+        persistSlice(next);
+        return next;
+      });
+
+      const loggedProvider: MarketingApiProviderId =
+        providerId || res.campaigns[0]?.providerId || 'meta_ads';
+      const loggedMode = res.campaigns[0]?.mode || 'SANDBOX';
+      get().appendMarketingApiLog({
+        provider: loggedProvider,
+        action: 'SYNC_METRICS',
+        mode: loggedMode,
+        ok: true,
+        summary: `Sinkronisasi ${res.campaigns.length} kampanye (${res.detail || 'berhasil'}).`,
+      });
+      await get().refreshMarketingStatus();
+      get().pushToast({
+        title: `Metrik Iklan Disinkronkan (${res.campaigns.length} Kampanye)`,
+        description: res.detail,
+        variant: 'success',
+      });
+      return { ok: true, syncedCount: res.campaigns.length, detail: res.detail };
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal menyinkronkan metrik kampanye.';
+      get().pushToast({
+        title: 'Sinkronisasi Metrik Gagal',
+        description: msg,
+        variant: 'warning',
+      });
+      return { ok: false, syncedCount: 0, detail: msg };
+    }
+  },
+
+  createMarketingCampaignViaApi: async (input) => {
+    const { syncWithApi = true, ...campaignInput } = input;
+    const providerId = mapChannelToMarketingProvider(campaignInput.channelType);
+    const conn = providerId
+      ? get().marketingConnections.find((c) => c.providerId === providerId && c.connected)
+      : undefined;
+
+    if (syncWithApi && providerId && conn) {
+      try {
+        const prod = get().products.find((p) => p.id === campaignInput.productId);
+        const apiRes = await createRemoteMarketingCampaignApi({
+          provider: providerId,
+          name: campaignInput.name,
+          channelType: campaignInput.channelType,
+          budget: campaignInput.budget,
+          productId: campaignInput.productId,
+          productName: prod?.name,
+        });
+        const created: Campaign = {
+          ...campaignInput,
+          id: `cmp-${Date.now()}`,
+          businessId: get().activeBusinessId,
+          providerId,
+          externalCampaignId: apiRes.externalCampaignId,
+          syncSource: apiRes.mode === 'LIVE' ? 'API_LIVE' : 'API_SANDBOX',
+          lastSyncedAt: new Date().toISOString(),
+        };
+        set((s) => {
+          const next = { ...s, campaigns: [created, ...s.campaigns] };
+          persistSlice(next);
+          return next;
+        });
+        get().appendMarketingApiLog({
+          provider: providerId,
+          action: 'CREATE_CAMPAIGN',
+          mode: apiRes.mode,
+          ok: true,
+          summary: `Kampanye "${created.name}" diluncurkan (${apiRes.externalCampaignId}).`,
+        });
+        get().pushToast({
+          title: `Kampanye Terbit di API (${apiRes.mode})`,
+          description: apiRes.detail,
+          variant: 'success',
+        });
+        return created;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Kesalahan API eksternal.';
+        get().appendMarketingApiLog({
+          provider: providerId,
+          action: 'CREATE_CAMPAIGN',
+          mode: conn.mode,
+          ok: false,
+          summary: `Gagal buat kampanye "${campaignInput.name}": ${msg}`,
+        });
+        get().pushToast({
+          title: 'Kampanye Disimpan Lokal (API Gagal)',
+          description: msg,
+          variant: 'warning',
+        });
+      }
+    }
+
+    const localCreated: Campaign = {
+      ...campaignInput,
+      id: `cmp-${Date.now()}`,
+      businessId: get().activeBusinessId,
+      syncSource: 'LOCAL',
+    };
+    set((s) => {
+      const next = { ...s, campaigns: [localCreated, ...s.campaigns] };
+      persistSlice(next);
+      return next;
+    });
+    get().pushToast({
+      title: 'Kampanye Pemasaran Dibuat (Lokal)',
+      description: conn
+        ? 'Disimpan sebagai catatan lokal.'
+        : 'Hubungkan akun di Integrasi -> Ads & Sosmed API untuk push ke platform iklan.',
+      variant: 'success',
+    });
+    return localCreated;
+  },
+
+  mutateMarketingCampaignViaApi: async (id, patch) => {
+    const campaign = get().campaigns.find((c) => c.id === id);
+    if (!campaign) return false;
+    const providerId =
+      campaign.providerId || mapChannelToMarketingProvider(campaign.channelType);
+    const conn = providerId
+      ? get().marketingConnections.find((c) => c.providerId === providerId && c.connected)
+      : undefined;
+
+    const nextStatus =
+      patch.status ||
+      (campaign.status === 'ACTIVE' ? ('PAUSED' as const) : ('ACTIVE' as const));
+    const nextBudget =
+      typeof patch.budget === 'number' && patch.budget >= 50000
+        ? patch.budget
+        : campaign.budget;
+
+    if (providerId && conn && campaign.externalCampaignId) {
+      try {
+        const res = await mutateRemoteMarketingCampaignApi({
+          provider: providerId,
+          externalCampaignId: campaign.externalCampaignId,
+          status: patch.status ? nextStatus : undefined,
+          budget: patch.budget !== undefined ? nextBudget : undefined,
+        });
+        const now = new Date().toISOString();
+        set((s) => {
+          const next = {
+            ...s,
+            campaigns: s.campaigns.map((c) =>
+              c.id === id
+                ? {
+                    ...c,
+                    status: patch.status ? res.status : c.status,
+                    budget: patch.budget !== undefined ? res.budget : c.budget,
+                    lastSyncedAt: now,
+                  }
+                : c
+            ),
+          };
+          persistSlice(next);
+          return next;
+        });
+        get().appendMarketingApiLog({
+          provider: providerId,
+          action: patch.budget !== undefined ? 'UPDATE_BUDGET' : 'TOGGLE_STATUS',
+          mode: res.mode,
+          ok: true,
+          summary: `${campaign.name}: ${res.detail}`,
+        });
+        get().pushToast({
+          title: `Kampanye Diperbarui (${res.mode})`,
+          description: res.detail,
+          variant: 'success',
+        });
+        return true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal memperbarui API.';
+        get().appendMarketingApiLog({
+          provider: providerId,
+          action: patch.budget !== undefined ? 'UPDATE_BUDGET' : 'TOGGLE_STATUS',
+          mode: conn.mode,
+          ok: false,
+          summary: `${campaign.name}: ${msg}`,
+        });
+        get().pushToast({
+          title: 'Pembaruan API Gagal',
+          description: msg,
+          variant: 'error',
+        });
+        return false;
+      }
+    }
+
+    set((s) => {
+      const next = {
+        ...s,
+        campaigns: s.campaigns.map((c) =>
+          c.id === id
+            ? {
+                ...c,
+                status: patch.status ? nextStatus : c.status,
+                budget: patch.budget !== undefined ? nextBudget : c.budget,
+              }
+            : c
+        ),
+      };
+      persistSlice(next);
+      return next;
+    });
+    get().pushToast({
+      title: 'Kampanye Diperbarui (Lokal)',
+      description: `${campaign.name} diperbarui.`,
+      variant: 'info',
+    });
+    return true;
+  },
+
+  publishContentItemViaApi: async (input) => {
+    const providerId = mapSocialPlatformToMarketingProvider(input.platform);
+    const bizId = get().activeBusinessId;
+    const now = new Date().toISOString();
+    const today = now.slice(0, 10);
+
+    let targetId = input.contentId;
+    if (!targetId) {
+      targetId = `cnt-${Date.now()}`;
+      const newItem: ContentCalendarItem = {
+        id: targetId,
+        businessId: bizId,
+        title: input.title,
+        platform: input.platform,
+        productId: input.productId,
+        contentType: input.contentType,
+        scheduledDate: today,
+        status: 'DRAFTED',
+        copyText: input.copyText,
+      };
+      set((s) => {
+        const next = { ...s, contents: [newItem, ...s.contents] };
+        persistSlice(next);
+        return next;
+      });
+    }
+
+    if (!providerId) {
+      const msg = `Platform ${input.platform} belum mendukung publish langsung via API sosial media.`;
+      get().pushToast({
+        title: 'Platform Belum Didukung Publish API',
+        description: msg,
+        variant: 'warning',
+      });
+      return { ok: false, itemId: targetId, detail: msg };
+    }
+
+    const conn = get().marketingConnections.find(
+      (c) => c.providerId === providerId && c.connected
+    );
+    if (!conn) {
+      const msg = `Akun ${providerId === 'meta_ads' ? 'Meta / Instagram' : 'TikTok Business'} belum terhubung di Integrasi -> Ads & Sosmed API.`;
+      set((s) => {
+        const next = {
+          ...s,
+          contents: s.contents.map((item) =>
+            item.id === targetId
+              ? {
+                  ...item,
+                  status: 'FAILED' as const,
+                  publishChannelProvider: providerId,
+                  publishError: msg,
+                }
+              : item
+          ),
+        };
+        persistSlice(next);
+        return next;
+      });
+      get().pushToast({
+        title: 'Akun Sosmed Belum Terhubung',
+        description: msg,
+        variant: 'warning',
+      });
+      return { ok: false, itemId: targetId, detail: msg };
+    }
+
+    try {
+      const res = await publishSocialContentViaApi({
+        provider: providerId,
+        contentId: targetId,
+        platform: input.platform,
+        title: input.title,
+        copyText: input.copyText,
+        mediaUrl: input.mediaUrl,
+      });
+
+      set((s) => {
+        const next = {
+          ...s,
+          contents: s.contents.map((item) =>
+            item.id === targetId
+              ? {
+                  ...item,
+                  status: 'PUBLISHED' as const,
+                  publishChannelProvider: providerId,
+                  externalPostId: res.externalPostId,
+                  publishedAt: res.publishedAt,
+                  permalink: res.permalink,
+                  publishError: undefined,
+                }
+              : item
+          ),
+        };
+        persistSlice(next);
+        return next;
+      });
+
+      get().appendMarketingApiLog({
+        provider: providerId,
+        action: 'PUBLISH_CONTENT',
+        mode: res.mode,
+        ok: true,
+        summary: `${input.platform}: "${input.title}" tayang (${res.externalPostId}).`,
+      });
+      get().pushToast({
+        title: `Konten Tayang di ${input.platform} (${res.mode})`,
+        description: res.detail,
+        variant: 'success',
+      });
+      return { ok: true, itemId: targetId, detail: res.detail };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menerbitkan konten via API.';
+      set((s) => {
+        const next = {
+          ...s,
+          contents: s.contents.map((item) =>
+            item.id === targetId
+              ? {
+                  ...item,
+                  status: 'FAILED' as const,
+                  publishChannelProvider: providerId,
+                  publishError: msg,
+                }
+              : item
+          ),
+        };
+        persistSlice(next);
+        return next;
+      });
+      get().appendMarketingApiLog({
+        provider: providerId,
+        action: 'PUBLISH_CONTENT',
+        mode: conn.mode,
+        ok: false,
+        summary: `Gagal publish ke ${input.platform}: ${msg}`,
+      });
+      get().pushToast({
+        title: `Gagal Publish ke ${input.platform}`,
+        description: msg,
+        variant: 'error',
+      });
+      return { ok: false, itemId: targetId, detail: msg };
+    }
+  },
+
   resetDemoData: () => {
     repository.clear();
     const fresh = createSeedData();
@@ -6926,6 +7527,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       marketplaceOrderQueue: [],
       marketplaceSettlements: [],
       marketplaceSyncLogs: [],
+      marketingApiLogs: [],
     }));
     get().pushToast({
       title: 'Data Demo Direset',

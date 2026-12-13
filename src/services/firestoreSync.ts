@@ -350,6 +350,7 @@ export async function syncWorkspaceStateToFirestore(params: {
       marketplaceOrderQueue: (state.marketplaceOrderQueue || []).slice(0, 80),
       marketplaceSettlements: (state.marketplaceSettlements || []).slice(0, 120),
       marketplaceSyncLogs: (state.marketplaceSyncLogs || []).slice(0, 80),
+      marketingApiLogs: (state.marketingApiLogs || []).slice(0, 80),
     });
 
     const nextRevision = (session.syncRevision || 1) + 1;

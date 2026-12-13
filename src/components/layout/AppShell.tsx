@@ -10,6 +10,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ClipboardCheck,
   Cloud,
   GitBranch,
   LayoutDashboard,
@@ -104,6 +105,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: 'assistant', label: 'Asisten Bisnis', icon: Bot },
       { id: 'achievements', label: 'Target & Level', icon: Award },
       { id: 'integrations', label: 'Integrasi Platform', icon: Plug },
+      { id: 'uat-checklist', label: 'Checklist UAT E2E', icon: ClipboardCheck },
       { id: 'settings', label: 'Pengaturan', icon: Settings },
     ],
   },
@@ -129,6 +131,7 @@ const PAGE_TITLES: Record<NavPage, { group: string; title: string }> = {
   assistant: { group: 'Tim & Pengaturan', title: 'Asisten Bisnis' },
   achievements: { group: 'Tim & Pengaturan', title: 'Target & Level' },
   integrations: { group: 'Tim & Pengaturan', title: 'Integrasi Platform & Panduan' },
+  'uat-checklist': { group: 'Tim & Pengaturan', title: 'Checklist User Acceptance Testing (UAT E2E)' },
   settings: { group: 'Tim & Pengaturan', title: 'Pengaturan Sistem' },
 };
 

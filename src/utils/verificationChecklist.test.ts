@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildMarginRemediationPlan,
   countCompletedVerificationChecks,
+  evaluateOrderMarginSafety,
   evaluateOrderVerificationChecks,
   executeOrderVerificationProcess,
   getAutoPassingCheckKeys,
@@ -315,5 +317,82 @@ test('evaluateOrderVerificationChecks blocks supplier_stock while waiting for su
   const emptyStock = emptyAudits.find((a) => a.key === 'supplier_stock');
   assert.equal(emptyStock?.autoPassed, false);
   assert.match(emptyStock?.auditDetail || '', /kosong/i);
+});
+
+test('evaluateOrderMarginSafety classifies SAFE, THIN, and UNSAFE margins accurately', () => {
+  const safeOrder = makeOrder(); // 300k net, 160k cogs, 18k fee, 20k ads => +102k (34%)
+  const safeEval = evaluateOrderMarginSafety(safeOrder);
+  assert.equal(safeEval.isSafe, true);
+  assert.equal(safeEval.safetyLevel, 'SAFE');
+  assert.match(safeEval.statusLabel, /Aman/i);
+
+  const thinOrder = makeOrder({
+    adCostAttributed: 105_000, // +17k net => ~5.7% (<10%)
+  });
+  const thinEval = evaluateOrderMarginSafety(thinOrder);
+  assert.equal(thinEval.isSafe, false);
+  assert.equal(thinEval.safetyLevel, 'THIN');
+  assert.match(thinEval.statusLabel, /Kurang Aman/i);
+
+  const zeroMarginOrder = makeOrder({
+    adCostAttributed: 122_000, // 300k - 160k - 18k - 122k = 0
+  });
+  const zeroEval = evaluateOrderMarginSafety(zeroMarginOrder);
+  assert.equal(zeroEval.isSafe, false);
+  assert.equal(zeroEval.safetyLevel, 'UNSAFE');
+  assert.match(zeroEval.statusLabel, /Rp 0/i);
+
+  const unsafeOrder = makeOrder({
+    adCostAttributed: 140_000, // -18k net
+  });
+  const unsafeEval = evaluateOrderMarginSafety(unsafeOrder);
+  assert.equal(unsafeEval.isSafe, false);
+  assert.equal(unsafeEval.safetyLevel, 'UNSAFE');
+  assert.match(unsafeEval.statusLabel, /Tidak Aman/i);
+});
+
+test('buildMarginRemediationPlan computes recovery gaps, cheaper supplier options, and 4-step SOP when margin <= 0', () => {
+  const cheaperSupplier: Supplier = {
+    ...supplierOk,
+    id: 'sup-2',
+    code: 'SUP-02',
+    name: 'Grosir Jaya Jakarta',
+    city: 'Jakarta Barat',
+  };
+  const prodWithCheaperAlt: Product = {
+    ...productOk,
+    supplierLinks: [
+      ...productOk.supplierLinks,
+      {
+        supplierId: 'sup-2',
+        supplierSku: 'SUP2-LM-01',
+        purchasePrice: 55_000, // saves 25k/unit => 50k total
+        stockAvailable: 20,
+        leadTimeHours: 12,
+        isPrimary: false,
+        lastUpdated: '2026-12-01T00:00:00Z',
+      },
+    ],
+  };
+
+  const zeroOrder = makeOrder({
+    adCostAttributed: 122_000, // estNetProfit = 0
+  });
+  const plan = buildMarginRemediationPlan({
+    order: zeroOrder,
+    suppliers: [supplierOk, cheaperSupplier],
+    products: [prodWithCheaperAlt],
+  });
+
+  assert.equal(plan.isRemediationRequired, true);
+  assert.equal(plan.isZeroOrNegative, true);
+  assert.equal(plan.breakEvenGapRp, 1);
+  assert.equal(plan.safeMarginGapRp, 30_000); // 10% of 300k
+  assert.equal(plan.cheaperSupplierOptions.length, 1);
+  assert.equal(plan.cheaperSupplierOptions[0].supplierId, 'sup-2');
+  assert.equal(plan.cheaperSupplierOptions[0].cogsSavings, 50_000);
+  assert.equal(plan.cheaperSupplierOptions[0].projectedSafetyLevel, 'SAFE');
+  assert.equal(plan.steps.length, 4);
+  assert.equal(plan.steps[1].code, 'SWITCH_OR_NEGOTIATE_SUPPLIER');
 });
 

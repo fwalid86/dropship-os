@@ -55,6 +55,11 @@ import {
   inferCourierCodeFromProvider,
 } from '../../utils/rajaongkir';
 import { formatDateID, formatIDR, ORDER_STATUS_META } from '../../utils/formatters';
+import {
+  buildMarginRemediationPlan,
+  evaluateOrderMarginSafety,
+  SAFE_NET_MARGIN_PERCENT,
+} from '../../utils/verificationChecklist';
 import { Button } from '../ui/Primitives';
 import { WhatsAppQuickLaunchContext } from '../communication/WhatsAppQuickModal';
 import { StageLifecycleActionBar } from './StageLifecycleActionBar';
@@ -99,6 +104,7 @@ export function OrderStageControlPanel({
   const confirmOrderInvoiceSent = useAppStore((s) => s.confirmOrderInvoiceSent);
   const markPurchaseOrderPaid = useAppStore((s) => s.markPurchaseOrderPaid);
   const switchOrderSupplier = useAppStore((s) => s.switchOrderSupplier);
+  const updateOrderMarginEconomics = useAppStore((s) => s.updateOrderMarginEconomics);
   const updateOrderRajaOngkirCheck = useAppStore((s) => s.updateOrderRajaOngkirCheck);
   const rerunWizardStep = useAppStore((s) => s.rerunWizardStep);
   const resetWizardStep = useAppStore((s) => s.resetWizardStep);
@@ -114,6 +120,14 @@ export function OrderStageControlPanel({
   const [codLandmarkDraft, setCodLandmarkDraft] = useState('');
   const [dpDraft, setDpDraft] = useState<number>(order.downPaymentAmount || 50_000);
   const [altSupplierId, setAltSupplierId] = useState<string>('');
+  const [marginSupplierChoiceId, setMarginSupplierChoiceId] = useState<string>('');
+  const [marginDiscountDraft, setMarginDiscountDraft] = useState<number>(order.discount);
+  const [marginAdCostDraft, setMarginAdCostDraft] = useState<number>(order.adCostAttributed);
+  const [marginFeeDraft, setMarginFeeDraft] = useState<number>(order.marketplaceFee);
+  const [marginShippingDraft, setMarginShippingDraft] = useState<number>(order.shippingFeeCharged);
+  const [marginItemCostDrafts, setMarginItemCostDrafts] = useState<Record<string, number>>({});
+  const [marginItemSellDrafts, setMarginItemSellDrafts] = useState<Record<string, number>>({});
+  const [showThinRemediation, setShowThinRemediation] = useState(false);
 
   const [checkingOngkir, setCheckingOngkir] = useState(false);
   const [ongkirRates, setOngkirRates] = useState<RajaOngkirServiceRate[]>([]);
@@ -209,6 +223,19 @@ export function OrderStageControlPanel({
     setEditingLogistics(false);
     setOngkirRates([]);
     setAltSupplierId(backupSuppliers[0]?.id || '');
+    setMarginDiscountDraft(order.discount);
+    setMarginAdCostDraft(order.adCostAttributed);
+    setMarginFeeDraft(order.marketplaceFee);
+    setMarginShippingDraft(order.shippingFeeCharged);
+    const costs: Record<string, number> = {};
+    const sells: Record<string, number> = {};
+    for (const item of order.items) {
+      costs[item.id] = item.purchaseCost;
+      sells[item.id] = item.sellingPrice;
+    }
+    setMarginItemCostDrafts(costs);
+    setMarginItemSellDrafts(sells);
+    setShowThinRemediation(false);
   }, [
     order.id,
     order.shippingAddress,
@@ -216,6 +243,11 @@ export function OrderStageControlPanel({
     order.trackingNumber,
     order.paymentReference,
     order.downPaymentAmount,
+    order.discount,
+    order.adCostAttributed,
+    order.marketplaceFee,
+    order.shippingFeeCharged,
+    order.items,
     spec.paymentEvaluation.recommendedDpAmount,
     backupSuppliers,
   ]);
@@ -1556,27 +1588,419 @@ export function OrderStageControlPanel({
 
       case 'AUDIT_MARGIN': {
         const marginAudit = auditByKey.get('margin');
-        if (step.status === 'done') {
-          return null;
-        }
+        const marginSafety = evaluateOrderMarginSafety(order);
+        const remediation = buildMarginRemediationPlan({
+          order,
+          suppliers,
+          products,
+        });
+        const safetyToneClass =
+          marginSafety.safetyLevel === 'SAFE'
+            ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+            : marginSafety.safetyLevel === 'THIN'
+              ? 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+              : 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300';
+
+        const selectedAltSupplierId =
+          marginSupplierChoiceId || remediation.cheaperSupplierOptions[0]?.supplierId || '';
+        const selectedAltSupplier = remediation.cheaperSupplierOptions.find(
+          (opt) => opt.supplierId === selectedAltSupplierId
+        );
+
+        const simSubtotal = order.items.reduce(
+          (sum, it) => sum + (marginItemSellDrafts[it.id] ?? it.sellingPrice) * it.quantity,
+          0
+        );
+        const simCogs = order.items.reduce(
+          (sum, it) => sum + (marginItemCostDrafts[it.id] ?? it.purchaseCost) * it.quantity,
+          0
+        );
+        const simNetRevenue = Math.max(0, simSubtotal - Math.max(0, marginDiscountDraft));
+        const simShippingUndercharge = order.rajaongkirCheck
+          ? Math.max(0, order.rajaongkirCheck.estimatedCost - Math.max(0, marginShippingDraft))
+          : 0;
+        const simNetProfit =
+          simNetRevenue -
+          simCogs -
+          Math.max(0, marginFeeDraft) -
+          Math.max(0, marginAdCostDraft);
+        const simEffectiveProfit = simNetProfit - simShippingUndercharge;
+        const simMarginPct = simNetRevenue > 0 ? (simNetProfit / simNetRevenue) * 100 : 0;
+        const simEffectivePct =
+          simNetRevenue > 0 ? (simEffectiveProfit / simNetRevenue) * 100 : 0;
+        const simLevel =
+          simNetProfit <= 0 || simEffectiveProfit <= 0
+            ? 'UNSAFE'
+            : simEffectivePct < SAFE_NET_MARGIN_PERCENT
+              ? 'THIN'
+              : 'SAFE';
+
+        const shouldShowRemediation =
+          step.status !== 'done' &&
+          (marginSafety.safetyLevel === 'UNSAFE' ||
+            (marginSafety.safetyLevel === 'THIN' && showThinRemediation));
+
         return (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={!marginAudit?.autoPassed}
-              onClick={() =>
-                requestConfirm({
-                  title: 'Tandai Margin Sehat (Selesai)',
-                  message: `Konfirmasi margin penjualan pesanan ${order.orderNumber} layak lanjut ke tagihan/PO dan tandai SELESAI?`,
-                  confirmLabel: 'Ya, Tandai Selesai',
-                  onConfirm: () => executeVerificationProcess(order.id, 'margin'),
-                })
-              }
+          <div className="space-y-2.5 pt-1">
+            <div
+              data-testid="margin-safety-banner"
+              className={`px-3 py-2.5 rounded-lg border text-xs flex flex-wrap items-center justify-between gap-2 ${safetyToneClass}`}
             >
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-              <span>Tandai Margin Sehat (Selesai)</span>
-            </Button>
+              <div className="flex items-center gap-2">
+                {marginSafety.safetyLevel === 'SAFE' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                )}
+                <div>
+                  <div className="font-semibold">
+                    Status Margin: {marginSafety.statusLabel}
+                  </div>
+                  <div className="text-[11px] opacity-90">{marginSafety.detail}</div>
+                </div>
+              </div>
+              <div className="font-mono font-semibold text-xs tabular-nums">
+                {marginSafety.estNetProfit >= 0 ? '+' : ''}
+                {formatIDR(marginSafety.estNetProfit)} ({marginSafety.marginPct.toFixed(1)}%)
+              </div>
+            </div>
+
+            {shouldShowRemediation && (
+              <div
+                data-testid="margin-remediation-panel"
+                className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-rose-500/30 space-y-3 text-xs"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+                  <div>
+                    <div className="font-semibold text-rose-700 dark:text-rose-300">
+                      Prosedur Penanggulangan Margin {marginSafety.estNetProfit <= 0 ? '0 / Defisit' : 'Tidak Aman'}
+                    </div>
+                    <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
+                      {remediation.breakEvenGapRp > 0
+                        ? `Target minimal +${formatIDR(remediation.breakEvenGapRp)} agar tidak rugi (> Rp 0) · +${formatIDR(remediation.safeMarginGapRp)} untuk margin aman (≥ ${SAFE_NET_MARGIN_PERCENT}%).`
+                        : `Butuh tambahan +${formatIDR(remediation.safeMarginGapRp)} untuk mencapai standar margin aman ≥ ${SAFE_NET_MARGIN_PERCENT}%.`}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Penyebab Terdeteksi */}
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+                    Penyebab Utama Terdeteksi:
+                  </div>
+                  <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                    {remediation.primaryCauses.map((cause, idx) => (
+                      <li key={idx}>{cause}</li>
+                    ))}
+                  </ul>
+                </div>
+
+                {/* Langkah 1: Alihkan ke Supplier Lebih Murah / Negosiasi HPP */}
+                <div className="p-2.5 rounded-md bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="font-semibold text-[11px] text-slate-900 dark:text-slate-100">
+                    Langkah 1 · Alihkan Supplier Lebih Murah / Negosiasi HPP (WA)
+                  </div>
+                  {remediation.cheaperSupplierOptions.length > 0 ? (
+                    <div className="space-y-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={selectedAltSupplierId}
+                          onChange={(e) => setMarginSupplierChoiceId(e.target.value)}
+                          aria-label="Pilih supplier dengan HPP lebih murah"
+                          className="flex-1 min-w-[200px] px-2.5 py-1.5 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                        >
+                          {remediation.cheaperSupplierOptions.map((opt) => (
+                            <option key={opt.supplierId} value={opt.supplierId}>
+                              {opt.supplierName} ({opt.supplierCity}) — Hemat {formatIDR(opt.cogsSavings)} → Laba{' '}
+                              {opt.projectedNetProfit >= 0 ? '+' : ''}
+                              {formatIDR(opt.projectedNetProfit)} ({opt.projectedMarginPct.toFixed(1)}%)
+                            </option>
+                          ))}
+                        </select>
+                        {selectedAltSupplier && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() =>
+                              requestConfirm({
+                                title: 'Alihkan ke Supplier Lebih Murah',
+                                message: `Alihkan pesanan ${order.orderNumber} ke ${selectedAltSupplier.supplierName} (hemat HPP ${formatIDR(selectedAltSupplier.cogsSavings)})? Stok supplier baru perlu diverifikasi ulang.`,
+                                confirmLabel: 'Ya, Alihkan Supplier',
+                                onConfirm: () =>
+                                  switchOrderSupplier(order.id, selectedAltSupplier.supplierId),
+                              })
+                            }
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>Alihkan ke Supplier Ini</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Tidak ditemukan supplier cadangan yang lebih murah di katalog SKU ini. Negosiasikan diskon grosir / potongan HPP ke supplier aktif via WhatsApp.
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={!supplier}
+                      onClick={() => handleQuickWaTrigger('SUPPLIER', 'UMUM')}
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span>Negosiasi HPP Supplier (WA)</span>
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Langkah 2: Koreksi Komponen Ekonomi Order */}
+                <div className="p-2.5 rounded-md bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-[11px] text-slate-900 dark:text-slate-100">
+                      Langkah 2 · Koreksi Diskon, Biaya Iklan, Ongkir, atau HPP/Harga Deal
+                    </div>
+                    {order.rajaongkirCheck &&
+                      order.rajaongkirCheck.estimatedCost > marginShippingDraft && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() =>
+                            setMarginShippingDraft(order.rajaongkirCheck!.estimatedCost)
+                          }
+                        >
+                          <span>
+                            Samakan Ongkir RajaOngkir ({formatIDR(order.rajaongkirCheck.estimatedCost)})
+                          </span>
+                        </Button>
+                      )}
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-slate-500">Diskon (Rp)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={marginDiscountDraft}
+                        onChange={(e) => setMarginDiscountDraft(Number(e.target.value) || 0)}
+                        className="w-full px-2 py-1 text-xs font-mono rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-slate-500">Biaya Iklan (Rp)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={marginAdCostDraft}
+                        onChange={(e) => setMarginAdCostDraft(Number(e.target.value) || 0)}
+                        className="w-full px-2 py-1 text-xs font-mono rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-slate-500">Fee Kanal (Rp)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={500}
+                        value={marginFeeDraft}
+                        onChange={(e) => setMarginFeeDraft(Number(e.target.value) || 0)}
+                        className="w-full px-2 py-1 text-xs font-mono rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-[10px] text-slate-500">Ongkir Ditagih (Rp)</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        value={marginShippingDraft}
+                        onChange={(e) => setMarginShippingDraft(Number(e.target.value) || 0)}
+                        className="w-full px-2 py-1 text-xs font-mono rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                      />
+                    </label>
+                  </div>
+
+                  {/* Per-item HPP & Selling Price after negotiation */}
+                  <div className="space-y-1.5">
+                    {order.items.map((item) => (
+                      <div
+                        key={item.id}
+                        className="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center p-2 rounded bg-slate-50 dark:bg-slate-900 border border-slate-200/70 dark:border-slate-800"
+                      >
+                        <div className="text-[11px] font-medium truncate">
+                          {item.productName} ({item.quantity}x)
+                        </div>
+                        <label className="flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                          <span>HPP/unit:</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={1000}
+                            value={marginItemCostDrafts[item.id] ?? item.purchaseCost}
+                            onChange={(e) =>
+                              setMarginItemCostDrafts((prev) => ({
+                                ...prev,
+                                [item.id]: Number(e.target.value) || 0,
+                              }))
+                            }
+                            className="w-28 px-2 py-1 text-xs font-mono rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                          />
+                        </label>
+                        <label className="flex items-center justify-between gap-2 text-[10px] text-slate-500">
+                          <span>Harga Jual/unit:</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={1000}
+                            value={marginItemSellDrafts[item.id] ?? item.sellingPrice}
+                            onChange={(e) =>
+                              setMarginItemSellDrafts((prev) => ({
+                                ...prev,
+                                [item.id]: Number(e.target.value) || 0,
+                              }))
+                            }
+                            className="w-28 px-2 py-1 text-xs font-mono rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                          />
+                        </label>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Live Simulation Preview */}
+                  <div
+                    className={`px-2.5 py-2 rounded-md border flex flex-wrap items-center justify-between gap-2 text-[11px] ${
+                      simLevel === 'SAFE'
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                        : simLevel === 'THIN'
+                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300'
+                          : 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                    }`}
+                  >
+                    <span>
+                      Simulasi Laba Baru:{' '}
+                      <strong className="font-mono">
+                        {simNetProfit >= 0 ? '+' : ''}
+                        {formatIDR(simNetProfit)} ({simMarginPct.toFixed(1)}%)
+                      </strong>{' '}
+                      · Status:{' '}
+                      <strong>
+                        {simLevel === 'SAFE'
+                          ? 'Margin Aman'
+                          : simLevel === 'THIN'
+                            ? 'Kurang Aman (Tipis)'
+                            : 'Tidak Aman'}
+                      </strong>
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() =>
+                        requestConfirm({
+                          title: 'Terapkan Penyesuaian Ekonomi Margin',
+                          message: `Perbarui komponen harga/biaya pesanan ${order.orderNumber}? Estimasi laba bersih baru menjadi ${simNetProfit >= 0 ? '+' : ''}${formatIDR(simNetProfit)} (${simMarginPct.toFixed(1)}%).`,
+                          confirmLabel: 'Ya, Terapkan Penyesuaian',
+                          onConfirm: () =>
+                            updateOrderMarginEconomics(order.id, {
+                              discount: marginDiscountDraft,
+                              adCostAttributed: marginAdCostDraft,
+                              marketplaceFee: marginFeeDraft,
+                              shippingFeeCharged: marginShippingDraft,
+                              itemPurchaseCosts: marginItemCostDrafts,
+                              itemSellingPrices: marginItemSellDrafts,
+                              remediationNote: 'Koreksi margin melalui Prosedur Penanggulangan Wizard',
+                            }),
+                        })
+                      }
+                    >
+                      <Save className="w-3.5 h-3.5" />
+                      <span>Terapkan Penyesuaian Margin</span>
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Langkah 3: Konfirmasi Pembeli atau Batalkan Pesanan */}
+                <div className="p-2.5 rounded-md bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="font-semibold text-[11px] text-slate-900 dark:text-slate-100">
+                    Langkah 3 · Eskalasi Pembeli atau Batalkan Pesanan Defisit
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Jika koreksi harga/ongkir butuh persetujuan pembeli, kirim pesan via WA terlebih dahulu. Jika tetap merugi dan tidak layak diproses, batalkan pesanan agar toko tidak menanggung defisit.
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => handleQuickWaTrigger('CUSTOMER', 'UMUM')}
+                    >
+                      <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span>Konfirmasi Penyesuaian ke Pembeli (WA)</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={() =>
+                        requestConfirm({
+                          title: 'Batalkan Pesanan (Margin Defisit)',
+                          message: `Yakin ingin membatalkan pesanan ${order.orderNumber} karena estimasi margin (${formatIDR(marginSafety.estNetProfit)}) tidak layak/defisit?`,
+                          confirmLabel: 'Ya, Batalkan Pesanan',
+                          danger: true,
+                          onConfirm: () =>
+                            onAdvanceStatus(
+                              order.id,
+                              'CANCELLED',
+                              `Dibatalkan melalui Prosedur Penanggulangan Margin (${marginSafety.statusLabel}: ${formatIDR(marginSafety.estNetProfit)}).`
+                            ),
+                        })
+                      }
+                    >
+                      <span>Batalkan Pesanan (Margin Tidak Aman)</span>
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {step.status !== 'done' && (
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!marginAudit?.autoPassed}
+                  onClick={() =>
+                    requestConfirm({
+                      title: 'Tandai Validasi Margin Selesai',
+                      message: `Status margin pesanan ${order.orderNumber}: ${marginSafety.statusLabel}. Konfirmasi hasil margin layak lanjut ke tagihan/PO dan tandai SELESAI?`,
+                      confirmLabel: 'Ya, Tandai Selesai',
+                      onConfirm: () => executeVerificationProcess(order.id, 'margin'),
+                    })
+                  }
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>
+                    {marginSafety.safetyLevel === 'THIN'
+                      ? 'Sahkan Margin Tipis (Selesai)'
+                      : 'Tandai Margin Aman (Selesai)'}
+                  </span>
+                </Button>
+                {marginSafety.safetyLevel === 'THIN' && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setShowThinRemediation((v) => !v)}
+                  >
+                    <span>
+                      {showThinRemediation
+                        ? 'Tutup Prosedur Perbaikan Margin'
+                        : 'Buka Prosedur Perbaikan Margin'}
+                    </span>
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         );
       }

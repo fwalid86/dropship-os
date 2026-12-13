@@ -140,7 +140,10 @@ test('legacy NEW status normalizes seamlessly to VERIFICATION as the first pipel
   assert.equal(spec.primaryNextStatus, 'VERIFIED');
   assert.equal(spec.canAdvancePrimary, false);
   assert.equal(spec.workflowSteps.length, 7);
-  assert.equal(spec.workflowSteps[0].controlType, 'AUDIT_SUPPLIER_STOCK');
+  assert.equal(spec.workflowSteps[0].controlType, 'AUDIT_DUPLICATE_CUSTOMER');
+  assert.equal(spec.workflowSteps[1].controlType, 'AUDIT_ADDRESS_COURIER');
+  assert.equal(spec.workflowSteps[2].controlType, 'AUDIT_SUPPLIER_STOCK');
+  assert.equal(spec.workflowSteps[3].controlType, 'AUDIT_MARGIN');
   assert.equal(spec.workflowSteps[4].controlType, 'WA_BUYER_INVOICE');
   assert.equal(spec.workflowSteps[5].controlType, 'VERIFY_PAYMENT_OR_COD');
   assert.equal(spec.workflowSteps[6].controlType, 'ADVANCE_STAGE');
@@ -162,9 +165,9 @@ test('VERIFICATION stage blocks advance until audit, invoice, and payment are co
   assert.deepEqual(
     spec.workflowSteps.map((s) => s.controlType),
     [
-      'AUDIT_SUPPLIER_STOCK',
-      'AUDIT_ADDRESS_COURIER',
       'AUDIT_DUPLICATE_CUSTOMER',
+      'AUDIT_ADDRESS_COURIER',
+      'AUDIT_SUPPLIER_STOCK',
       'AUDIT_MARGIN',
       'WA_BUYER_INVOICE',
       'VERIFY_PAYMENT_OR_COD',
@@ -563,20 +566,20 @@ test('wizard step progression blocks advancing past pending or blocked steps unt
     fulfillmentStatus: 'VERIFICATION',
     verificationChecklist: {
       payment: false,
-      duplicate_customer: false,
+      duplicate_customer: true,
       address_courier: false,
-      supplier_stock: true,
+      supplier_stock: false,
       margin: false,
     },
     verificationEvidence: {
-      supplier_stock: {
-        key: 'supplier_stock',
+      duplicate_customer: {
+        key: 'duplicate_customer',
         verified: true,
-        method: 'WA_SUPPLIER_STOCK',
+        method: 'DUPLICATE_CUSTOMER_AUDIT',
         executedBy: 'Admin',
         executedAt: '2026-12-12T09:10:00Z',
-        evidenceRef: 'STK-001',
-        summary: 'Stok READY',
+        evidenceRef: 'DUP-001',
+        summary: 'Bebas duplikat',
       },
     },
   });
@@ -794,6 +797,10 @@ test('canResetWizardStep, canRerunWizardStep, and getOrderStageLifecycleControls
   });
   const marginStep = negSpec.workflowSteps.find((s) => s.controlType === 'AUDIT_MARGIN')!;
   assert.equal(marginStep.status, 'blocked');
+  assert.match(marginStep.blockReason || '', /Prosedur Penanggulangan Margin/i);
+  assert.ok(
+    marginStep.processResult?.rows.some((r) => r.label.includes('Perbaikan Min.'))
+  );
   assert.equal(canRerunWizardStep(negativeMarginOrder, marginStep), true);
 
   // Lifecycle controls on active stage vs inspecting earlier stage
@@ -1015,6 +1022,11 @@ test('buildWizardStageSummary summarizes completed steps, operational snapshot, 
   assert.ok(marginStep!.processResult!.formulaSummary?.includes('HPP'));
   assert.ok(marginStep!.processResult!.rows.some((r) => r.label.includes('Laba Kotor')));
   assert.ok(marginStep!.processResult!.rows.some((r) => r.label.includes('Laba Bersih')));
+  assert.ok(
+    marginStep!.processResult!.rows.some(
+      (r) => r.label === 'Status Keamanan Margin' && /Aman/i.test(r.value)
+    )
+  );
   assert.ok(marginStep!.processResult!.note?.includes('Lampu Meja'));
 
   const rtsOrder = makeOrder({

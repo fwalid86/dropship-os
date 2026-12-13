@@ -18,6 +18,7 @@ export type NavPage =
   | 'team'
   | 'assistant'
   | 'achievements'
+  | 'uat-checklist'
   | 'settings';
 
 export type OrderStatus =
@@ -460,32 +461,61 @@ export interface FinanceTransaction {
   sourceType: DataSourceType;
 }
 
+export type MarketingApiProviderId =
+  | 'meta_ads'
+  | 'tiktok_ads'
+  | 'shopee_ads'
+  | 'tokopedia_ads'
+  | 'google_ads';
+
+export type SocialPublishPlatform =
+  | 'Instagram'
+  | 'Instagram Reels'
+  | 'Facebook Page'
+  | 'TikTok';
+
 export interface Campaign {
   id: string;
   businessId: string;
   name: string;
-  channelType: ChannelType | 'Instagram Ads' | 'TikTok Ads';
+  channelType: ChannelType | 'Instagram Ads' | 'TikTok Ads' | 'Google Ads';
   productId: string;
   budget: number;
   spent: number;
+  impressions?: number;
   attributedRevenue: number;
   clicks: number;
   conversions: number;
   status: 'ACTIVE' | 'PAUSED' | 'ENDED';
   startDate: string;
   endDate: string;
+  providerId?: MarketingApiProviderId;
+  externalCampaignId?: string;
+  syncSource?: 'API_LIVE' | 'API_SANDBOX' | 'LOCAL';
+  lastSyncedAt?: string;
 }
 
 export interface ContentCalendarItem {
   id: string;
   businessId: string;
   title: string;
-  platform: 'TikTok' | 'Instagram Reels' | 'Shopee Video' | 'WhatsApp Broadcast';
+  platform:
+    | 'TikTok'
+    | 'Instagram'
+    | 'Instagram Reels'
+    | 'Facebook Page'
+    | 'Shopee Video'
+    | 'WhatsApp Broadcast';
   productId: string;
   contentType: 'CAPTION' | 'DESCRIPTION' | 'VIDEO_SCRIPT';
   scheduledDate: string;
-  status: 'IDEA' | 'DRAFTED' | 'SCHEDULED' | 'PUBLISHED';
+  status: 'IDEA' | 'DRAFTED' | 'SCHEDULED' | 'PUBLISHED' | 'FAILED';
   copyText: string;
+  publishChannelProvider?: MarketingApiProviderId;
+  externalPostId?: string;
+  publishedAt?: string;
+  permalink?: string;
+  publishError?: string;
 }
 
 export type AiAgentDetectedIntent =
@@ -897,6 +927,7 @@ export interface DropshipStateData {
   marketplaceOrderQueue?: MarketplaceOrderQueueItem[];
   marketplaceSettlements?: MarketplaceSettlementRecord[];
   marketplaceSyncLogs?: MarketplaceSyncLog[];
+  marketingApiLogs?: MarketingApiLog[];
 }
 
 export type TeamRole = TeamMember['role'];
@@ -1099,6 +1130,65 @@ export interface MarketplaceSyncLog {
     | 'PUSH_AWB'
     | 'SYNC_INVENTORY'
     | 'FETCH_SETTLEMENTS';
+  mode: 'LIVE' | 'SANDBOX';
+  ok: boolean;
+  summary: string;
+  timestamp: string;
+}
+
+export interface MarketingConnectionSummary {
+  providerId: MarketingApiProviderId;
+  displayName: string;
+  shortLabel: string;
+  platformCategory: 'SOCIAL_AND_ADS' | 'MARKETPLACE_ADS' | 'SEARCH_AND_VIDEO_ADS';
+  supportsOrganicPublish: boolean;
+  configured: boolean;
+  mode: 'LIVE' | 'SANDBOX';
+  connected: boolean;
+  adAccountId?: string;
+  adAccountName?: string;
+  socialPageName?: string;
+  tokenExpiresAt?: string;
+  connectedAt?: string;
+  lastSyncAt?: string;
+  callbackUrl: string;
+  scopes: string[];
+  apiProtocolSummary: string;
+  envVars: string[];
+  supportedChannels: Array<'Instagram Ads' | 'TikTok Ads' | 'Shopee' | 'Tokopedia' | 'Google Ads'>;
+  detail: string;
+}
+
+export interface SyncedAdCampaignMetric {
+  externalCampaignId: string;
+  providerId: MarketingApiProviderId;
+  channelType: 'Instagram Ads' | 'TikTok Ads' | 'Shopee' | 'Tokopedia' | 'Google Ads';
+  name: string;
+  status: 'ACTIVE' | 'PAUSED' | 'ENDED';
+  budget: number;
+  spent: number;
+  impressions: number;
+  clicks: number;
+  conversions: number;
+  attributedRevenue: number;
+  startDate: string;
+  endDate: string;
+  mode: 'LIVE' | 'SANDBOX';
+  syncedAt: string;
+}
+
+export interface MarketingApiLog {
+  id: string;
+  businessId: string;
+  provider: MarketingApiProviderId;
+  action:
+    | 'CONNECT'
+    | 'DISCONNECT'
+    | 'SYNC_METRICS'
+    | 'CREATE_CAMPAIGN'
+    | 'TOGGLE_STATUS'
+    | 'UPDATE_BUDGET'
+    | 'PUBLISH_CONTENT';
   mode: 'LIVE' | 'SANDBOX';
   ok: boolean;
   summary: string;

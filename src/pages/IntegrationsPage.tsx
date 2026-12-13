@@ -5,6 +5,7 @@ import {
   ClipboardCopy,
   CreditCard,
   ExternalLink,
+  Megaphone,
   MessageSquare,
   Plug,
   QrCode,
@@ -29,6 +30,7 @@ import {
 import { Button, SectionHeader, Surface } from '../components/ui/Primitives';
 import { MarketplaceHubPanel } from '../components/marketplace/MarketplaceHubPanel';
 import { MarketplaceSkuQueuePanel } from '../components/marketplace/MarketplaceSkuQueuePanel';
+import { MarketingApiHubPanel } from '../components/marketing/MarketingApiHubPanel';
 
 type PlatformTabId =
   | 'fonnte'
@@ -36,6 +38,7 @@ type PlatformTabId =
   | 'whatsapp_cloud_api'
   | 'rajaongkir'
   | 'marketplace'
+  | 'marketing_api'
   | 'payment'
   | 'ai_agent';
 
@@ -301,6 +304,67 @@ const PLATFORM_GUIDES: Record<PlatformTabId, IntegrationGuide> = {
       },
     ],
   },
+  marketing_api: {
+    title: 'Panduan Integrasi Kanal Promosi Sosmed & Paid Ads API (Meta, TikTok, Shopee, Tokopedia, Google)',
+    subtitle: 'Hubungkan akun iklan dan media sosial via OAuth 2.0 Popup (otomatis Sandbox jika tanpa kredensial .env) untuk tarik metrik ROAS real-time, kontrol budget/status kampanye, dan terbitkan konten organik langsung dari Pemasaran.',
+    envVars: [
+      {
+        name: 'APP_URL',
+        description: 'Base URL aplikasi aktif untuk mencocokkan OAuth Redirect URI secara persis.',
+      },
+      {
+        name: 'META_APP_ID / META_APP_SECRET',
+        description: 'Kredensial Meta for Developers (Graph API v21) untuk Meta Ads, Instagram Business, & Facebook Page.',
+      },
+      {
+        name: 'TIKTOK_ADS_APP_ID / TIKTOK_ADS_SECRET',
+        description: 'Kredensial TikTok Marketing API v1.3 & Content Posting untuk metrik iklan dan publish video/caption.',
+      },
+      {
+        name: 'GOOGLE_ADS_CLIENT_ID / GOOGLE_ADS_CLIENT_SECRET / GOOGLE_ADS_DEVELOPER_TOKEN',
+        description: 'Kredensial OAuth Google Ads API v18 & YouTube Ads beserta Customer ID akun pengiklan.',
+      },
+      {
+        name: 'SHOPEE_PARTNER_ID / SHOPEE_PARTNER_KEY / SHOPEE_ADS_ENABLED',
+        description: 'Kredensial Shopee Open Platform v2 untuk laporan & kontrol kampanye Shopee Ads.',
+      },
+      {
+        name: 'TOKOPEDIA_ADS_CLIENT_ID / TOKOPEDIA_ADS_CLIENT_SECRET',
+        description: 'Kredensial OAuth TopAds / Tokopedia Ads untuk sinkronisasi performa iklan toko.',
+      },
+    ],
+    endpoints: [
+      { method: 'GET', path: '/api/marketing/status', note: 'Status koneksi OAuth & Redirect URI 5 platform Ads/Sosmed' },
+      { method: 'GET', path: '/api/marketing/:provider/auth-url', note: 'Buat URL otorisasi OAuth + cookie CSRF SameSite=None' },
+      { method: 'GET', path: '/auth/marketing/:provider/callback', note: 'Callback OAuth 2.0 untuk pertukaran token di server' },
+      { method: 'POST', path: '/api/marketing/metrics/sync', note: 'Sinkronisasi metrik spend, klik, konversi & ROAS kampanye' },
+      { method: 'POST', path: '/api/marketing/:provider/campaigns', note: 'Luncurkan kampanye baru langsung ke platform iklan terhubung' },
+      { method: 'PATCH', path: '/api/marketing/:provider/campaigns/:campaignId', note: 'Jeda/aktifkan kampanye atau ubah anggaran harian/total' },
+      { method: 'POST', path: '/api/marketing/:provider/content/publish', note: 'Terbitkan materi promosi ke Instagram, Facebook Page, atau TikTok' },
+    ],
+    steps: [
+      {
+        title: '1. Uji OAuth & Kontrol Kampanye di Mode Sandbox',
+        detail: 'Klik Hubungkan via OAuth pada kartu platform di atas. Selama variabel .env belum diisi, server menjalankan flow OAuth Sandbox lengkap agar Anda bisa menguji sinkronisasi metrik, kontrol budget, dan publish konten secara aman.',
+      },
+      {
+        title: '2. Daftarkan Callback Redirect URI di Konsol Developer',
+        detail: 'Buka "Lihat URL Callback OAuth" pada kartu masing-masing platform lalu tempel URL callback (/auth/marketing/<provider>/callback) ke Meta Developers, TikTok Marketing Portal, Google Cloud Console, Shopee Open Platform, dan Tokopedia Developer.',
+      },
+      {
+        title: '3. Simpan Rahasia OAuth & Developer Token di Server (.env)',
+        detail: 'Masukkan App Secret, Client Secret, dan Google Developer Token hanya pada environment server (.env). Token akses dikelola di brankas server lokal dan tidak pernah dikirim ke browser.',
+      },
+      {
+        title: '4. Pantau ROAS & Kontrol Budget dari Halaman Pemasaran',
+        detail: 'Setelah terhubung, buka Pemasaran untuk menarik metrik terbaru, meluncurkan kampanye baru, menjeda kampanye boros, atau menaikkan budget kampanye berkinerja tinggi langsung ke API.',
+      },
+      {
+        title: '5. Terbitkan Materi Studio Konten AI ke Media Sosial',
+        detail: 'Buat caption atau skrip di Generator Konten AI, pilih target Instagram / Facebook Page / TikTok, lalu klik Terbitkan Sekarang via API. Untuk Instagram Live API, sertakan URL gambar/video publik.',
+      },
+    ],
+  },
   payment: {
     title: 'Panduan Integrasi Payment Gateway & Mutasi Transfer',
     subtitle: 'Kelola verifikasi pembayaran otomatis Midtrans/Xendit maupun klaim transfer bank manual dengan pengesahan Admin.',
@@ -390,6 +454,8 @@ export function IntegrationsPage() {
   const marketplaceConnections = useAppStore((s) => s.marketplaceConnections);
   const marketplaceOrderQueue = useAppStore((s) => s.marketplaceOrderQueue) || [];
   const refreshMarketplaceStatus = useAppStore((s) => s.refreshMarketplaceStatus);
+  const marketingConnections = useAppStore((s) => s.marketingConnections);
+  const refreshMarketingStatus = useAppStore((s) => s.refreshMarketingStatus);
   const setActivePage = useAppStore((s) => s.setActivePage);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -679,6 +745,14 @@ export function IntegrationsPage() {
       icon: Store,
     },
     {
+      id: 'marketing_api',
+      label: 'Ads & Sosmed API',
+      category: 'Meta · TikTok · Shopee · Tokped · Google',
+      statusText: `${marketingConnections.filter((c) => c.connected).length}/5 Aktif`,
+      active: marketingConnections.some((c) => c.connected),
+      icon: Megaphone,
+    },
+    {
       id: 'payment',
       label: 'Pembayaran & Mutasi',
       category: 'VA / QRIS / Transfer',
@@ -722,6 +796,7 @@ export function IntegrationsPage() {
             onClick={() => {
               void loadDiagnostics();
               void refreshMarketplaceStatus();
+              void refreshMarketingStatus();
             }}
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -738,7 +813,7 @@ export function IntegrationsPage() {
       <div
         role="tablist"
         aria-label="Pilih Platform Integrasi"
-        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2.5"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-4 gap-2.5"
       >
         {platformCards.map((p) => {
           const Icon = p.icon;
@@ -837,6 +912,9 @@ export function IntegrationsPage() {
           )}
         </div>
       )}
+
+      {/* Full-Width Ads & Social Media API Hub */}
+      {activeTab === 'marketing_api' && <MarketingApiHubPanel />}
 
       {/* Main Content Split: Live Controls + Step-by-Step Guide */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">

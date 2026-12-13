@@ -29,6 +29,7 @@ import { ProductsPage } from './pages/ProductsPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SuppliersPage } from './pages/SuppliersPage';
 import { TeamPage } from './pages/TeamPage';
+import { UatChecklistPage } from './pages/UatChecklistPage';
 import { WorldPage } from './pages/WorldPage';
 import {
   ensureUserWorkspace,
@@ -78,6 +79,7 @@ function extractPersistedDataSlice(s: DropshipStateData): DropshipStateData {
     marketplaceOrderQueue: s.marketplaceOrderQueue,
     marketplaceSettlements: s.marketplaceSettlements,
     marketplaceSyncLogs: s.marketplaceSyncLogs,
+    marketingApiLogs: s.marketingApiLogs,
   };
 }
 
@@ -105,9 +107,12 @@ function buildDataSignature(d: DropshipStateData): string {
     ph: d.priceHistory.length,
     ai: d.aiMessages.length,
     tsk: d.tasks.map((x) => `${x.id}:${x.status}`),
+    cmp: d.campaigns.map((x) => `${x.id}:${x.status}:${x.budget}:${x.spent}:${x.clicks}`),
+    cnt: d.contents.map((x) => `${x.id}:${x.status}:${x.externalPostId || ''}`),
     mpSku: (d.marketplaceSkuMappings || []).length,
     mpQ: (d.marketplaceOrderQueue || []).map((x) => `${x.id}:${x.status}`),
     mpStl: (d.marketplaceSettlements || []).map((x) => `${x.id}:${x.reconciledToFinance ? 1 : 0}`),
+    mktLogs: (d.marketingApiLogs || []).length,
   });
 }
 
@@ -376,10 +381,27 @@ export default function App() {
       });
     }
 
+    let mktEvtSource: EventSource | null = null;
+    void useAppStore.getState().refreshMarketingStatus();
+    if (typeof EventSource !== 'undefined') {
+      mktEvtSource = new EventSource('/api/marketing/stream');
+
+      mktEvtSource.addEventListener('marketing_connection', () => {
+        if (!active) return;
+        void useAppStore.getState().refreshMarketingStatus();
+      });
+
+      mktEvtSource.addEventListener('marketing_sync', () => {
+        if (!active) return;
+        void useAppStore.getState().refreshMarketingStatus();
+      });
+    }
+
     return () => {
       active = false;
       evtSource?.close();
       mpEvtSource?.close();
+      mktEvtSource?.close();
     };
   }, [setServerAiAvailable, syncInboundWebhooks, simulateOrIngestInboundMessage]);
 
@@ -581,6 +603,8 @@ export default function App() {
         return <AchievementsPage />;
       case 'integrations':
         return <IntegrationsPage />;
+      case 'uat-checklist':
+        return <UatChecklistPage />;
       case 'settings':
         return <SettingsPage />;
       default:

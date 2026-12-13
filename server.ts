@@ -10,6 +10,8 @@ import {
   createMarketplaceRouter,
   getMarketplaceHealthSummary,
 } from './server/marketplace/router';
+import { createMarketingRouter } from './server/marketing/router';
+import { getMarketingHealthSummary } from './server/marketing/adapters';
 import {
   channelRegistry,
   fonnteAdapter,
@@ -49,6 +51,7 @@ app.use(
   })
 );
 app.use(createMarketplaceRouter());
+app.use(createMarketingRouter());
 
 function getGeminiClient(): GoogleGenAI | null {
   const key = process.env.GEMINI_API_KEY;
@@ -166,6 +169,7 @@ app.get('/api/health', (_req, res) => {
     whatsappCloudConfigured: whatsappCloudAdapter.isConfigured(),
     rajaongkirConfigured: isRajaOngkirConfigured(),
     marketplaces: getMarketplaceHealthSummary(),
+    marketingAds: getMarketingHealthSummary(),
     timezone: 'Asia/Jakarta',
   });
 });

@@ -215,12 +215,12 @@ export const DROPSHIP_FLOW_NODES: DropshipFlowNodeSpec[] = [
     targetPage: 'orders',
     ctaLabel: 'Buka Audit Pra-Bayar',
     inputTrigger: 'Pesanan masuk ke antrean Tahap 1/8 (VERIFICATION) sebelum invoice final ditagihkan atau COD disetujui.',
-    gateOutput: '4/4 audit awal lolos: Stok Supplier → Alamat & Ongkir → Duplikat 24 Jam → Margin Bersih > 0.',
+    gateOutput: '4/4 audit awal lolos: Duplikat 24 Jam & Riwayat → Alamat & Ongkir → Stok & Siap Supplier → Margin Bersih > 0.',
     sopSteps: [
-      'Langkah 1 — Audit Stok Supplier: pastikan kuantitas stok ready sesuai balasan WA supplier dan kapasitas kirim aktif.',
+      'Langkah 1 — Audit Duplikat 24 Jam & Riwayat Pelanggan: cegah order ganda pelanggan yang sama serta periksa histori retur/komplain.',
       'Langkah 2 — Audit Alamat, Kurir & Selisih Ongkir: pastikan alamat detail kecamatan dan ongkir tagihan tidak tekor terhadap tarif riil RajaOngkir.',
-      'Langkah 3 — Audit Duplikat 24 Jam & Riwayat: cegah order ganda pelanggan yang sama serta periksa histori retur/komplain.',
-      'Langkah 4 — Audit Margin Bersih: pastikan harga jual dikurangi HPP supplier, fee kanal, dan biaya iklan masih menghasilkan net profit positif.',
+      'Langkah 3 — Verifikasi Stok & Kesiapan Supplier: pastikan kuantitas stok ready sesuai balasan WA supplier dan kapasitas kirim aktif.',
+      'Langkah 4 — Audit Margin Bersih & Penanggulangan: pastikan net profit > 0 (aman ≥ 10%); jika margin 0 atau tidak aman, jalankan prosedur alih/nego supplier, koreksi diskon/iklan/ongkir, atau batalkan pesanan.',
     ],
   },
   {
@@ -237,7 +237,7 @@ export const DROPSHIP_FLOW_NODES: DropshipFlowNodeSpec[] = [
     sla: 'Maks 15 menit',
     targetPage: 'orders',
     ctaLabel: 'Kirim Invoice Pesanan',
-    inputTrigger: '4/4 audit pra-bayar (stok, alamat/ongkir, duplikat, margin) lulus dan pesanan siap ditagihkan.',
+    inputTrigger: '4/4 audit pra-bayar (duplikat & riwayat, alamat/ongkir, stok supplier, margin) lulus dan pesanan siap ditagihkan.',
     gateOutput: 'Invoice resmi beserta rincian item, ongkir, total (+ kode unik untuk transfer bank) atau nominal tunai COD terkirim ke pembeli.',
     sopSteps: [
       'Kirim ringkasan Invoice resmi berisi daftar produk, ongkir, dan total tagihan ke WhatsApp pembeli.',

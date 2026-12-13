@@ -14,11 +14,11 @@ import { formatIDR } from './formatters';
 import { evaluateOrderPaymentCodRisk, PAYMENT_METHOD_META } from './paymentCodRisk';
 
 export const VERIFICATION_CHECK_KEYS: VerificationCheckKey[] = [
-  'payment',
   'duplicate_customer',
   'address_courier',
   'supplier_stock',
   'margin',
+  'payment',
 ];
 
 export interface VerificationCheckAudit {
@@ -27,6 +27,298 @@ export interface VerificationCheckAudit {
   description: string;
   autoPassed: boolean;
   auditDetail: string;
+}
+
+export const SAFE_NET_MARGIN_PERCENT = 10;
+
+export type OrderMarginSafetyLevel = 'SAFE' | 'THIN' | 'UNSAFE';
+
+export interface OrderMarginSafetyEvaluation {
+  netRevenue: number;
+  totalCogs: number;
+  estNetProfit: number;
+  marginPct: number;
+  shippingUndercharge: number;
+  effectiveNetProfit: number;
+  effectiveMarginPct: number;
+  isSafe: boolean;
+  safetyLevel: OrderMarginSafetyLevel;
+  statusLabel: string;
+  shortStatusLabel: string;
+  detail: string;
+}
+
+export function evaluateOrderMarginSafety(order: Order): OrderMarginSafetyEvaluation {
+  const netRevenue = order.subtotal - order.discount;
+  const totalCogs = order.items.reduce((sum, i) => sum + i.purchaseCost * i.quantity, 0);
+  const estNetProfit = netRevenue - totalCogs - order.marketplaceFee - order.adCostAttributed;
+  const marginPct = netRevenue > 0 ? (estNetProfit / netRevenue) * 100 : 0;
+  const shippingUndercharge = order.rajaongkirCheck
+    ? Math.max(0, order.rajaongkirCheck.estimatedCost - order.shippingFeeCharged)
+    : 0;
+  const effectiveNetProfit = estNetProfit - shippingUndercharge;
+  const effectiveMarginPct = netRevenue > 0 ? (effectiveNetProfit / netRevenue) * 100 : 0;
+
+  if (estNetProfit <= 0) {
+    const isZero = estNetProfit === 0;
+    return {
+      netRevenue,
+      totalCogs,
+      estNetProfit,
+      marginPct,
+      shippingUndercharge,
+      effectiveNetProfit,
+      effectiveMarginPct,
+      isSafe: false,
+      safetyLevel: 'UNSAFE',
+      statusLabel: isZero
+        ? 'Tidak Aman (Margin Impas / Rp 0)'
+        : 'Tidak Aman (Margin Negatif / Defisit)',
+      shortStatusLabel: 'Margin Tidak Aman',
+      detail: isZero
+        ? 'Status: Tidak Aman — Laba bersih Rp 0 (0.0%, impas tanpa untung) setelah HPP, komisi, dan iklan.'
+        : `Status: Tidak Aman — Margin negatif (${formatIDR(estNetProfit)}) setelah HPP, komisi, dan iklan.`,
+    };
+  }
+
+  if (effectiveNetProfit <= 0) {
+    return {
+      netRevenue,
+      totalCogs,
+      estNetProfit,
+      marginPct,
+      shippingUndercharge,
+      effectiveNetProfit,
+      effectiveMarginPct,
+      isSafe: false,
+      safetyLevel: 'UNSAFE',
+      statusLabel: 'Tidak Aman (Tekor Selisih Ongkir)',
+      shortStatusLabel: 'Margin Tidak Aman',
+      detail: `Status: Tidak Aman — Laba bersih +${formatIDR(estNetProfit)} habis tertutup selisih ongkir RajaOngkir -${formatIDR(shippingUndercharge)}.`,
+    };
+  }
+
+  if (effectiveMarginPct < SAFE_NET_MARGIN_PERCENT) {
+    return {
+      netRevenue,
+      totalCogs,
+      estNetProfit,
+      marginPct,
+      shippingUndercharge,
+      effectiveNetProfit,
+      effectiveMarginPct,
+      isSafe: false,
+      safetyLevel: 'THIN',
+      statusLabel: `Kurang Aman (Margin Tipis < ${SAFE_NET_MARGIN_PERCENT}%)`,
+      shortStatusLabel: 'Margin Tipis (Waspada)',
+      detail: `Status: Kurang Aman (Margin Tipis < ${SAFE_NET_MARGIN_PERCENT}%) — Estimasi laba bersih +${formatIDR(estNetProfit)} (${marginPct.toFixed(1)}%).`,
+    };
+  }
+
+  return {
+    netRevenue,
+    totalCogs,
+    estNetProfit,
+    marginPct,
+    shippingUndercharge,
+    effectiveNetProfit,
+    effectiveMarginPct,
+    isSafe: true,
+    safetyLevel: 'SAFE',
+    statusLabel: `Aman (Margin Sehat ≥ ${SAFE_NET_MARGIN_PERCENT}%)`,
+    shortStatusLabel: 'Margin Aman',
+    detail: `Status: Margin Aman — Estimasi laba bersih +${formatIDR(estNetProfit)} (${marginPct.toFixed(1)}%).`,
+  };
+}
+
+export interface MarginSupplierAlternativeOption {
+  supplierId: string;
+  supplierName: string;
+  supplierCity: string;
+  projectedTotalCogs: number;
+  cogsSavings: number;
+  projectedNetProfit: number;
+  projectedMarginPct: number;
+  projectedSafetyLevel: OrderMarginSafetyLevel;
+}
+
+export interface MarginRemediationStep {
+  stepNumber: number;
+  code:
+    | 'DIAGNOSE_COST'
+    | 'SWITCH_OR_NEGOTIATE_SUPPLIER'
+    | 'ADJUST_ECONOMICS'
+    | 'CANCEL_OR_CONFIRM_BUYER';
+  title: string;
+  description: string;
+  recommendedActionLabel: string;
+}
+
+export interface MarginRemediationPlan {
+  isRemediationRequired: boolean;
+  isZeroOrNegative: boolean;
+  breakEvenGapRp: number;
+  safeMarginGapRp: number;
+  primaryCauses: string[];
+  cheaperSupplierOptions: MarginSupplierAlternativeOption[];
+  steps: MarginRemediationStep[];
+}
+
+export function buildMarginRemediationPlan(params: {
+  order: Order;
+  suppliers: Supplier[];
+  products: Product[];
+}): MarginRemediationPlan {
+  const { order, suppliers, products } = params;
+  const safety = evaluateOrderMarginSafety(order);
+  const isZeroOrNegative = safety.effectiveNetProfit <= 0;
+  const isRemediationRequired = safety.safetyLevel !== 'SAFE';
+
+  const breakEvenGapRp =
+    safety.effectiveNetProfit <= 0 ? Math.abs(safety.effectiveNetProfit) + 1 : 0;
+  const safeTargetNetProfit = Math.ceil((safety.netRevenue * SAFE_NET_MARGIN_PERCENT) / 100);
+  const safeMarginGapRp =
+    safety.effectiveNetProfit < safeTargetNetProfit
+      ? safeTargetNetProfit - safety.effectiveNetProfit
+      : 0;
+
+  const primaryCauses: string[] = [];
+  if (safety.netRevenue > 0 && order.discount > safety.netRevenue * 0.1) {
+    primaryCauses.push(
+      `Diskon / potongan pembeli tinggi (${formatIDR(order.discount)}) menekan pendapatan bersih.`
+    );
+  }
+  if (order.subtotal > 0 && safety.totalCogs / order.subtotal >= 0.72) {
+    primaryCauses.push(
+      `Porsi HPP supplier tinggi (${formatIDR(safety.totalCogs)} atau ${((safety.totalCogs / order.subtotal) * 100).toFixed(0)}% dari harga jual).`
+    );
+  }
+  if (order.adCostAttributed > Math.max(0, safety.netRevenue - safety.totalCogs) * 0.35) {
+    primaryCauses.push(
+      `Alokasi biaya iklan besar (${formatIDR(order.adCostAttributed)}) menggerus laba bersih.`
+    );
+  }
+  if (order.marketplaceFee > 0 && safety.netRevenue > 0 && order.marketplaceFee / safety.netRevenue >= 0.08) {
+    primaryCauses.push(
+      `Biaya komisi kanal ${order.channelType} sebesar ${formatIDR(order.marketplaceFee)} cukup signifikan.`
+    );
+  }
+  if (safety.shippingUndercharge > 0) {
+    primaryCauses.push(
+      `Tarif ongkir tertagih kurang ${formatIDR(safety.shippingUndercharge)} dibanding tarif riil RajaOngkir.`
+    );
+  }
+  if (primaryCauses.length === 0 && isRemediationRequired) {
+    primaryCauses.push(
+      'Kombinasi HPP, komisi kanal, diskon, dan biaya iklan membuat margin bersih belum mencapai standar aman ≥ 10%.'
+    );
+  }
+
+  const currentSupplierIds = new Set(order.items.map((i) => i.supplierId));
+  const candidateSuppliers = suppliers.filter(
+    (s) =>
+      s.businessId === order.businessId &&
+      s.status === 'ACTIVE' &&
+      !currentSupplierIds.has(s.id)
+  );
+
+  const cheaperSupplierOptions: MarginSupplierAlternativeOption[] = [];
+  for (const sup of candidateSuppliers) {
+    let hasAllOrAnyLink = false;
+    const projectedTotalCogs = order.items.reduce((sum, item) => {
+      const prod = products.find((p) => p.id === item.productId);
+      const link = prod?.supplierLinks.find((l) => l.supplierId === sup.id);
+      if (link) hasAllOrAnyLink = true;
+      const unitCost = link ? link.purchasePrice : item.purchaseCost;
+      return sum + unitCost * item.quantity;
+    }, 0);
+
+    const cogsSavings = safety.totalCogs - projectedTotalCogs;
+    if (hasAllOrAnyLink && cogsSavings > 0) {
+      const projectedNetProfit = safety.estNetProfit + cogsSavings;
+      const projectedEffective = projectedNetProfit - safety.shippingUndercharge;
+      const projectedMarginPct =
+        safety.netRevenue > 0 ? (projectedNetProfit / safety.netRevenue) * 100 : 0;
+      const projectedEffectivePct =
+        safety.netRevenue > 0 ? (projectedEffective / safety.netRevenue) * 100 : 0;
+
+      const projectedSafetyLevel: OrderMarginSafetyLevel =
+        projectedNetProfit <= 0 || projectedEffective <= 0
+          ? 'UNSAFE'
+          : projectedEffectivePct < SAFE_NET_MARGIN_PERCENT
+            ? 'THIN'
+            : 'SAFE';
+
+      cheaperSupplierOptions.push({
+        supplierId: sup.id,
+        supplierName: sup.name,
+        supplierCity: sup.city,
+        projectedTotalCogs,
+        cogsSavings,
+        projectedNetProfit,
+        projectedMarginPct,
+        projectedSafetyLevel,
+      });
+    }
+  }
+  cheaperSupplierOptions.sort((a, b) => b.cogsSavings - a.cogsSavings);
+
+  const steps: MarginRemediationStep[] = isRemediationRequired
+    ? [
+        {
+          stepNumber: 1,
+          code: 'DIAGNOSE_COST',
+          title: 'Identifikasi Kebocoran Margin & Target Perbaikan',
+          description:
+            breakEvenGapRp > 0
+              ? `Order butuh perbaikan minimal ${formatIDR(breakEvenGapRp)} agar tidak rugi (> Rp 0) dan ${formatIDR(safeMarginGapRp)} untuk mencapai margin aman ≥ ${SAFE_NET_MARGIN_PERCENT}%.`
+              : `Order masih profit tipis (${safety.marginPct.toFixed(1)}%). Butuh tambahan ${formatIDR(safeMarginGapRp)} untuk mencapai standar aman ≥ ${SAFE_NET_MARGIN_PERCENT}%.`,
+          recommendedActionLabel: 'Periksa komponen HPP, diskon, iklan, dan ongkir',
+        },
+        {
+          stepNumber: 2,
+          code: 'SWITCH_OR_NEGOTIATE_SUPPLIER',
+          title: 'Alihkan ke Supplier Lebih Murah atau Negosiasi HPP (WA)',
+          description:
+            cheaperSupplierOptions.length > 0
+              ? `Tersedia ${cheaperSupplierOptions.length} supplier alternatif dengan potensi hemat HPP hingga ${formatIDR(cheaperSupplierOptions[0].cogsSavings)}. Anda juga bisa menegosiasikan diskon grosir ke supplier aktif via WhatsApp.`
+              : 'Belum ada supplier cadangan yang lebih murah di katalog. Hubungi supplier aktif via WhatsApp untuk negosiasi harga beli (HPP) atau paket bundling.',
+          recommendedActionLabel:
+            cheaperSupplierOptions.length > 0
+              ? `Alihkan ke ${cheaperSupplierOptions[0].supplierName}`
+              : 'Negosiasi HPP via WA Supplier',
+        },
+        {
+          stepNumber: 3,
+          code: 'ADJUST_ECONOMICS',
+          title: 'Koreksi Diskon, Biaya Iklan, Selisih Ongkir, atau Harga Jual',
+          description:
+            safety.shippingUndercharge > 0
+              ? `Samakan ongkir tagihan dengan tarif RajaOngkir (tutup kekurangan ${formatIDR(safety.shippingUndercharge)}), kurangi diskon/alokasi iklan, atau perbarui HPP hasil negosiasi agar estimasi laba bersih kembali positif.`
+              : 'Evaluasi ulang diskon promo, alokasi biaya iklan per unit, fee kanal, atau perbarui HPP/harga jual setelah dikonfirmasi dengan supplier/pembeli.',
+          recommendedActionLabel: 'Terapkan Penyesuaian Ekonomi Order',
+        },
+        {
+          stepNumber: 4,
+          code: 'CANCEL_OR_CONFIRM_BUYER',
+          title: 'Konfirmasi Ulang Pembeli atau Batalkan Pesanan Defisit',
+          description:
+            'Jika koreksi harga atau ongkir tidak disetujui pembeli dan pesanan tetap menghasilkan margin ≤ Rp 0, sampaikan pembatalan sopan via WhatsApp lalu batalkan pesanan agar toko tidak menanggung kerugian.',
+          recommendedActionLabel:
+            isZeroOrNegative ? 'Kabari Pembeli / Batalkan Pesanan' : 'Konfirmasi ke Pembeli (WA)',
+        },
+      ]
+    : [];
+
+  return {
+    isRemediationRequired,
+    isZeroOrNegative,
+    breakEvenGapRp,
+    safeMarginGapRp,
+    primaryCauses,
+    cheaperSupplierOptions,
+    steps,
+  };
 }
 
 export function evaluateOrderVerificationChecks(params: {
@@ -166,23 +458,11 @@ export function evaluateOrderVerificationChecks(params: {
     stockNotes.length > 0 ? stockNotes.join(' · ') : 'Belum ada item supplier tertaut.';
 
   // 5. Net Margin Check
-  const netRevenue = order.subtotal - order.discount;
-  const totalCogs = order.items.reduce((sum, i) => sum + i.purchaseCost * i.quantity, 0);
-  const estNetProfit = netRevenue - totalCogs - order.marketplaceFee - order.adCostAttributed;
-  const marginPct = netRevenue > 0 ? (estNetProfit / netRevenue) * 100 : 0;
-  const marginPassed = estNetProfit > 0;
-  const marginDetail = marginPassed
-    ? `Estimasi laba bersih +${formatIDR(estNetProfit)} (${marginPct.toFixed(1)}%).`
-    : `Margin negatif (${formatIDR(estNetProfit)}) setelah HPP, komisi, dan iklan.`;
+  const marginSafety = evaluateOrderMarginSafety(order);
+  const marginPassed = marginSafety.estNetProfit > 0;
+  const marginDetail = marginSafety.detail;
 
   return [
-    {
-      key: 'payment',
-      label: 'Validasi Pembayaran & Risiko COD',
-      description: 'Pastikan status dana masuk atau konfirmasi order COD sebelum kunci stok.',
-      autoPassed: isPaid,
-      auditDetail: paymentDetail,
-    },
     {
       key: 'duplicate_customer',
       label: 'Cek Duplikat & Riwayat Pelanggan',
@@ -210,6 +490,13 @@ export function evaluateOrderVerificationChecks(params: {
       description: 'Pastikan transaksi tetap untung setelah HPP, komisi kanal, dan iklan.',
       autoPassed: marginPassed,
       auditDetail: marginDetail,
+    },
+    {
+      key: 'payment',
+      label: 'Validasi Pembayaran & Risiko COD',
+      description: 'Pastikan status dana masuk atau konfirmasi order COD sebelum kunci stok.',
+      autoPassed: isPaid,
+      auditDetail: paymentDetail,
     },
   ];
 }

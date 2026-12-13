@@ -43,7 +43,9 @@ import {
   findRajaOngkirCity,
 } from './rajaongkir';
 import {
+  buildMarginRemediationPlan,
   countCompletedVerificationChecks,
+  evaluateOrderMarginSafety,
   evaluateOrderVerificationChecks,
   getAutoPassingCheckKeys,
   isCheckProcessVerified,
@@ -885,6 +887,12 @@ export function getStageOperationalControlSpec(params: {
         note: stockProof?.summary || order.stockCheckSummary || stockAudit.auditDetail,
       };
 
+      const marginSafety = evaluateOrderMarginSafety(order);
+      const marginRemediation = buildMarginRemediationPlan({
+        order,
+        suppliers,
+        products,
+      });
       const marginItemBreakdown = order.items
         .map(
           (i) =>
@@ -892,6 +900,16 @@ export function getStageOperationalControlSpec(params: {
         )
         .join(' · ');
       const marginRows: WizardStepDetailRow[] = [
+        {
+          label: 'Status Keamanan Margin',
+          value: marginSafety.statusLabel,
+          tone:
+            marginSafety.safetyLevel === 'SAFE'
+              ? 'good'
+              : marginSafety.safetyLevel === 'THIN'
+                ? 'warn'
+                : 'danger',
+        },
         { label: 'Harga Jual Produk (Subtotal)', value: formatIDR(order.subtotal), mono: true },
         { label: 'Diskon / Potongan Pembeli', value: `- ${formatIDR(order.discount)}`, mono: true },
         { label: 'Pendapatan Produk Bersih', value: formatIDR(netRevenue), mono: true },
@@ -932,11 +950,30 @@ export function getStageOperationalControlSpec(params: {
           mono: true,
         });
       }
+      if (marginRemediation.isRemediationRequired) {
+        marginRows.push({
+          label:
+            marginRemediation.breakEvenGapRp > 0
+              ? 'Perbaikan Min. (Impas / Aman ≥10%)'
+              : 'Tambahan untuk Margin Aman ≥10%',
+          value:
+            marginRemediation.breakEvenGapRp > 0
+              ? `+${formatIDR(marginRemediation.breakEvenGapRp)} (Impas) · +${formatIDR(marginRemediation.safeMarginGapRp)} (Aman)`
+              : `+${formatIDR(marginRemediation.safeMarginGapRp)}`,
+          tone: marginRemediation.breakEvenGapRp > 0 ? 'danger' : 'warn',
+          mono: true,
+        });
+      }
       marginRows.push(
         {
           label: 'Laba Bersih & Margin Bersih %',
           value: `${estNetProfit >= 0 ? '+' : ''}${formatIDR(estNetProfit)} (${marginPct.toFixed(1)}%)`,
-          tone: estNetProfit > 0 ? 'good' : 'danger',
+          tone:
+            marginSafety.safetyLevel === 'SAFE'
+              ? 'good'
+              : marginSafety.safetyLevel === 'THIN'
+                ? 'warn'
+                : 'danger',
           mono: true,
         },
         {
@@ -948,24 +985,71 @@ export function getStageOperationalControlSpec(params: {
 
       const marginProcessResult: WizardStepProcessResult = {
         headline: marginDone
-          ? 'Hasil Perhitungan & Audit Margin Bersih (Terpenuhi)'
+          ? `Hasil Audit Margin Bersih (${marginSafety.shortStatusLabel} · Terpenuhi)`
           : marginAudit.autoPassed
-            ? 'Rincian Perhitungan Margin Transaksi (Siap Disahkan)'
-            : 'Peringatan Margin Bersih Negatif / Defisit',
+            ? `Rincian Margin Transaksi (${marginSafety.shortStatusLabel} · Siap Disahkan)`
+            : `Peringatan Margin (${marginSafety.shortStatusLabel})`,
         executedBy: marginProof?.executedBy,
         executedAt: marginProof?.executedAt,
         evidenceRef: marginProof?.evidenceRef,
         rows: marginRows,
         formulaSummary: `${formatIDR(netRevenue)} (Net) - ${formatIDR(totalCogs)} (HPP) - ${formatIDR(order.marketplaceFee)} (Komisi) - ${formatIDR(order.adCostAttributed)} (Iklan) = ${estNetProfit >= 0 ? '+' : ''}${formatIDR(estNetProfit)} (${marginPct.toFixed(1)}%)`,
-        note: marginItemBreakdown || marginAudit.auditDetail,
+        note: marginItemBreakdown
+          ? `${marginSafety.detail} Rincian item: ${marginItemBreakdown}`
+          : marginAudit.auditDetail,
       };
 
       const allVerReady = checklistComplete && invoiceDone;
 
       const workflowSteps: StageWorkflowStep[] = [
         {
-          id: 'step-ver-stock',
+          id: 'step-ver-dup',
           stepNumber: 1,
+          title: 'Audit Duplikat 24 Jam & Riwayat Pelanggan',
+          description:
+            dupDone && dupProof
+              ? `${dupProof.summary} (Bukti: ${dupProof.evidenceRef})`
+              : dupWa.state === 'WAITING_REPLY'
+                ? 'Pesan klarifikasi sudah dikirim ke WhatsApp pembeli. Wajib tunggu balasan konfirmasi sebelum langkah ini diselesaikan.'
+                : dupAudit.auditDetail,
+          status: dupDone ? 'done' : 'pending',
+          statusLabel: dupDone
+            ? 'Terpenuhi'
+            : dupWa.state === 'WAITING_REPLY'
+              ? 'Menunggu Balasan Pembeli'
+              : dupAudit.autoPassed
+                ? 'Siap Diaudit'
+                : 'Perlu Klarifikasi',
+          controlType: 'AUDIT_DUPLICATE_CUSTOMER',
+          requiredForNextStage: true,
+          blockReason:
+            dupWa.state === 'WAITING_REPLY'
+              ? 'Wajib menunggu balasan klarifikasi pembeli di chat WhatsApp.'
+              : null,
+          processResult: dupProcessResult,
+          waExchange: dupWa,
+        },
+        {
+          id: 'step-ver-addr',
+          stepNumber: 2,
+          title: 'Audit Alamat, Kurir & Selisih Ongkir (RajaOngkir)',
+          description:
+            addrDone && addrProof
+              ? `${addrProof.summary} (Bukti: ${addrProof.evidenceRef})`
+              : `${addrAudit.auditDetail} Alamat: ${order.shippingAddress || '-'}`,
+          status: addrDone ? 'done' : 'pending',
+          statusLabel: addrDone
+            ? 'Terpenuhi'
+            : addrAudit.autoPassed
+              ? 'Siap Diaudit'
+              : 'Perlu Dilengkapi',
+          controlType: 'AUDIT_ADDRESS_COURIER',
+          requiredForNextStage: true,
+          processResult: addrProcessResult,
+        },
+        {
+          id: 'step-ver-stock',
+          stepNumber: 3,
           title: 'Verifikasi Stok & Kesiapan Supplier',
           description:
             stockDone && stockProof
@@ -1001,66 +1085,26 @@ export function getStageOperationalControlSpec(params: {
           waExchange: stockWa,
         },
         {
-          id: 'step-ver-addr',
-          stepNumber: 2,
-          title: 'Audit Alamat, Kurir & Selisih Ongkir (RajaOngkir)',
-          description:
-            addrDone && addrProof
-              ? `${addrProof.summary} (Bukti: ${addrProof.evidenceRef})`
-              : `${addrAudit.auditDetail} Alamat: ${order.shippingAddress || '-'}`,
-          status: addrDone ? 'done' : 'pending',
-          statusLabel: addrDone
-            ? 'Terpenuhi'
-            : addrAudit.autoPassed
-              ? 'Siap Diaudit'
-              : 'Perlu Dilengkapi',
-          controlType: 'AUDIT_ADDRESS_COURIER',
-          requiredForNextStage: true,
-          processResult: addrProcessResult,
-        },
-        {
-          id: 'step-ver-dup',
-          stepNumber: 3,
-          title: 'Audit Duplikat 24 Jam & Riwayat Pelanggan',
-          description:
-            dupDone && dupProof
-              ? `${dupProof.summary} (Bukti: ${dupProof.evidenceRef})`
-              : dupWa.state === 'WAITING_REPLY'
-                ? 'Pesan klarifikasi sudah dikirim ke WhatsApp pembeli. Wajib tunggu balasan konfirmasi sebelum langkah ini diselesaikan.'
-                : dupAudit.auditDetail,
-          status: dupDone ? 'done' : 'pending',
-          statusLabel: dupDone
-            ? 'Terpenuhi'
-            : dupWa.state === 'WAITING_REPLY'
-              ? 'Menunggu Balasan Pembeli'
-              : dupAudit.autoPassed
-                ? 'Siap Diaudit'
-                : 'Perlu Klarifikasi',
-          controlType: 'AUDIT_DUPLICATE_CUSTOMER',
-          requiredForNextStage: true,
-          blockReason:
-            dupWa.state === 'WAITING_REPLY'
-              ? 'Wajib menunggu balasan klarifikasi pembeli di chat WhatsApp.'
-              : null,
-          processResult: dupProcessResult,
-          waExchange: dupWa,
-        },
-        {
           id: 'step-ver-margin',
           stepNumber: 4,
           title: 'Validasi Margin Bersih Transaksi',
           description:
             marginDone && marginProof
-              ? `${marginProof.summary} (Bukti: ${marginProof.evidenceRef})`
+              ? `${marginSafety.statusLabel} · ${marginProof.summary} (Bukti: ${marginProof.evidenceRef})`
               : marginAudit.auditDetail,
           status: marginDone ? 'done' : marginAudit.autoPassed ? 'pending' : 'blocked',
           statusLabel: marginDone
-            ? 'Terpenuhi'
+            ? `Terpenuhi · ${marginSafety.shortStatusLabel}`
             : marginAudit.autoPassed
-              ? 'Siap Diaudit'
-              : 'Margin Negatif',
+              ? marginSafety.safetyLevel === 'SAFE'
+                ? 'Margin Aman · Siap Diaudit'
+                : `${marginSafety.shortStatusLabel} · Siap Diaudit`
+              : 'Margin Tidak Aman',
           controlType: 'AUDIT_MARGIN',
           requiredForNextStage: true,
+          blockReason: !marginAudit.autoPassed
+            ? `${marginSafety.detail} Jalankan Prosedur Penanggulangan Margin di bawah: alihkan/nego supplier, koreksi diskon/iklan/ongkir/HPP, atau batalkan pesanan.`
+            : null,
           processResult: marginProcessResult,
         },
         {
@@ -1123,7 +1167,7 @@ export function getStageOperationalControlSpec(params: {
           title: `Loloskan ke Status Terverifikasi (${checklistDone}/${VERIFICATION_CHECK_KEYS.length} Audit${invoiceDone ? ' · Invoice Terkirim' : ''})`,
           description: allVerReady
             ? 'Seluruh 5 audit pra-PO, pengiriman invoice, dan validasi pembayaran terbukti sah. Pesanan siap masuk tahap penerbitan PO supplier.'
-            : 'Selesaikan langkah 1–6 secara berurutan (stok, alamat/ongkir, duplikat, margin, kirim invoice, lalu validasi bayar/COD) hingga lengkap.',
+            : 'Selesaikan langkah 1–6 secara berurutan (duplikat & riwayat, alamat & ongkir, stok supplier, margin, kirim invoice, lalu validasi bayar/COD) hingga lengkap.',
           status: allVerReady ? 'pending' : 'blocked',
           statusLabel: allVerReady ? 'Siap Lanjut' : 'Terkunci',
           controlType: 'ADVANCE_STAGE',
@@ -1142,7 +1186,7 @@ export function getStageOperationalControlSpec(params: {
         ownerRole,
         slaTarget: '< 30 menit (Prepaid) / < 6 jam (COD)',
         controlObjective:
-          'Audit stok supplier, alamat & ongkir RajaOngkir, duplikat pelanggan, dan margin bersih lebih dulu, lalu kirim invoice dan lanjut validasi pembayaran/COD secara terpisah & berurutan.',
+          'Audit duplikat & riwayat pelanggan, alamat & ongkir RajaOngkir, stok & kesiapan supplier, dan margin bersih lebih dulu, lalu kirim invoice dan lanjut validasi pembayaran/COD secara terpisah & berurutan.',
         gates: [
           {
             id: 'gate-ver-stock',
@@ -1219,7 +1263,7 @@ export function getStageOperationalControlSpec(params: {
           ? null
           : !invoiceDone
             ? 'Kirim invoice ke pembeli (langkah 5) dan selesaikan validasi pembayaran/COD (langkah 6) terlebih dahulu.'
-            : 'Selesaikan seluruh langkah verifikasi (stok → alamat/ongkir → duplikat → margin → kirim invoice → bayar/COD) hingga lengkap.',
+            : 'Selesaikan seluruh langkah verifikasi (duplikat & riwayat → alamat/ongkir → stok supplier → margin → kirim invoice → bayar/COD) hingga lengkap.',
       };
     }
 
@@ -2979,7 +3023,7 @@ function getStageTransitionImpactNote(
 
   switch (nextStage) {
     case 'VERIFICATION':
-      return 'Pesanan masuk ke tahap Verifikasi oleh Admin untuk audit stok supplier, alamat & ongkir RajaOngkir, duplikat, margin, kirim invoice, lalu validasi bayar/COD.';
+      return 'Pesanan masuk ke tahap Verifikasi oleh Admin untuk audit duplikat & riwayat pelanggan, alamat & ongkir RajaOngkir, stok & kesiapan supplier, margin, kirim invoice, lalu validasi bayar/COD.';
     case 'VERIFIED':
       return 'Pesanan dinyatakan terverifikasi 5/5 & sah untuk segera diberi kabar ke pembeli serta diterbitkan Purchase Order (PO) ke supplier.';
     case 'WAITING FOR SUPPLIER':
