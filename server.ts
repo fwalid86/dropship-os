@@ -6,12 +6,10 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
-import {
-  createMarketplaceRouter,
-  getMarketplaceHealthSummary,
-} from './server/marketplace/router';
+import { createMarketplaceRouter, getMarketplaceHealthSummary } from './server/marketplace/router';
 import { createMarketingRouter } from './server/marketing/router';
 import { getMarketingHealthSummary } from './server/marketing/adapters';
+import { createResearchExtensionRouter } from './server/research/extensionRouter';
 import {
   channelRegistry,
   fonnteAdapter,
@@ -32,6 +30,8 @@ import {
   queryRajaOngkirWaybill,
 } from './server/logistics/rajaongkir';
 import { RAJAONGKIR_CITIES, SupportedCourierCode } from './src/utils/rajaongkir';
+import { parseGosomMapsOutput } from './src/utils/gosomMapsImporter';
+import { normalizeWhatsAppChatFormat } from './src/utils/aiTextFormatter';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -52,6 +52,7 @@ app.use(
 );
 app.use(createMarketplaceRouter());
 app.use(createMarketingRouter());
+app.use(createResearchExtensionRouter());
 
 function getGeminiClient(): GoogleGenAI | null {
   const key = process.env.GEMINI_API_KEY;
@@ -163,6 +164,7 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     aiConfigured: Boolean(ai),
+    gmapsScraperConfigured: Boolean(getGosomScraperConfig()),
     fonnteConfigured: fonnteAdapter.isConfigured(),
     openwaConfigured: openWaAdapter.isConfigured(),
     openwaRealtimeConnected: openWaAdapter.isRealtimeBridgeConnected(),
@@ -659,10 +661,18 @@ app.post('/api/ai/chat', async (req, res) => {
     }
 
     const systemInstruction = `Kamu adalah Asisten Bisnis AI untuk Dropship OS (fokus pasar Indonesia, mata uang IDR / Rupiah).
-Jawab dalam Bahasa Indonesia yang ringkas, profesional, berbasis data aktual yang diberikan pada konteks bisnis berikut.
-Jangan mengarang angka di luar konteks. Bedakan antara laba kotor (gross profit) dan estimasi laba bersih (net profit).
+Jawab dalam Bahasa Indonesia yang ringkas, profesional, dan berbasis data aktual pada konteks bisnis berikut.
+Jangan mengarang angka di luar konteks. Selalu bedakan antara laba kotor (gross profit) dan estimasi laba bersih (net profit).
 Analisis juga metrik lanjutan jika tersedia di konteks: ROAS kampanye iklan per kanal (campaignRoasByChannel & adPausedRecommendations), tingkat retur/RTS COD per kota & ekspedisi (codRtsByCity & codRtsByCourier), varian stok menipis (lowStockVariants), dan produk bermargin tipis/minus (thinOrNegativeMarginProducts) untuk memberikan rekomendasi praktis kapan menaikkan harga, mengganti supplier, atau menjeda iklan boncos.
 Jika user meminta aksi sensitif (transaksi keuangan, ubah harga massal, kirim pesan ke supplier, refund, atau batalkan pesanan), usulkan aksi melalui field suggestedAction agar user mengkonfirmasi secara eksplisit sebelum dieksekusi.
+
+ATURAN FORMAT JAWABAN (WAJIB DIPATUHI):
+1. Field \`reply\`:
+   - Buka dengan 1 kalimat ringkasan inti (1-2 baris).
+   - Susun rincian data menggunakan baris poin (\`- \`) atau daftar bernomor (\`1. \`) agar mudah dipindai, jangan mengirim satu paragraf panjang tanpa jeda baris.
+   - Tebalkan angka nominal Rupiah, persentase, kode SKU, dan nama produk/kota menggunakan \`**teks**\` (contoh: **Rp 145.000**, **ROAS 3.8x**).
+2. Field \`highlights\`: Maksimal 4 ringkasan metrik singkat format \`Label: Nilai\` (contoh: \`ROAS Terbaik: Shopee (4.2x)\`).
+3. Field \`nextSteps\`: 1-3 langkah tindakan praktis berikutnya yang bisa dikerjakan admin hari ini.
 
 KONTEKS BISNIS AKTUAL:
 ${JSON.stringify(businessContext, null, 2)}`;
@@ -687,12 +697,17 @@ ${JSON.stringify(businessContext, null, 2)}`;
           properties: {
             reply: {
               type: Type.STRING,
-              description: 'Jawaban analisis bisnis yang ringkas, jelas, dan akurat.',
+              description: 'Jawaban analisis bisnis terstruktur dengan paragraf singkat, poin bullet/bernomor, dan penebalan angka kunci (**Rp ...**).',
             },
             highlights: {
               type: Type.ARRAY,
               items: { type: Type.STRING },
-              description: 'Maksimal 3 poin temuan utama dari data.',
+              description: 'Maksimal 4 poin metrik ringkas format "Label: Nilai".',
+            },
+            nextSteps: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: '1 hingga 3 langkah tindak lanjut praktis untuk admin.',
             },
             suggestedAction: {
               type: Type.OBJECT,
@@ -832,6 +847,13 @@ ATURAN WAJIB:
 5. Jika SUPPLIER mengirim nomor resi -> "SUPPLIER_TRACKING_NUMBER" dan isi extractedTrackingNumber.
 6. Jika PELANGGAN menyatakan siap COD ("siap terima") -> "CUSTOMER_COD_READY" dan markCodReady=true.
 
+ATURAN FORMAT BALASAN CHAT (\`suggestedAutoReply\`):
+- Gunakan format WhatsApp yang rapi, ramah, dan mudah dibaca di layar HP:
+  1) Sapaan singkat + inti jawaban (maksimal 2 kalimat per paragraf).
+  2) Jika menanyakan kelengkapan data atau merinci item/resi, pisahkan dengan baris baru dan poin \`- \` atau angka \`1. \`.
+  3) Gunakan tanda bintang tunggal \`*teks*\` untuk menebalkan nama produk, nominal, atau status penting (jangan gunakan \`**ganda**\` atau heading \`#\`).
+- Field \`summary\`: ringkas dalam 1 kalimat jelas untuk log admin.
+
 KONTEKS SESI SAAT INI:
 ${JSON.stringify(agentSession || {}, null, 2)}
 
@@ -890,7 +912,10 @@ ${JSON.stringify((recentMessages || []).slice(-6), null, 2)}`;
       },
     });
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
+    const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
+    if (typeof parsed.suggestedAutoReply === 'string') {
+      parsed.suggestedAutoReply = normalizeWhatsAppChatFormat(parsed.suggestedAutoReply);
+    }
     res.json({
       source: 'GEMINI_AI',
       ...parsed,
@@ -900,6 +925,505 @@ ${JSON.stringify((recentMessages || []).slice(-6), null, 2)}`;
     res.status(502).json({
       error: 'GEMINI_UPSTREAM_ERROR',
       message: err instanceof Error ? err.message : 'Gagal memproses pesan dengan Gemini AI.',
+    });
+  }
+});
+
+app.post('/api/ai/research', async (req, res) => {
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'GEMINI_API_KEY_UNCONFIGURED',
+      message: 'GEMINI_API_KEY belum dikonfigurasi di server.',
+    });
+    return;
+  }
+
+  try {
+    const {
+      productName,
+      category,
+      targetChannel,
+      competitorMinPrice,
+      competitorMaxPrice,
+      targetSellingPrice,
+      wholesaleCost,
+      weightGrams,
+      competitorReviewNotes,
+    } = (req.body || {}) as {
+      productName?: string;
+      category?: string;
+      targetChannel?: string;
+      competitorMinPrice?: number;
+      competitorMaxPrice?: number;
+      targetSellingPrice?: number;
+      wholesaleCost?: number;
+      weightGrams?: number;
+      competitorReviewNotes?: string;
+    };
+
+    if (!productName || typeof productName !== 'string' || !productName.trim()) {
+      res.status(400).json({ error: 'INVALID_REQUEST', message: 'Nama produk wajib diisi.' });
+      return;
+    }
+
+    const systemInstruction = `Kamu adalah Analis Riset Produk E-Commerce & Sourcing Indonesia untuk Dropship OS.
+Berikan analisis objektif berbasis pasar Indonesia (Shopee, Tokopedia, TikTok Shop) dalam Bahasa Indonesia.
+Fokus pada kelayakan dropship: pain point dari ulasan pembeli, angle iklan/konten yang menjual, risiko retur/ongkir/kompetisi, harga jual psikologis, serta ide bundling/upsell untuk menaikkan AOV.
+Jangan mengarang klaim medis/palsu.`;
+
+    const prompt = `Analisis kandidat produk riset berikut:
+Nama Produk: ${productName.trim()}
+Kategori: ${category || 'Umum'}
+Kanal Target: ${targetChannel || 'Shopee'}
+Rentang Harga Kompetitor: Rp ${Number(competitorMinPrice || 0).toLocaleString('id-ID')} - Rp ${Number(competitorMaxPrice || 0).toLocaleString('id-ID')}
+Harga Jual Target: Rp ${Number(targetSellingPrice || 0).toLocaleString('id-ID')}
+Estimasi Harga Modal Supplier: Rp ${Number(wholesaleCost || 0).toLocaleString('id-ID')}
+Berat Estimasi: ${Number(weightGrams || 400)} gram
+Catatan / Keluhan Ulasan Kompetitor: ${competitorReviewNotes || 'Belum ada catatan ulasan khusus.'}`;
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        systemInstruction,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            marketDemandSummary: {
+              type: Type.STRING,
+              description: 'Ringkasan potensi permintaan & daya tarik produk di Indonesia.',
+            },
+            targetAudience: {
+              type: Type.STRING,
+              description: 'Segmen pembeli paling potensial di Indonesia.',
+            },
+            painPoints: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Maksimal 4 masalah pembeli atau kelemahan produk kompetitor.',
+            },
+            winningAngles: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Maksimal 4 angle hook konten/iklan untuk TikTok/Reels/Shopee.',
+            },
+            riskWarnings: {
+              type: Type.ARRAY,
+              items: { type: Type.STRING },
+              description: 'Maksimal 3 risiko operasional/ongkir/COD yang perlu diantisipasi.',
+            },
+            suggestedSellingPrice: {
+              type: Type.NUMBER,
+              description: 'Rekomendasi harga jual IDR yang kompetitif namun tetap menjaga margin.',
+            },
+            suggestedBundlingIdea: {
+              type: Type.STRING,
+              description: 'Ide paket bundling atau bonus kecil untuk menaikkan konversi.',
+            },
+          },
+          required: [
+            'marketDemandSummary',
+            'targetAudience',
+            'painPoints',
+            'winningAngles',
+            'riskWarnings',
+            'suggestedSellingPrice',
+            'suggestedBundlingIdea',
+          ],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((response.text ?? '{}').trim());
+    res.json({
+      source: 'gemini',
+      analyzedAt: new Date().toISOString(),
+      ...parsed,
+    });
+  } catch (err) {
+    console.error('Gemini product research error:', err);
+    res.status(502).json({
+      error: 'GEMINI_UPSTREAM_ERROR',
+      message: err instanceof Error ? err.message : 'Gagal menganalisis produk dengan Gemini AI.',
+    });
+  }
+});
+
+app.post('/api/ai/research-trends', async (req, res) => {
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'GEMINI_API_KEY_UNCONFIGURED',
+      message: 'GEMINI_API_KEY belum dikonfigurasi di server.',
+    });
+    return;
+  }
+
+  try {
+    const { niche, targetMarketplace, maxModalIdr, focusMode } = (req.body || {}) as {
+      niche?: string;
+      targetMarketplace?: string;
+      maxModalIdr?: number;
+      focusMode?: 'PRODUCT_TRENDS' | 'SUPPLIER_HUBS';
+    };
+
+    if (!niche || typeof niche !== 'string' || !niche.trim()) {
+      res.status(400).json({ error: 'INVALID_REQUEST', message: 'Niche atau kata kunci wajib diisi.' });
+      return;
+    }
+
+    const modeText =
+      focusMode === 'SUPPLIER_HUBS'
+        ? 'fokus pencarian sentra produksi lokal, pabrik/konveksi, distributor utama, dan kata kunci pencarian supplier tangan pertama di Indonesia'
+        : 'fokus riset ide winning product yang sedang dicari pembeli Indonesia, estimasi harga modal vs jual, dan potensi repeat order';
+
+    const prompt = `Lakukan riset pasar e-commerce Indonesia (${modeText}) untuk:
+- Niche / Kategori: ${niche.trim()}
+- Target Kanal: ${targetMarketplace || 'Shopee & TikTok Shop'}
+- Batas Maksimal Modal per Unit: Rp ${Number(maxModalIdr || 100000).toLocaleString('id-ID')}
+
+Berikan jawaban terstruktur dalam Bahasa Indonesia mencakup:
+1. 4-5 rekomendasi ide produk spesifik atau sentra supplier tangan pertama di Indonesia (sebutkan kota sentra seperti Bandung, Jakarta Barat/Tanah Abang, Solo, Surabaya, Tangerang jika relevan).
+2. Estimasi kisaran harga modal vs harga jual pasar IDR.
+3. Kata kunci pencarian supplier tangan pertama yang efektif (di Google Maps, direktori pabrik, atau grosir).
+4. Kriteria verifikasi agar tidak tertipu reseller/makelar.`;
+
+    const response = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: prompt,
+      config: {
+        tools: [{ googleSearch: {} }],
+      },
+    });
+
+    const rawChunks =
+      response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+    const groundingSources = rawChunks
+      .map((c: { web?: { uri?: string; title?: string } }) =>
+        c?.web?.uri
+          ? {
+              uri: c.web.uri,
+              title: c.web.title || c.web.uri,
+            }
+          : null
+      )
+      .filter((x): x is { uri: string; title: string } => Boolean(x))
+      .slice(0, 8);
+
+    res.json({
+      source: 'gemini',
+      markdown: response.text ?? '',
+      groundingSources,
+      generatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.error('Gemini trend discovery error:', err);
+    res.status(502).json({
+      error: 'GEMINI_UPSTREAM_ERROR',
+      message:
+        err instanceof Error
+          ? err.message
+          : 'Gagal mencari tren pasar & referensi supplier dengan Gemini AI.',
+    });
+  }
+});
+
+function getGosomScraperConfig(): {
+  baseUrl: string;
+  host: string;
+  apiKey?: string;
+} | null {
+  const rawBase = (process.env.GMAPS_SCRAPER_BASE_URL || '').trim();
+  if (!rawBase) return null;
+  try {
+    const parsed = new URL(rawBase);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const hostname = parsed.hostname.toLowerCase();
+    if (
+      hostname === '169.254.169.254' ||
+      hostname === 'metadata.google.internal' ||
+      hostname.endsWith('.internal')
+    ) {
+      return null;
+    }
+    const cleanBase = parsed.toString().replace(/\/+$/, '');
+    const apiKey = (process.env.GMAPS_SCRAPER_API_KEY || '').trim() || undefined;
+    return { baseUrl: cleanBase, host: parsed.host, apiKey };
+  } catch {
+    return null;
+  }
+}
+
+function buildGosomHeaders(apiKey?: string, includeJson = true): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (includeJson) headers['Content-Type'] = 'application/json';
+  if (apiKey) {
+    headers['X-API-Key'] = apiKey;
+    headers['Authorization'] = `Bearer ${apiKey}`;
+  }
+  return headers;
+}
+
+app.get('/api/sourcing/gmaps-scraper/status', async (_req, res) => {
+  const cfg = getGosomScraperConfig();
+  if (!cfg) {
+    res.json({
+      configured: false,
+      reachable: false,
+      hasApiKey: false,
+      message:
+        'GMAPS_SCRAPER_BASE_URL belum dikonfigurasi. Anda tetap bisa memakai Impor CSV/JSON hasil CLI gosom/google-maps-scraper.',
+    });
+    return;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
+    const resp = await fetch(`${cfg.baseUrl}/api/v1/jobs`, {
+      method: 'GET',
+      headers: buildGosomHeaders(cfg.apiKey, false),
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+
+    res.json({
+      configured: true,
+      reachable: resp.ok,
+      host: cfg.host,
+      hasApiKey: Boolean(cfg.apiKey),
+      statusCode: resp.status,
+      message: resp.ok
+        ? `Terhubung ke instance gosom/google-maps-scraper (${cfg.host}).`
+        : `Server scraper merespons HTTP ${resp.status}. Periksa endpoint /api/v1/jobs atau GMAPS_SCRAPER_API_KEY.`,
+    });
+  } catch (err) {
+    res.json({
+      configured: true,
+      reachable: false,
+      host: cfg.host,
+      hasApiKey: Boolean(cfg.apiKey),
+      message:
+        err instanceof Error
+          ? `Tidak dapat menghubungi ${cfg.host}: ${err.message}`
+          : `Tidak dapat menghubungi ${cfg.host}.`,
+    });
+  }
+});
+
+app.get('/api/sourcing/gmaps-scraper/jobs', async (_req, res) => {
+  const cfg = getGosomScraperConfig();
+  if (!cfg) {
+    res.status(503).json({
+      error: 'GMAPS_SCRAPER_UNCONFIGURED',
+      message: 'GMAPS_SCRAPER_BASE_URL belum diset di environment server.',
+    });
+    return;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    const resp = await fetch(`${cfg.baseUrl}/api/v1/jobs`, {
+      method: 'GET',
+      headers: buildGosomHeaders(cfg.apiKey, false),
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    const text = await resp.text();
+    const data = text ? JSON.parse(text) : [];
+    if (!resp.ok) {
+      res.status(resp.status).json({
+        error: 'GMAPS_SCRAPER_UPSTREAM_ERROR',
+        message: `Gagal memuat daftar job scraper (HTTP ${resp.status}).`,
+        upstream: data,
+      });
+      return;
+    }
+    res.json({ ok: true, jobs: Array.isArray(data) ? data : data?.jobs || data?.data || [] });
+  } catch (err) {
+    res.status(502).json({
+      error: 'GMAPS_SCRAPER_UNREACHABLE',
+      message: err instanceof Error ? err.message : 'Gagal terhubung ke gosom/google-maps-scraper.',
+    });
+  }
+});
+
+app.post('/api/sourcing/gmaps-scraper/jobs', async (req, res) => {
+  const cfg = getGosomScraperConfig();
+  if (!cfg) {
+    res.status(503).json({
+      error: 'GMAPS_SCRAPER_UNCONFIGURED',
+      message: 'GMAPS_SCRAPER_BASE_URL belum diset di environment server.',
+    });
+    return;
+  }
+
+  const body = (req.body || {}) as {
+    name?: string;
+    keywords?: unknown;
+    lang?: string;
+    depth?: number;
+    email?: boolean;
+    maxTime?: number;
+    zoom?: number;
+    lat?: string | number;
+    lon?: string | number;
+  };
+
+  const keywords = Array.isArray(body.keywords)
+    ? body.keywords
+        .filter((k): k is string => typeof k === 'string' && k.trim().length > 0)
+        .map((k) => k.trim())
+        .slice(0, 25)
+    : [];
+
+  if (keywords.length === 0) {
+    res.status(400).json({
+      error: 'INVALID_KEYWORDS',
+      message: 'Minimal 1 kata kunci pencarian supplier wajib diisi.',
+    });
+    return;
+  }
+
+  const payload = {
+    name: typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 100) : `Dropship Sourcing ${new Date().toISOString().slice(0, 10)}`,
+    keywords,
+    lang: typeof body.lang === 'string' && body.lang.trim() ? body.lang.trim().slice(0, 10) : 'id',
+    depth: Math.max(1, Math.min(20, Number(body.depth) || 5)),
+    email: Boolean(body.email),
+    max_time: Math.max(30, Math.min(900, Number(body.maxTime) || 180)),
+    ...(body.zoom ? { zoom: Number(body.zoom) } : {}),
+    ...(body.lat !== undefined && body.lon !== undefined
+      ? { lat: String(body.lat), lon: String(body.lon) }
+      : {}),
+  };
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    let resp = await fetch(`${cfg.baseUrl}/api/v1/jobs`, {
+      method: 'POST',
+      headers: buildGosomHeaders(cfg.apiKey, true),
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (resp.status === 404) {
+      resp = await fetch(`${cfg.baseUrl}/api/v1/scrape`, {
+        method: 'POST',
+        headers: buildGosomHeaders(cfg.apiKey, true),
+        body: JSON.stringify({
+          keyword: keywords[0],
+          keywords,
+          lang: payload.lang,
+          max_depth: payload.depth,
+          email: payload.email,
+        }),
+        signal: controller.signal,
+      });
+    }
+    clearTimeout(timeout);
+    const rawText = await resp.text();
+    let parsed: unknown = rawText;
+    try {
+      parsed = rawText ? JSON.parse(rawText) : {};
+    } catch {
+      parsed = { rawText };
+    }
+    if (!resp.ok) {
+      res.status(resp.status).json({
+        error: 'GMAPS_SCRAPER_JOB_CREATE_FAILED',
+        message: `Server scraper menolak job (HTTP ${resp.status}).`,
+        upstream: parsed,
+      });
+      return;
+    }
+    res.json({ ok: true, job: parsed });
+  } catch (err) {
+    res.status(502).json({
+      error: 'GMAPS_SCRAPER_UNREACHABLE',
+      message: err instanceof Error ? err.message : 'Gagal mengirim job ke gosom/google-maps-scraper.',
+    });
+  }
+});
+
+app.get('/api/sourcing/gmaps-scraper/jobs/:jobId', async (req, res) => {
+  const cfg = getGosomScraperConfig();
+  if (!cfg) {
+    res.status(503).json({
+      error: 'GMAPS_SCRAPER_UNCONFIGURED',
+      message: 'GMAPS_SCRAPER_BASE_URL belum diset di environment server.',
+    });
+    return;
+  }
+
+  const jobId = (req.params.jobId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{1,120}$/.test(jobId)) {
+    res.status(400).json({
+      error: 'INVALID_JOB_ID',
+      message: 'Format ID job tidak valid.',
+    });
+    return;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10000);
+    const jobResp = await fetch(`${cfg.baseUrl}/api/v1/jobs/${encodeURIComponent(jobId)}`, {
+      method: 'GET',
+      headers: buildGosomHeaders(cfg.apiKey, false),
+      signal: controller.signal,
+    });
+    const jobText = await jobResp.text();
+    let jobData: Record<string, unknown> = {};
+    try {
+      jobData = jobText ? (JSON.parse(jobText) as Record<string, unknown>) : {};
+    } catch {
+      jobData = { raw: jobText };
+    }
+
+    if (!jobResp.ok) {
+      clearTimeout(timeout);
+      res.status(jobResp.status).json({
+        error: 'GMAPS_SCRAPER_JOB_FETCH_FAILED',
+        message: `Gagal membaca status job ${jobId} (HTTP ${jobResp.status}).`,
+      });
+      return;
+    }
+
+    let parsedLeads = [] as ReturnType<typeof parseGosomMapsOutput>['leads'];
+    const downloadRequested = req.query.download === '1' || req.query.download === 'true';
+    const statusLower = String(jobData.status || jobData.state || '').toLowerCase();
+
+    if (Array.isArray(jobData.results) || Array.isArray(jobData.data)) {
+      parsedLeads = parseGosomMapsOutput(JSON.stringify(jobData)).leads;
+    } else if (downloadRequested || statusLower === 'ok' || statusLower === 'completed') {
+      const dlResp = await fetch(
+        `${cfg.baseUrl}/api/v1/jobs/${encodeURIComponent(jobId)}/download`,
+        {
+          method: 'GET',
+          headers: buildGosomHeaders(cfg.apiKey, false),
+          signal: controller.signal,
+        }
+      );
+      if (dlResp.ok) {
+        const dlText = await dlResp.text();
+        parsedLeads = parseGosomMapsOutput(dlText).leads;
+      }
+    }
+
+    clearTimeout(timeout);
+    res.json({
+      ok: true,
+      job: jobData,
+      leads: parsedLeads,
+    });
+  } catch (err) {
+    res.status(502).json({
+      error: 'GMAPS_SCRAPER_UNREACHABLE',
+      message: err instanceof Error ? err.message : 'Gagal mengambil hasil job gosom/google-maps-scraper.',
     });
   }
 });

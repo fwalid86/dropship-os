@@ -412,6 +412,7 @@ export function OrderProgress2D({
   onLaunchWa,
 }: OrderProgress2DProps) {
   const setActivePage = useAppStore((s) => s.setActivePage);
+  const setFlowchartMode = useAppStore((s) => s.setFlowchartMode);
   const [focusedFilter, setFocusedFilter] = useState<
     | { type: 'ALL_ACTIVE' }
     | { type: 'PHASE'; phaseId: OrderProgressPhaseId }
@@ -525,7 +526,10 @@ export function OrderProgress2D({
               type="button"
               size="sm"
               variant="ghost"
-              onClick={() => setActivePage('process-flowchart')}
+              onClick={() => {
+                setFlowchartMode('operations');
+                setActivePage('process-flowchart');
+              }}
             >
               <GitBranch className="w-3.5 h-3.5 text-blue-500" />
               <span>Diagram Alir Lengkap</span>

@@ -3,6 +3,7 @@ import {
   BookOpen,
   Calendar,
   ExternalLink,
+  GitBranch,
   Megaphone,
   Pencil,
   Plug,
@@ -57,6 +58,7 @@ export function MarketingPage() {
   const addContentItem = useAppStore((s) => s.addContentItem);
   const publishContentItemViaApi = useAppStore((s) => s.publishContentItemViaApi);
   const setActivePage = useAppStore((s) => s.setActivePage);
+  const setFlowchartMode = useAppStore((s) => s.setFlowchartMode);
   const pushToast = useAppStore((s) => s.pushToast);
 
   useEffect(() => {
@@ -335,6 +337,17 @@ export function MarketingPage() {
           >
             <Plug className="w-3.5 h-3.5" />
             <span className="whitespace-nowrap">Koneksi Ads &amp; Sosmed</span>
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setFlowchartMode('growth');
+              setActivePage('process-flowchart');
+            }}
+          >
+            <GitBranch className="w-3.5 h-3.5 text-blue-500" />
+            <span className="whitespace-nowrap">Diagram Alir</span>
           </Button>
           <Button variant="secondary" size="sm" onClick={() => setActivePage('marketing-guide')}>
             <BookOpen className="w-3.5 h-3.5" />

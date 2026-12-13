@@ -35,6 +35,7 @@ import {
   WhatsAppProviderId,
 } from '../types/domain';
 import { OrderInvoicePreviewModal } from '../components/orders/OrderDetailModal';
+import { FormattedAiText } from '../components/common/FormattedAiText';
 import {
   DEFAULT_AI_CHAT_AGENT_CONFIG,
   isConversationAiActive,
@@ -992,7 +993,7 @@ export function InboxPage() {
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-[580px]">
             {/* Left Conversation List */}
-            <Surface className="lg:col-span-3 overflow-hidden flex flex-col">
+            <Surface className="lg:col-span-3 min-w-0 overflow-hidden flex flex-col">
               <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold">
                 Daftar Percakapan ({filteredConvs.length})
               </div>
@@ -1075,7 +1076,7 @@ export function InboxPage() {
             </Surface>
 
             {/* Center Chat Area */}
-            <Surface className="lg:col-span-6 flex flex-col overflow-hidden">
+            <Surface className="lg:col-span-6 flex flex-col min-w-0 overflow-hidden">
               {activeConv ? (
                 <>
                   <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2 text-xs">
@@ -1358,7 +1359,7 @@ export function InboxPage() {
                   </div>
 
                   {/* Messages Thread */}
-                  <div className="flex-1 p-4 space-y-3 overflow-y-auto max-h-[380px]">
+                  <div className="flex-1 p-4 space-y-3 overflow-y-auto overflow-x-hidden max-h-[380px]">
                     {activeConv.messages.length === 0 ? (
                       <div className="py-12 text-center text-xs text-slate-400">
                         Pilih template pesan cepat di bawah untuk memulai percakapan WhatsApp.
@@ -1372,10 +1373,10 @@ export function InboxPage() {
                           <div
                             key={m.id}
                             data-testid={`chat-msg-${m.id}`}
-                            className={`flex flex-col ${isAgent ? 'items-end' : 'items-start'}`}
+                            className={`flex flex-col min-w-0 w-full ${isAgent ? 'items-end' : 'items-start'}`}
                           >
                             <div
-                              className={`max-w-[82%] px-3.5 py-2.5 rounded-xl text-xs leading-relaxed whitespace-pre-line ${
+                              className={`w-fit max-w-[82%] min-w-0 overflow-hidden break-words px-3.5 py-2.5 rounded-xl text-xs leading-relaxed ${
                                 m.isDeleted
                                   ? 'bg-slate-100/80 dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400 italic'
                                   : isAgent
@@ -1449,10 +1450,14 @@ export function InboxPage() {
                                 </div>
                               ) : (
                                 <>
-                                  {m.text}
+                                  <FormattedAiText
+                                    text={m.text}
+                                    mode="chat"
+                                    inverted={isAgent}
+                                  />
                                   {m.isEdited && (
                                     <span
-                                      className={`ml-1.5 text-[10px] italic ${
+                                      className={`mt-1 inline-block text-[10px] italic ${
                                         isAgent ? 'text-blue-100/80' : 'text-slate-400'
                                       }`}
                                     >
@@ -1505,12 +1510,12 @@ export function InboxPage() {
 
                             {/* Metadata, Read Receipts & Per-Message Actions */}
                             <div
-                              className={`flex flex-wrap items-center gap-2 mt-1 ${
+                              className={`flex flex-wrap items-center gap-2 mt-1 min-w-0 max-w-full ${
                                 isAgent ? 'justify-end' : 'justify-start'
                               }`}
                             >
-                              <span className="text-[10px] text-slate-400 font-mono inline-flex items-center gap-1">
-                                <span>
+                              <span className="text-[10px] text-slate-400 font-mono inline-flex flex-wrap items-center gap-1 min-w-0 max-w-full break-words">
+                                <span className="break-all">
                                   {m.senderName}
                                   {m.handledByAi ? ` · Agen AI (${m.aiIntent || 'AUTO'})` : ''}
                                   {m.intent ? ` · ${formatWaIntentLabel(m.intent)}` : ''}
@@ -1660,7 +1665,7 @@ export function InboxPage() {
                         value={activeOrder?.id || ''}
                         onChange={(e) => setContextOrderId(e.target.value)}
                         aria-label="Pesanan referensi template"
-                        className="px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[11px]"
+                        className="max-w-full min-w-0 px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono text-[11px]"
                       >
                         {bizOrders.slice(0, 15).map((o) => (
                           <option key={o.id} value={o.id}>
@@ -1696,7 +1701,7 @@ export function InboxPage() {
                           }
                         }}
                         placeholder={`Tulis pesan ${activeConv.channel} ke ${activeConv.customerName}...`}
-                        className="flex-1 px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                        className="flex-1 min-w-0 px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                       />
                       <Button type="submit" size="sm" disabled={sending || !replyText.trim()}>
                         <Send className="w-3.5 h-3.5" />
@@ -1714,7 +1719,7 @@ export function InboxPage() {
             </Surface>
 
             {/* Right Context & Assignment Panel */}
-            <Surface className="lg:col-span-3 p-4 space-y-4 text-xs">
+            <Surface className="lg:col-span-3 min-w-0 p-4 space-y-4 text-xs">
               <div className="font-semibold text-sm">Panel Konteks & Penugasan</div>
               {activeConv && (
                 <div className="space-y-3">

@@ -10,6 +10,7 @@ import {
   ClipboardCopy,
   Compass,
   FileText,
+  GitBranch,
   Layers,
   RotateCcw,
 } from 'lucide-react';
@@ -47,6 +48,7 @@ export function MarketingGuidePage() {
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
   const products = useAppStore((s) => s.products);
   const setActivePage = useAppStore((s) => s.setActivePage);
+  const setFlowchartMode = useAppStore((s) => s.setFlowchartMode);
   const addContentItem = useAppStore((s) => s.addContentItem);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -255,6 +257,17 @@ export function MarketingGuidePage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => {
+              setFlowchartMode('growth');
+              setActivePage('process-flowchart');
+            }}
+          >
+            <GitBranch className="w-3.5 h-3.5 text-blue-500" />
+            <span>Diagram Alir</span>
+          </Button>
           <Button variant="secondary" size="sm" onClick={() => setActiveTab('calculator')}>
             <Calculator className="w-3.5 h-3.5" />
             <span>Hitung Break-Even ROAS</span>

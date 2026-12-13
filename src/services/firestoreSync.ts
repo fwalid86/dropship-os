@@ -353,6 +353,11 @@ export async function syncWorkspaceStateToFirestore(params: {
       marketingApiLogs: (state.marketingApiLogs || []).slice(0, 80),
     });
 
+    await stageEntityDoc('buckets', 'research', state.activeBusinessId, 'bucket', {
+      productResearches: (state.productResearches || []).slice(0, 120),
+      supplierCandidates: (state.supplierCandidates || []).slice(0, 120),
+    });
+
     const nextRevision = (session.syncRevision || 1) + 1;
     if (ownerId === params.user.uid) {
       batch.update(doc(db, 'workspaces', workspaceId), {

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Bot, CheckCircle2, Send, ShieldAlert } from 'lucide-react';
+import { Bot, Check, CheckCircle2, Copy, Send, ShieldAlert } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { AiChatMessage } from '../types/domain';
 import {
@@ -8,6 +8,7 @@ import {
 } from '../utils/assistantContext';
 import { calculateDashboardMetrics, calculateUnitEconomics } from '../utils/businessLogic';
 import { formatDateID, formatIDR } from '../utils/formatters';
+import { FormattedAiText } from '../components/common/FormattedAiText';
 import { Button, ConfirmDialog, SectionHeader, Surface } from '../components/ui/Primitives';
 
 const SUGGESTED_QUESTIONS = [
@@ -38,6 +39,7 @@ export function AssistantPage() {
 
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [pendingConfirmMsg, setPendingConfirmMsg] = useState<AiChatMessage | null>(null);
 
   const activeBiz = businesses.find((b) => b.id === activeBusinessId) || businesses[0];
@@ -167,8 +169,9 @@ export function AssistantPage() {
     return {
       role: 'assistant',
       source: 'demo',
-      content: `[Mode Demo Analisis Lokal] ${grounded.reply}`,
+      content: grounded.reply,
       highlights: grounded.highlights,
+      nextSteps: grounded.nextSteps,
       suggestedAction: grounded.suggestedAction,
     };
   };
@@ -237,7 +240,8 @@ export function AssistantPage() {
         id: `ai-a-${Date.now()}`,
         role: 'assistant',
         content: data.reply,
-        highlights: data.highlights,
+        highlights: Array.isArray(data.highlights) ? data.highlights : undefined,
+        nextSteps: Array.isArray(data.nextSteps) ? data.nextSteps : undefined,
         source: 'gemini',
         suggestedAction:
           data.suggestedAction && data.suggestedAction.type !== 'NONE'
@@ -305,10 +309,10 @@ export function AssistantPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 min-h-[560px]">
         {/* Chat Interface */}
-        <Surface className="lg:col-span-8 flex flex-col overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
+        <Surface className="lg:col-span-8 flex flex-col min-w-0 overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="inline-flex items-center gap-2 font-semibold">
-              <Bot className="w-4 h-4 text-blue-500" />
+              <Bot className="w-4 h-4 text-blue-500 shrink-0" />
               <span>Asisten Analitik Dropship OS</span>
             </span>
             <span className="text-slate-400">
@@ -316,37 +320,93 @@ export function AssistantPage() {
             </span>
           </div>
 
-          <div className="flex-1 p-4 space-y-4 overflow-y-auto max-h-[520px]">
+          <div className="flex-1 p-4 space-y-4 overflow-y-auto overflow-x-hidden max-h-[520px]">
             {aiMessages.map((msg) => (
               <div
                 key={msg.id}
-                className={`flex flex-col ${
+                className={`flex flex-col min-w-0 w-full ${
                   msg.role === 'user' ? 'items-end' : 'items-start'
                 }`}
               >
                 <div
-                  className={`max-w-[85%] rounded-xl px-4 py-3 text-xs leading-relaxed space-y-2 ${
+                  className={`w-fit max-w-[85%] min-w-0 overflow-hidden break-words rounded-xl px-4 py-3 text-xs leading-relaxed space-y-2.5 ${
                     msg.role === 'user'
                       ? 'bg-blue-600 text-white'
-                      : 'bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-slate-100'
+                      : 'bg-slate-100 dark:bg-slate-800/90 text-slate-900 dark:text-slate-100 border border-slate-200/70 dark:border-slate-700/70'
                   }`}
                 >
-                  <p className="whitespace-pre-wrap">{msg.content}</p>
+                  <FormattedAiText
+                    text={msg.content}
+                    mode="markdown"
+                    inverted={msg.role === 'user'}
+                  />
+
                   {msg.highlights && msg.highlights.length > 0 && (
-                    <ul className="space-y-1 pt-1 border-t border-slate-200/30 text-[11px] opacity-90">
-                      {msg.highlights.map((h, i) => (
-                        <li key={i}>• {h}</li>
-                      ))}
-                    </ul>
+                    <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/70 space-y-1.5 min-w-0">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                        Angka Kunci
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] min-w-0">
+                        {msg.highlights.map((h, i) => {
+                          const colonIdx = h.indexOf(':');
+                          if (colonIdx > 0 && colonIdx < 36) {
+                            const label = h.slice(0, colonIdx).trim();
+                            const val = h.slice(colonIdx + 1).trim();
+                            return (
+                              <div
+                                key={i}
+                                className="px-2.5 py-1.5 rounded-lg bg-white/75 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/60 flex flex-col gap-0.5 min-w-0"
+                              >
+                                <span className="text-[10px] text-slate-500 dark:text-slate-400 break-words">
+                                  {label}
+                                </span>
+                                <span className="font-semibold text-slate-900 dark:text-white break-words [overflow-wrap:anywhere]">
+                                  {val}
+                                </span>
+                              </div>
+                            );
+                          }
+                          return (
+                            <div
+                              key={i}
+                              className="px-2.5 py-1.5 rounded-lg bg-white/75 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-700/60 min-w-0"
+                            >
+                              <FormattedAiText text={h} mode="chat" />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
                   )}
+
+                  {msg.nextSteps && msg.nextSteps.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/70 space-y-1 text-[11px] min-w-0">
+                      <div className="text-[10px] font-semibold uppercase tracking-wide text-blue-600 dark:text-blue-400">
+                        Langkah Disarankan
+                      </div>
+                      <ol className="space-y-1 min-w-0">
+                        {msg.nextSteps.map((step, sIdx) => (
+                          <li key={sIdx} className="flex items-start gap-1.5 min-w-0">
+                            <span className="font-mono font-semibold text-blue-600 dark:text-blue-400 shrink-0">
+                              {sIdx + 1}.
+                            </span>
+                            <div className="flex-1 min-w-0 break-words">
+                              <FormattedAiText text={step} mode="chat" />
+                            </div>
+                          </li>
+                        ))}
+                      </ol>
+                    </div>
+                  )}
+
                   {msg.suggestedAction && (
-                    <div className="pt-2 border-t border-slate-200/20 flex items-center justify-between gap-3">
-                      <div className="flex items-center gap-1.5 text-[11px]">
+                    <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/70 flex flex-wrap items-center justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-1.5 text-[11px] min-w-0">
                         <ShieldAlert className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                        <span>{msg.suggestedAction.title}</span>
+                        <span className="break-words">{msg.suggestedAction.title}</span>
                       </div>
                       {msg.suggestedAction.executed ? (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-emerald-500 font-semibold">
+                        <span className="inline-flex items-center gap-1 text-[11px] text-emerald-500 font-semibold shrink-0">
                           <CheckCircle2 className="w-3.5 h-3.5" />
                           Dijalankan
                         </span>
@@ -361,14 +421,39 @@ export function AssistantPage() {
                     </div>
                   )}
                 </div>
-                <span className="text-[10px] font-mono text-slate-400 mt-1">
-                  {msg.role === 'assistant'
-                    ? msg.source === 'gemini'
-                      ? 'Gemini AI'
-                      : 'Mode Demo Lokal'
-                    : 'Anda'}{' '}
-                  · {formatDateID(msg.timestamp, true)}
-                </span>
+                <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400 mt-1">
+                  <span>
+                    {msg.role === 'assistant'
+                      ? msg.source === 'gemini'
+                        ? 'Gemini AI'
+                        : 'Analisis Data Lokal'
+                      : 'Anda'}{' '}
+                    · {formatDateID(msg.timestamp, true)}
+                  </span>
+                  {msg.role === 'assistant' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(msg.content);
+                        setCopiedMsgId(msg.id);
+                        setTimeout(() => setCopiedMsgId(null), 1500);
+                      }}
+                      className="inline-flex items-center gap-1 text-slate-400 hover:text-blue-500 cursor-pointer"
+                    >
+                      {copiedMsgId === msg.id ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-500" />
+                          <span className="text-emerald-500">Disalin</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Salin</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -385,7 +470,7 @@ export function AssistantPage() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Tanyakan ROAS iklan, RTS COD kota, stok menipis, atau strategi margin..."
-              className="flex-1 px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+              className="flex-1 min-w-0 px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
             />
             <Button type="submit" size="sm" disabled={loading}>
               <Send className="w-3.5 h-3.5" />
@@ -395,7 +480,7 @@ export function AssistantPage() {
         </Surface>
 
         {/* Right Sidebar: Suggested Prompts & Enriched Insight Cards */}
-        <div className="lg:col-span-4 space-y-4">
+        <div className="lg:col-span-4 min-w-0 space-y-4">
           <Surface className="p-4 space-y-3">
             <SectionHeader title="Pertanyaan Cepat" />
             <div className="space-y-1.5">

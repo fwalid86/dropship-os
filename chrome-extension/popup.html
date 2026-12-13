@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Dropship OS Scraper</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand-wrap">
+        <div class="brand-dot">D</div>
+        <div>
+          <h1 class="brand-title">Dropship OS Scraper</h1>
+          <p id="context-subtitle" class="brand-sub">Memindai tab aktif...</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button id="btn-rescan" type="button" class="btn-ghost" title="Pindai Ulang Halaman">
+          Pindai
+        </button>
+        <button id="btn-toggle-settings" type="button" class="btn-ghost" title="Pengaturan Koneksi">
+          Koneksi
+        </button>
+      </div>
+    </header>
+
+    <section id="settings-panel" class="panel hidden">
+      <div class="panel-title-row">
+        <span class="panel-title">Koneksi ke Dropship OS</span>
+        <span id="connection-badge" class="status-text">Belum diuji</span>
+      </div>
+      <label class="field-label" for="input-server-url">URL Server Dropship OS</label>
+      <input
+        id="input-server-url"
+        type="url"
+        class="input"
+        placeholder="http://localhost:3000 atau https://..."
+      />
+
+      <label class="field-label" for="input-pairing-token">Token Pairing Ekstensi</label>
+      <input
+        id="input-pairing-token"
+        type="password"
+        class="input"
+        placeholder="Tempel token dso_ext_... dari Dropship OS"
+      />
+
+      <label class="field-label" for="select-delivery-mode">Mode Pengiriman Data</label>
+      <select id="select-delivery-mode" class="input">
+        <option value="auto">Otomatis (Server API + Tab Terbuka)</option>
+        <option value="tab_only">Tab Terbuka Saja (Tab Bridge)</option>
+      </select>
+
+      <div class="row-actions">
+        <button id="btn-save-settings" type="button" class="btn-primary">Simpan Pengaturan</button>
+        <button id="btn-test-connection" type="button" class="btn-secondary">Tes Koneksi</button>
+      </div>
+      <p id="settings-feedback" class="helper-text"></p>
+    </section>
+
+    <main id="main-content" class="main-body">
+      <div id="state-loading" class="empty-box">
+        <p class="empty-title">Memindai halaman marketplace...</p>
+        <p class="empty-desc">Mengambil data judul, harga, terjual, rating, varian, dan toko.</p>
+      </div>
+
+      <div id="state-unsupported" class="empty-box hidden">
+        <p class="empty-title">Buka Halaman Produk atau Pencarian Marketplace</p>
+        <p class="empty-desc">
+          Ekstensi ini mendukung 5 marketplace Indonesia secara otomatis di halaman hasil pencarian dan detail produk:
+        </p>
+        <div class="marketplace-links" id="marketplace-links"></div>
+      </div>
+
+      <div id="state-detail" class="hidden">
+        <div class="detail-card">
+          <div class="meta-line" id="detail-meta-line"></div>
+          <h2 class="detail-title" id="detail-title"></h2>
+          <div class="detail-price-row">
+            <span class="price-main tabular" id="detail-price"></span>
+            <span class="price-strike tabular" id="detail-original-price"></span>
+          </div>
+          <div class="detail-grid" id="detail-grid"></div>
+          <div id="detail-variants" class="detail-extra"></div>
+        </div>
+        <button id="btn-send-detail" type="button" class="btn-primary btn-full">
+          Kirim Produk ke Dropship OS
+        </button>
+      </div>
+
+      <div id="state-search" class="hidden">
+        <div class="search-toolbar">
+          <input
+            id="search-filter"
+            type="text"
+            class="input input-sm"
+            placeholder="Filter produk atau kota..."
+          />
+          <button id="btn-select-all" type="button" class="btn-secondary btn-sm">Pilih Semua</button>
+        </div>
+        <div id="search-list" class="search-list"></div>
+        <div class="sticky-footer">
+          <button id="btn-send-selected" type="button" class="btn-primary btn-full">
+            Kirim Terpilih (0)
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <footer class="bottom-bar">
+      <div id="status-banner" class="status-banner">Siap memindai.</div>
+      <div class="bottom-links">
+        <button id="btn-copy-json" type="button" class="link-btn">Salin JSON Antrean</button>
+        <span id="local-queue-count" class="queue-counter tabular">0 lokal</span>
+      </div>
+    </footer>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

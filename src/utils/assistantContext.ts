@@ -176,6 +176,7 @@ export function buildAssistantDemoGroundedReply(params: {
 }): {
   reply: string;
   highlights: string[];
+  nextSteps?: string[];
   suggestedAction?: {
     type: string;
     title: string;
@@ -192,12 +193,17 @@ export function buildAssistantDemoGroundedReply(params: {
     const weakRec = params.enriched.adPausedRecommendations[0];
     return {
       reply: topCh
-        ? `Berdasarkan data kampanye ${params.businessName}, kanal dengan ROAS tertinggi adalah ${topCh.channel} (${topCh.roas}x dari belanja Rp ${topCh.spent.toLocaleString('id-ID')}). ${weakRec || 'Semua kampanye aktif masih di atas ambang ROAS 2.0x.'}`
-        : `Belum ada data kampanye iklan aktif pada bisnis ${params.businessName}.`,
+        ? `Berikut ringkasan performa iklan **${params.businessName}**:\n\n- Kanal ROAS tertinggi: **${topCh.channel}** (**${topCh.roas}x** dari belanja **Rp ${topCh.spent.toLocaleString('id-ID')}**)\n- Evaluasi iklan: ${weakRec || 'Seluruh kampanye aktif masih di atas ambang aman ROAS 2.0x.'}`
+        : `Belum ada data kampanye iklan aktif pada bisnis **${params.businessName}**.`,
       highlights: [
         ...params.enriched.campaignRoasByChannel
           .slice(0, 3)
           .map((c) => `${c.channel}: ROAS ${c.roas}x (${c.conversions} konversi)`),
+      ],
+      nextSteps: [
+        weakRec
+          ? 'Jeda sementara iklan dengan ROAS < 2.0x dan alihkan budget ke kanal terbaik.'
+          : 'Pertahankan budget harian pada kanal ROAS tertinggi sambil memantau CPA.',
       ],
     };
   }
@@ -206,10 +212,9 @@ export function buildAssistantDemoGroundedReply(params: {
     const topRtsCity = params.enriched.codRtsByCity[0];
     const topRtsCourier = params.enriched.codRtsByCourier[0];
     return {
-      reply:
-        topRtsCity
-          ? `Analisis COD ${params.businessName}: kota dengan pantauan retur/gagal kirim tertinggi adalah ${topRtsCity.city} (${topRtsCity.rtsRatePercent}% dari ${topRtsCity.totalCod} order COD). Ekspedisi paling sensitif: ${topRtsCourier?.courier || '-'} (${topRtsCourier?.rtsRatePercent || 0}%). Wajibkan DP ongkir atau konfirmasi WhatsApp dobel untuk kota berisiko.`
-          : 'Belum ada transaksi COD yang tercatat pada bisnis aktif.',
+      reply: topRtsCity
+        ? `Analisis risiko **COD & Retur (RTS)** untuk **${params.businessName}**:\n\n- Kota RTS tertinggi: **${topRtsCity.city}** (**${topRtsCity.rtsRatePercent}%** dari **${topRtsCity.totalCod} order COD**)\n- Ekspedisi paling sensitif: **${topRtsCourier?.courier || '-'}** (**${topRtsCourier?.rtsRatePercent || 0}%**)\n\nTerapkan konfirmasi ulang WhatsApp atau DP ongkir untuk pengiriman ke wilayah berisiko.`
+        : 'Belum ada transaksi COD yang tercatat pada bisnis aktif.',
       highlights: [
         ...params.enriched.codRtsByCity
           .slice(0, 2)
@@ -218,6 +223,12 @@ export function buildAssistantDemoGroundedReply(params: {
           .slice(0, 1)
           .map((k) => `Kurir ${k.courier}: RTS ${k.rtsRatePercent}%`),
       ],
+      nextSteps: topRtsCity
+        ? [
+            `Aktifkan verifikasi dobel WA sebelum kirim untuk tujuan ${topRtsCity.city}.`,
+            'Prioritaskan kurir dengan persentase RTS terendah untuk order COD baru.',
+          ]
+        : undefined,
     };
   }
 
@@ -226,36 +237,56 @@ export function buildAssistantDemoGroundedReply(params: {
     return {
       reply:
         low.length > 0
-          ? `Ditemukan ${low.length} varian produk dengan stok supplier menipis di bawah batas aman: ${low
-              .slice(0, 3)
-              .map((v) => `${v.productName} (${v.variantName}: sisa ${v.stock})`)
-              .join(', ')}. Segera konfirmasi restock ke supplier atau siapkan supplier cadangan.`
-          : `Seluruh varian produk di ${params.businessName} masih berada di atas batas minimum stok aman.`,
+          ? `Ditemukan **${low.length} varian produk** dengan stok supplier di bawah batas aman:\n\n${low
+              .slice(0, 4)
+              .map(
+                (v) =>
+                  `- **${v.productName}** (${v.variantName} · \`${v.sku}\`): sisa **${v.stock} pcs** (batas ${v.minAlert})`
+              )
+              .join('\n')}`
+          : `Seluruh varian produk di **${params.businessName}** masih berada di atas batas minimum stok aman.`,
       highlights: low
         .slice(0, 3)
         .map((v) => `${v.sku}: sisa ${v.stock} pcs (batas alert ${v.minAlert})`),
+      nextSteps:
+        low.length > 0
+          ? [
+              'Kirim pesan TANYA_STOK ke supplier utama untuk memastikan jadwal restock.',
+              'Siapkan supplier cadangan agar tidak terjadi pembatalan pesanan otomatis.',
+            ]
+          : undefined,
     };
   }
 
   if (q.includes('harga') || q.includes('margin') || q.includes('naik')) {
     const thin = params.enriched.thinOrNegativeMarginProducts[0];
     const target = thin
-      ? { id: thin.productId, name: thin.productName, sellingPrice: params.topProduct?.sellingPrice || 200000 }
+      ? {
+          id: thin.productId,
+          name: thin.productName,
+          sellingPrice: params.topProduct?.sellingPrice || 200000,
+        }
       : params.topProduct;
     return {
       reply: thin
-        ? `Produk "${thin.productName}" memiliki margin bersih tipis/tergerus (${thin.netMarginPercent}%, laba bersih Rp ${thin.netProfitPerUnit.toLocaleString('id-ID')}/unit). Disarankan menaikkan harga jual +Rp 15.000 agar tetap aman menutup biaya iklan & admin marketplace.`
-        : `Gross profit ${params.businessName} saat ini Rp ${params.metrics.grossProfit.toLocaleString('id-ID')} dan net profit Rp ${params.metrics.netProfit.toLocaleString('id-ID')}. Menjaga margin di atas 18% membantu meredam kenaikan biaya admin marketplace.`,
+        ? `Produk **${thin.productName}** memiliki margin bersih tipis (**${thin.netMarginPercent}%**, estimasi laba bersih **Rp ${thin.netProfitPerUnit.toLocaleString('id-ID')}/unit**).\n\n- Rekomendasi: naikkan harga jual **+Rp 15.000** atau tawarkan paket bundling agar tetap aman menutup biaya iklan & admin marketplace.`
+        : `Ringkasan profitabilitas **${params.businessName}**:\n\n- Gross Profit: **Rp ${params.metrics.grossProfit.toLocaleString('id-ID')}**\n- Estimasi Net Profit: **Rp ${params.metrics.netProfit.toLocaleString('id-ID')}**`,
       highlights: [
         `Gross Profit: Rp ${params.metrics.grossProfit.toLocaleString('id-ID')}`,
         `Net Profit Aktual: Rp ${params.metrics.netProfit.toLocaleString('id-ID')} (${params.metrics.profitMarginPercent.toFixed(1)}%)`,
-        thin ? `Margin tipis: ${thin.productName} (${thin.netMarginPercent}%)` : 'Semua margin produk terjaga >15%',
+        thin
+          ? `Margin tipis: ${thin.productName} (${thin.netMarginPercent}%)`
+          : 'Semua margin produk terjaga >15%',
       ],
+      nextSteps: target
+        ? [`Tinjau kenaikan harga **${target.name}** (+Rp 15.000) lewat tombol konfirmasi di bawah.`]
+        : undefined,
       suggestedAction: target
         ? {
             type: 'ADJUST_PRICE',
             title: `Naikkan Harga Jual ${target.name} (+Rp 15.000)`,
-            description: 'Menyesuaikan harga jual +Rp 15.000 untuk melindungi margin bersih dari kenaikan biaya modal & iklan.',
+            description:
+              'Menyesuaikan harga jual +Rp 15.000 untuk melindungi margin bersih dari kenaikan biaya modal & iklan.',
             requiresConfirmation: true,
             targetId: target.id,
             payloadValue: 15000,
@@ -265,11 +296,15 @@ export function buildAssistantDemoGroundedReply(params: {
   }
 
   return {
-    reply: `Ringkasan kondisi ${params.businessName}: omzet diakui Rp ${params.metrics.recognizedRevenue.toLocaleString('id-ID')}, laba kotor Rp ${params.metrics.grossProfit.toLocaleString('id-ID')}, dan estimasi laba bersih Rp ${params.metrics.netProfit.toLocaleString('id-ID')}. Terdapat ${params.metrics.pendingOrders} pesanan aktif serta ${params.enriched.lowStockVariants.length} varian stok menipis.`,
+    reply: `Ringkasan kondisi bisnis **${params.businessName}**:\n\n- Omzet diakui: **Rp ${params.metrics.recognizedRevenue.toLocaleString('id-ID')}**\n- Laba kotor (gross): **Rp ${params.metrics.grossProfit.toLocaleString('id-ID')}**\n- Estimasi laba bersih (net): **Rp ${params.metrics.netProfit.toLocaleString('id-ID')}**\n- Operasional: **${params.metrics.pendingOrders} pesanan aktif** dan **${params.enriched.lowStockVariants.length} varian stok menipis**`,
     highlights: [
       `Omzet Terkirim: Rp ${params.metrics.recognizedRevenue.toLocaleString('id-ID')}`,
       `Laba Bersih: Rp ${params.metrics.netProfit.toLocaleString('id-ID')} (${params.metrics.profitMarginPercent.toFixed(1)}%)`,
       `Varian Stok Menipis: ${params.enriched.lowStockVariants.length} SKU`,
+    ],
+    nextSteps: [
+      'Prioritaskan penerbitan PO untuk pesanan yang sudah terverifikasi.',
+      'Cek SKU bermargin tipis sebelum menaikkan budget iklan.',
     ],
   };
 }

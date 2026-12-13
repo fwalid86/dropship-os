@@ -12,7 +12,9 @@ import {
   ChevronRight,
   ClipboardCheck,
   Cloud,
+  Compass,
   GitBranch,
+  GraduationCap,
   LayoutDashboard,
   Lock,
   Map as MapIcon,
@@ -62,6 +64,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'Mulai Hari Ini',
     items: [
       { id: 'overview', label: 'Ringkasan & Alur Kerja', icon: LayoutDashboard },
+      { id: 'beginner-guide', label: 'Panduan Pemula & Jadwal', icon: GraduationCap },
       { id: 'process-flowchart', label: 'Diagram Alir Lengkap', icon: GitBranch },
     ],
   },
@@ -77,6 +80,7 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Persiapan Toko & Mitra',
     items: [
+      { id: 'research', label: 'Riset Produk & Supplier', icon: Compass },
       { id: 'suppliers', label: 'Mitra Supplier', icon: Building2 },
       { id: 'products', label: 'Produk & Harga', icon: Package },
       { id: 'channels', label: 'Kanal Penjualan', icon: Store },
@@ -113,11 +117,13 @@ export const NAV_GROUPS: NavGroup[] = [
 
 const PAGE_TITLES: Record<NavPage, { group: string; title: string }> = {
   overview: { group: 'Mulai Hari Ini', title: 'Ringkasan & Alur Kerja' },
+  'beginner-guide': { group: 'Mulai Hari Ini', title: 'Panduan Pemula & Jadwal Harian' },
   'process-flowchart': { group: 'Mulai Hari Ini', title: 'Diagram Alir Dropshipping' },
   orders: { group: 'Alur Pesanan Harian', title: '1. Pesanan Masuk' },
   'payment-validation': { group: 'Alur Pesanan Harian', title: '2. Cek Bayar & COD' },
   fulfillment: { group: 'Alur Pesanan Harian', title: '3. Pesan ke Supplier (PO)' },
   world: { group: 'Alur Pesanan Harian', title: '4. Lacak Pengiriman' },
+  research: { group: 'Persiapan Toko & Mitra', title: 'Riset Produk & Supplier Tangan Pertama' },
   suppliers: { group: 'Persiapan Toko & Mitra', title: 'Mitra Supplier' },
   products: { group: 'Persiapan Toko & Mitra', title: 'Produk & Harga' },
   channels: { group: 'Persiapan Toko & Mitra', title: 'Kanal Penjualan' },

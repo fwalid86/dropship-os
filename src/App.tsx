@@ -9,10 +9,12 @@ import { OrderProgressModal } from './components/orders/OrderProgressModal';
 import { ShippingLabelModal } from './components/orders/ShippingLabelModal';
 import { GlobalConfirmDialog } from './components/ui/GlobalConfirmDialog';
 import { ToastContainer } from './components/ui/Primitives';
+import { ExtensionBridgeListener } from './components/research/ExtensionBridgeListener';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import { AchievementsPage } from './pages/AchievementsPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { AssistantPage } from './pages/AssistantPage';
+import { BeginnerPlaybookPage } from './pages/BeginnerPlaybookPage';
 import { ChannelsPage } from './pages/ChannelsPage';
 import { CustomersPage } from './pages/CustomersPage';
 import { FinancePage } from './pages/FinancePage';
@@ -26,6 +28,7 @@ import { OverviewPage } from './pages/OverviewPage';
 import { PaymentCodRiskPage } from './pages/PaymentCodRiskPage';
 import { ProcessFlowchartPage } from './pages/ProcessFlowchartPage';
 import { ProductsPage } from './pages/ProductsPage';
+import { ResearchPage } from './pages/ResearchPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { SuppliersPage } from './pages/SuppliersPage';
 import { TeamPage } from './pages/TeamPage';
@@ -80,6 +83,9 @@ function extractPersistedDataSlice(s: DropshipStateData): DropshipStateData {
     marketplaceSettlements: s.marketplaceSettlements,
     marketplaceSyncLogs: s.marketplaceSyncLogs,
     marketingApiLogs: s.marketingApiLogs,
+    productResearches: s.productResearches,
+    supplierCandidates: s.supplierCandidates,
+    extensionScrapes: s.extensionScrapes,
   };
 }
 
@@ -113,6 +119,8 @@ function buildDataSignature(d: DropshipStateData): string {
     mpQ: (d.marketplaceOrderQueue || []).map((x) => `${x.id}:${x.status}`),
     mpStl: (d.marketplaceSettlements || []).map((x) => `${x.id}:${x.reconciledToFinance ? 1 : 0}`),
     mktLogs: (d.marketingApiLogs || []).length,
+    resP: (d.productResearches || []).map((x) => `${x.id}:${x.stage}:${x.updatedAt}:${x.promotedProductId || ''}`),
+    supC: (d.supplierCandidates || []).map((x) => `${x.id}:${x.stage}:${x.updatedAt}:${x.convertedSupplierId || ''}`),
   });
 }
 
@@ -567,6 +575,8 @@ export default function App() {
     switch (activePage) {
       case 'overview':
         return <OverviewPage />;
+      case 'beginner-guide':
+        return <BeginnerPlaybookPage />;
       case 'process-flowchart':
         return <ProcessFlowchartPage />;
       case 'world':
@@ -577,6 +587,8 @@ export default function App() {
         return <PaymentCodRiskPage />;
       case 'products':
         return <ProductsPage />;
+      case 'research':
+        return <ResearchPage />;
       case 'suppliers':
         return <SuppliersPage />;
       case 'fulfillment':
@@ -623,6 +635,7 @@ export default function App() {
       <CreateBusinessModal />
       <GlobalConfirmDialog />
       <ToastContainer />
+      <ExtensionBridgeListener />
     </AppShell>
   );
 }

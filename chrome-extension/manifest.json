@@ -1,0 +1,56 @@
+{
+  "manifest_version": 3,
+  "name": "Dropship OS — Scraper Marketplace Indonesia",
+  "version": "1.0.0",
+  "description": "Ambil data produk & toko dari halaman pencarian maupun halaman detail Shopee, Tokopedia, TikTok Shop, Lazada, dan Blibli ke Dropship OS.",
+  "permissions": [
+    "storage",
+    "tabs",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://*.shopee.co.id/*",
+    "https://*.tokopedia.com/*",
+    "https://*.tiktok.com/*",
+    "https://*.lazada.co.id/*",
+    "https://*.blibli.com/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "https://*.run.app/*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Dropship OS Scraper"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.shopee.co.id/*",
+        "https://*.tokopedia.com/*",
+        "https://*.tiktok.com/*",
+        "https://*.lazada.co.id/*",
+        "https://*.blibli.com/*"
+      ],
+      "js": ["content-marketplace.js"],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "https://*.run.app/*"
+      ],
+      "js": ["content-bridge.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

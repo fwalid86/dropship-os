@@ -1,11 +1,13 @@
 export type NavPage =
   | 'overview'
+  | 'beginner-guide'
   | 'process-flowchart'
   | 'world'
   | 'orders'
   | 'payment-validation'
   | 'products'
   | 'suppliers'
+  | 'research'
   | 'fulfillment'
   | 'customers'
   | 'channels'
@@ -803,6 +805,7 @@ export interface AiChatMessage {
   role: 'user' | 'assistant';
   content: string;
   highlights?: string[];
+  nextSteps?: string[];
   source?: 'gemini' | 'demo';
   timestamp: string;
   suggestedAction?: {
@@ -928,6 +931,9 @@ export interface DropshipStateData {
   marketplaceSettlements?: MarketplaceSettlementRecord[];
   marketplaceSyncLogs?: MarketplaceSyncLog[];
   marketingApiLogs?: MarketingApiLog[];
+  productResearches?: ProductResearchItem[];
+  supplierCandidates?: SupplierCandidate[];
+  extensionScrapes?: ExtensionScrapeItem[];
 }
 
 export type TeamRole = TeamMember['role'];
@@ -1193,6 +1199,178 @@ export interface MarketingApiLog {
   ok: boolean;
   summary: string;
   timestamp: string;
+}
+
+export type ProductResearchStage =
+  | 'IDEA'
+  | 'MARGIN_CHECK'
+  | 'SAMPLE_TEST'
+  | 'WINNING'
+  | 'DROPPED';
+
+export type SupplierSourcingStage =
+  | 'LEAD'
+  | 'CONTACTED'
+  | 'SAMPLE_ORDERED'
+  | 'VERIFIED_FIRST_HAND'
+  | 'REJECTED';
+
+export type SupplierSourcingSource =
+  | 'Sentra Industri Lokal'
+  | 'Pabrik / Konveksi'
+  | 'Distributor Utama'
+  | 'Importir Langsung / 1688'
+  | 'Marketplace Grosir'
+  | 'Google Maps Scraper'
+  | 'Referensi Komunitas';
+
+export interface FirstHandChecklist {
+  hasTieredWholesalePrice: boolean;
+  locatedInProductionHub: boolean;
+  providesOriginalWarehouseMedia: boolean;
+  supportsAutoAwbAndCod: boolean;
+  fastResponseUnder2h: boolean;
+  verifiedSampleQuality: boolean;
+}
+
+export interface SupplierCandidate {
+  id: string;
+  businessId: string;
+  name: string;
+  businessName: string;
+  contactPerson: string;
+  whatsapp: string;
+  city: string;
+  originCityId?: string;
+  address?: string;
+  website?: string;
+  email?: string;
+  googleMapsUrl?: string;
+  googleRating?: number;
+  googleReviewCount?: number;
+  externalPlaceId?: string;
+  category: string;
+  sourcingSource: SupplierSourcingSource;
+  stage: SupplierSourcingStage;
+  moqUnits: number;
+  wholesalePriceNote: string;
+  avgLeadTimeHours: number;
+  checklist: FirstHandChecklist;
+  notes: string;
+  convertedSupplierId?: string;
+  lastContactedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ResearchSupplierQuote {
+  id: string;
+  supplierCandidateId?: string;
+  supplierName: string;
+  city: string;
+  originCityId?: string;
+  wholesalePrice: number;
+  moqUnits: number;
+  estimatedShippingToBuyer: number;
+  leadTimeHours: number;
+  isFirstHandVerified: boolean;
+  notes?: string;
+}
+
+export interface ProductResearchAiAnalysis {
+  analyzedAt: string;
+  source: 'gemini' | 'fallback';
+  marketDemandSummary: string;
+  targetAudience: string;
+  painPoints: string[];
+  winningAngles: string[];
+  riskWarnings: string[];
+  suggestedSellingPrice: number;
+  suggestedBundlingIdea: string;
+  groundingSources?: Array<{ title: string; uri: string }>;
+}
+
+export interface ProductResearchItem {
+  id: string;
+  businessId: string;
+  name: string;
+  skuDraft: string;
+  category: string;
+  stage: ProductResearchStage;
+  targetChannel: ChannelType;
+  referenceUrl?: string;
+  competitorMinPrice: number;
+  competitorMaxPrice: number;
+  targetSellingPrice: number;
+  estimatedMonthlySales: number;
+  competitionLevel: 'LOW' | 'MEDIUM' | 'HIGH';
+  repeatOrderPotential: 'LOW' | 'MEDIUM' | 'HIGH';
+  weightGrams: number;
+  marketplaceFeePercent: number;
+  shippingSubsidy: number;
+  estimatedAdCostPerUnit: number;
+  estimatedCodRtsPercent: number;
+  supplierQuotes: ResearchSupplierQuote[];
+  selectedQuoteId?: string;
+  competitorReviewNotes: string;
+  notes: string;
+  aiAnalysis?: ProductResearchAiAnalysis;
+  promotedProductId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type ExtensionMarketplaceChannel =
+  | 'Shopee'
+  | 'Tokopedia'
+  | 'TikTok Shop'
+  | 'Lazada'
+  | 'Blibli';
+
+export type ExtensionScrapePageType = 'search' | 'detail';
+
+export type ExtensionScrapeStatus = 'NEW' | 'PROMOTED_RESEARCH' | 'DISMISSED';
+
+export interface ExtensionScrapeVariant {
+  name: string;
+  price?: number;
+  stock?: number;
+}
+
+export interface ExtensionScrapeItem {
+  id: string;
+  businessId: string;
+  canonicalKey: string;
+  channel: ExtensionMarketplaceChannel;
+  pageType: ExtensionScrapePageType;
+  title: string;
+  productUrl: string;
+  imageUrl?: string;
+  category?: string;
+  price: number;
+  originalPrice?: number;
+  priceMin?: number;
+  priceMax?: number;
+  discountPercent?: number;
+  soldCount: number;
+  soldText?: string;
+  rating?: number;
+  reviewCount?: number;
+  stock?: number;
+  weightGrams?: number;
+  variants: ExtensionScrapeVariant[];
+  description?: string;
+  reviewHighlights?: string;
+  shopName: string;
+  shopBadge?: string;
+  shopCity: string;
+  shopUrl?: string;
+  scrapedAt: string;
+  updatedAt: string;
+  sourceTransport: 'API' | 'TAB_BRIDGE' | 'JSON_IMPORT';
+  status: ExtensionScrapeStatus;
+  promotedResearchId?: string;
+  promotedSupplierCandidateId?: string;
 }
 
 
