@@ -226,12 +226,12 @@ export function ChromeExtensionScraperModal({
                   <code className="px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-800 font-mono text-[11px]">
                     chrome-extension
                   </code>{' '}
-                  di dalam proyek ini.
+                  di dalam proyek ini (jika sudah pernah pasang, klik ikon <strong>Reload / Perbarui</strong> di kartu ekstensi).
                 </li>
                 <li>
                   Buka salah satu marketplace di bawah, klik tombol{' '}
                   <strong>+ Dropship OS</strong> di kartu pencarian atau klik ikon ekstensi pada
-                  halaman detail produk.
+                  halaman detail produk untuk menarik nama toko asli, varian lengkap, SKU, stok, berat, spesifikasi, dan ulasan secara otomatis.
                 </li>
               </ol>
             </div>

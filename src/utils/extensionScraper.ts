@@ -394,7 +394,23 @@ function normalizeVariants(raw: RawExtensionScrapeInput['variants']): ExtensionS
       const dedupeKey = `${name.toLowerCase()}::${(sku || '').toLowerCase()}`;
       if (seen.has(dedupeKey)) continue;
       seen.add(dedupeKey);
-      const attributes = cleanScrapeText(item.attributes, 140) || undefined;
+      const rawAttrs = item.attributes as unknown;
+      const attributes =
+        typeof rawAttrs === 'string'
+          ? cleanScrapeText(rawAttrs, 140) || undefined
+          : rawAttrs && typeof rawAttrs === 'object' && !Array.isArray(rawAttrs)
+            ? cleanScrapeText(
+                Object.entries(rawAttrs as Record<string, unknown>)
+                  .map(([k, v]) => {
+                    const ck = cleanScrapeText(k, 40);
+                    const cv = cleanScrapeText(v, 60);
+                    return ck && cv ? `${ck}: ${cv}` : cv || ck;
+                  })
+                  .filter(Boolean)
+                  .join(' · '),
+                140
+              ) || undefined
+            : undefined;
       const price = parseIndonesianCompactNumber(item.price);
       const originalPrice = parseIndonesianCompactNumber(item.originalPrice);
       const stock = parseExplicitStock(item.stock);

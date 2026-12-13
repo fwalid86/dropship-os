@@ -298,6 +298,7 @@ test('rich variant details, stock 0, variantGroups, specifications, and gallery 
     shopFollowers: '18.4rb',
     shopCity: 'Kota Tangerang',
     shopBadge: 'LazMall',
+    reviewHighlights: 'Pisau tajam banget | Baterai awet untuk jus harian',
   });
 
   assert.ok(item);
@@ -314,10 +315,35 @@ test('rich variant details, stock 0, variantGroups, specifications, and gallery 
   assert.equal(item.specifications?.length, 2);
   assert.equal(item.shopHandle, 'ecohome-official');
   assert.equal(item.shopRating, 4.9);
+  assert.equal(item.reviewHighlights, 'Pisau tajam banget | Baterai awet untuk jus harian');
 
   const researchInput = convertScrapeItemToResearchInput(item);
   assert.equal(researchInput.brand, 'EcoHome');
   assert.equal(researchInput.skuDraft, 'ECO-BLD-06');
   assert.equal(researchInput.variantsDraft?.length, 2);
   assert.equal(researchInput.specifications?.length, 2);
+  assert.ok(researchInput.competitorReviewNotes?.includes('Pisau tajam banget'));
 });
+
+test('normalizeExtensionScrapeInput normalizes object-shaped variant attributes cleanly', () => {
+  const item = normalizeExtensionScrapeInput({
+    channel: 'Shopee',
+    pageType: 'detail',
+    title: 'Kaos Polos Cotton Combed 30s',
+    productUrl: 'https://shopee.co.id/Kaos-Polos-i.12345.67890',
+    price: 45000,
+    variants: [
+      {
+        name: 'Hitam - L',
+        sku: 'KP-BLK-L',
+        attributes: { Warna: 'Hitam', Ukuran: 'L' } as unknown as string,
+        price: 45000,
+        stock: 15,
+      },
+    ],
+    shopName: 'Garment Bandung Asli',
+  });
+  assert.ok(item);
+  assert.equal(item.variants[0].attributes, 'Warna: Hitam · Ukuran: L');
+});
+

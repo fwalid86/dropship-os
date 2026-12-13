@@ -3846,6 +3846,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
               plannedActions: result.plannedActions,
             };
           }
+        } else if (resp.status === 429 || resp.status === 403 || resp.status === 400) {
+          const errBody = (await resp.json().catch(() => null)) as { message?: string } | null;
+          if (errBody?.message) {
+            get().pushToast({
+              title: 'Agen Gemini AI Beralih ke Aturan Lokal',
+              description: errBody.message,
+              variant: 'warning',
+            });
+          }
         }
       } catch {
         // Keep deterministic classification result cleanly

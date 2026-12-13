@@ -40,6 +40,18 @@
         "https://*.lazada.co.id/*",
         "https://*.blibli.com/*"
       ],
+      "js": ["main-world-hook.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://*.shopee.co.id/*",
+        "https://*.tokopedia.com/*",
+        "https://*.tiktok.com/*",
+        "https://*.lazada.co.id/*",
+        "https://*.blibli.com/*"
+      ],
       "js": ["content-marketplace.js"],
       "run_at": "document_idle"
     },

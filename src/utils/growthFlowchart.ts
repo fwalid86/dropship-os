@@ -130,9 +130,9 @@ export const GROWTH_FLOW_NODES: GrowthFlowNodeSpec[] = [
     gateOutput:
       'Kandidat produk tercatat di pipeline Riset dengan kisaran harga kompetitor dan estimasi volume bulanan.',
     sopSteps: [
-      'Gunakan AI Radar Tren Pasar di menu Riset Produk untuk membaca peluang kategori yang sedang naik dan tidak perang harga ekstrem.',
-      'Catat pain point pembeli dari ulasan kompetitor sebagai bahan pembeda penawaran dan sudut konten nanti.',
-      'Simpan kandidat ke pipeline Riset Produk (status IDEA) sebelum mencari supplier.',
+      'Otomatis (Chrome Extension): pasang ekstensi dari folder chrome-extension, browsing Shopee/Tokopedia/TikTok Shop/Lazada/Blibli lalu klik + Dropship OS untuk menarik harga, terjual, varian lengkap, dan nama toko asli ke Inbox Scrape.',
+      'Semi-Otomatis / AI: impor file CSV hasil riset atau JSON antrean ekstensi, maupun gunakan AI Radar Tren (Google Search Grounding) untuk menemukan niche yang tidak perang harga ekstrem.',
+      'Manual & Catat Celah: bila riset manual di aplikasi luar, input kisaran harga kompetitor dan keluhan ulasan pembeli ke Pipeline Riset Produk (status IDEA) sebelum mencari supplier.',
     ],
   },
   {
@@ -201,9 +201,9 @@ export const GROWTH_FLOW_NODES: GrowthFlowNodeSpec[] = [
     gateOutput:
       'Daftar kandidat pabrik/grosir beserta nomor WhatsApp valid tersimpan di pipeline Kandidat Supplier.',
     sopSteps: [
-      'Jalankan Google Maps Scraper (gosom) atau impor file hasil scraping CSV/JSON dengan kata kunci pabrik/konveksi/distributor kota sentra.',
-      'Prioritaskan supplier dekat kota tujuan mayoritas pembeli agar ongkir rendah dan pengiriman cepat.',
-      'Kirim pesan outreach WhatsApp terstruktur untuk menanyakan daftar harga grosir bertingkat dan dukungan dropship white-label.',
+      'Otomatis / Docker CLI (Google Maps Scraper): jalankan gosom/google-maps-scraper via Live API Bridge atau jalankan Docker lokal memakai queries.txt lalu unggah output .csv/.json/.jsonl ke modal Maps Scraper.',
+      'Otomatis dari Marketplace & Manual: klik + Ref. Toko dari hasil scrape detail produk Chrome Extension, atau cari manual di Google Maps/Sentra Industri lalu masukkan lewat Impor CSV / + Kandidat Supplier.',
+      'Prioritaskan supplier dekat kota sentra/tujuan pembeli dan kirim outreach WhatsApp terstruktur untuk menanyakan harga grosir bertingkat serta dukungan dropship white-label.',
     ],
   },
   {

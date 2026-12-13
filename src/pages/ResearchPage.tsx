@@ -12,6 +12,7 @@ import {
   Factory,
   GitBranch,
   Globe,
+  Lightbulb,
   MapPin,
   MessageCircle,
   PackagePlus,
@@ -27,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { requestConfirm } from '../stores/useConfirmStore';
+import { parseAiJsonResponse } from '../utils/aiApiClient';
 import {
   ChannelType,
   ExtensionMarketplaceChannel,
@@ -71,6 +73,7 @@ import {
   sanitizeExternalHttpUrl,
 } from '../utils/gosomMapsImporter';
 import { EXTENSION_SUPPORTED_MARKETPLACES } from '../utils/extensionScraper';
+import { PROVEN_RESEARCH_INSIGHTS } from '../utils/beginnerPlaybook';
 
 const RESEARCH_STAGE_META: Record<
   ProductResearchStage,
@@ -685,10 +688,16 @@ export function ResearchPage() {
           competitorReviewNotes: item.competitorReviewNotes,
         }),
       });
-      const json = await resp.json();
-      if (!resp.ok) {
-        throw new Error(json.message || 'Gagal menjalankan analisis AI riset.');
-      }
+      const json = await parseAiJsonResponse<{
+        analyzedAt?: string;
+        marketDemandSummary?: string;
+        targetAudience?: string;
+        painPoints?: string[];
+        winningAngles?: string[];
+        riskWarnings?: string[];
+        suggestedSellingPrice?: number;
+        suggestedBundlingIdea?: string;
+      }>(resp, 'Gagal menjalankan analisis AI riset.');
       setProductResearchAiAnalysis(item.id, {
         analyzedAt: json.analyzedAt || new Date().toISOString(),
         source: 'gemini',
@@ -721,7 +730,7 @@ export function ResearchPage() {
 
   const handleRunTrendDiscovery = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!trendNiche.trim()) return;
+    if (!trendNiche.trim() || trendLoading) return;
     setTrendLoading(true);
     setTrendError(null);
     try {
@@ -735,10 +744,11 @@ export function ResearchPage() {
           focusMode: trendFocus,
         }),
       });
-      const json = await resp.json();
-      if (!resp.ok) {
-        throw new Error(json.message || 'Gagal mengambil riset tren AI.');
-      }
+      const json = await parseAiJsonResponse<{
+        markdown?: string;
+        groundingSources?: Array<{ uri: string; title: string }>;
+        generatedAt?: string;
+      }>(resp, 'Gagal mengambil riset tren AI.');
       setTrendResult({
         markdown: json.markdown || '',
         groundingSources: Array.isArray(json.groundingSources) ? json.groundingSources : [],
@@ -747,6 +757,11 @@ export function ResearchPage() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal menjalankan AI Radar Tren.';
       setTrendError(msg);
+      pushToast({
+        title: 'AI Radar Tren Belum Tersedia',
+        description: msg,
+        variant: 'warning',
+      });
     } finally {
       setTrendLoading(false);
     }
@@ -1033,18 +1048,159 @@ export function ResearchPage() {
       {/* TAB 1: PRODUCT RESEARCH PIPELINE */}
       {activeTab === 'pipeline' && (
         <div className="space-y-4">
+          <Accordion
+            defaultOpen={bizResearches.length === 0}
+            title="Cara Ambil Data Produk (Otomatis Chrome Extension, Impor CSV/JSON, &amp; Manual)"
+            meta="3 jalur sumber data eksternal"
+          >
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex flex-col justify-between gap-2.5">
+                <div className="space-y-1">
+                  <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                    1. Otomatis · Chrome Extension
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Pasang ekstensi dari folder <code>chrome-extension</code>, buka Shopee, Tokopedia, TikTok Shop, Lazada, atau Blibli, lalu klik <strong>+ Dropship OS</strong> untuk menarik harga, terjual, varian, dan toko asli ke Inbox Scrape.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setExtensionModalOpen(true)}
+                  >
+                    <Puzzle className="w-3.5 h-3.5 text-blue-500" />
+                    Pasang &amp; Pairing
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setActiveTab('extension-inbox')}
+                  >
+                    Buka Inbox Scrape
+                  </Button>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex flex-col justify-between gap-2.5">
+                <div className="space-y-1">
+                  <div className="font-semibold text-blue-600 dark:text-blue-400">
+                    2. Semi-Otomatis · Impor CSV / JSON
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Tempel CSV hasil ekspor Excel/Google Sheets/tools riset eksternal untuk langsung dihitung Skor Winning &amp; Laba Bersihnya, atau impor JSON salinan dari popup ekstensi.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {perms.canEditProductsAndPricing && (
+                    <Button size="sm" variant="secondary" onClick={() => setCsvImportOpen(true)}>
+                      <Upload className="w-3.5 h-3.5" />
+                      Impor CSV Riset
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => setExtensionModalOpen(true)}
+                  >
+                    Impor JSON Ekstensi
+                  </Button>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex flex-col justify-between gap-2.5">
+                <div className="space-y-1">
+                  <div className="font-semibold text-amber-600 dark:text-amber-400">
+                    3. AI Radar Tren &amp; Input Manual
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Cari peluang produk berbasis Google Search lewat AI Radar Tren, atau catat manual harga kompetitor &amp; ulasan negatif dari marketplace.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setActiveTab('discovery')}
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-blue-500" />
+                    AI Radar Tren
+                  </Button>
+                  {perms.canEditProductsAndPricing && (
+                    <Button size="sm" variant="ghost" onClick={() => openCreateResearch()}>
+                      <Plus className="w-3.5 h-3.5" />
+                      Input Manual
+                    </Button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </Accordion>
+
+          <Accordion
+            defaultOpen={false}
+            title="Insight Teruji: 4 Metode Mencari &amp; Mengumpulkan Data Produk Winning di Pasar"
+            meta="Review Mining · Demand Velocity · Search Intent · Market Audit"
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              {PROVEN_RESEARCH_INSIGHTS[0].methods.map((method) => (
+                <div
+                  key={method.id}
+                  className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="font-semibold text-slate-900 dark:text-white leading-snug">
+                      {method.title}
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-blue-500/10 text-blue-600 dark:text-blue-400 text-[10px] font-semibold shrink-0">
+                      {method.badge}
+                    </span>
+                  </div>
+                  <ol className="space-y-1 text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {method.howToFind.map((stepText, idx) => (
+                      <li key={idx} className="flex items-start gap-1.5">
+                        <span className="font-mono text-[10px] font-semibold text-blue-600 dark:text-blue-400 mt-0.5 shrink-0">
+                          0{idx + 1}.
+                        </span>
+                        <span>{stepText}</span>
+                      </li>
+                    ))}
+                  </ol>
+                  <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                    <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                    <span>{method.decisionRule}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Accordion>
+
           {filteredResearches.length === 0 ? (
             <Surface className="p-8">
               <EmptyState
                 icon={<TrendingUp className="w-6 h-6 text-blue-500" />}
                 title="Belum ada kandidat produk riset di filter ini"
-                description="Catat ide produk baru, impor CSV dari hasil riset marketplace, atau cari inspirasi di tab AI Radar Tren."
+                description="Ambil produk otomatis via Chrome Extension dari 5 marketplace, impor CSV/JSON hasil riset luar, telusuri AI Radar Tren, atau catat manual."
                 action={
                   perms.canEditProductsAndPricing ? (
-                    <Button size="sm" onClick={() => openCreateResearch()}>
-                      <Plus className="w-3.5 h-3.5" />
-                      Tambah Kandidat Produk
-                    </Button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => setExtensionModalOpen(true)}
+                      >
+                        <Puzzle className="w-3.5 h-3.5 text-blue-500" />
+                        Chrome Extension
+                      </Button>
+                      <Button size="sm" variant="secondary" onClick={() => setCsvImportOpen(true)}>
+                        <Upload className="w-3.5 h-3.5" />
+                        Impor CSV
+                      </Button>
+                      <Button size="sm" onClick={() => openCreateResearch()}>
+                        <Plus className="w-3.5 h-3.5" />
+                        Tambah Kandidat Produk
+                      </Button>
+                    </div>
                   ) : undefined
                 }
               />
@@ -1317,18 +1473,133 @@ export function ResearchPage() {
             </div>
           </Surface>
 
+          <Accordion
+            defaultOpen={bizCandidates.length === 0}
+            title="Cara Ambil Data Supplier (Otomatis Maps Scraper, Ekstensi Toko, &amp; Manual)"
+            meta="3 jalur pencarian pabrik &amp; distributor"
+          >
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex flex-col justify-between gap-2.5">
+                <div className="space-y-1">
+                  <div className="font-semibold text-emerald-600 dark:text-emerald-400">
+                    1. Otomatis / Docker · Google Maps Scraper
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Gunakan <code>gosom/google-maps-scraper</code> (via Live API Bridge atau jalankan Docker CLI lokal memakai <code>queries.txt</code> lalu unggah file <code>.csv/.json/.jsonl</code>) untuk menarik kontak pabrik &amp; distributor beserta skor Sinyal Pabrik.
+                  </p>
+                </div>
+                <div>
+                  <Button size="sm" variant="secondary" onClick={() => setGmapsModalOpen(true)}>
+                    <MapPin className="w-3.5 h-3.5 text-emerald-500" />
+                    Buka Google Maps Scraper
+                  </Button>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex flex-col justify-between gap-2.5">
+                <div className="space-y-1">
+                  <div className="font-semibold text-blue-600 dark:text-blue-400">
+                    2. Otomatis Marketplace · + Ref. Toko
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Scrape halaman detail produk grosir/resmi di Shopee, Tokopedia, TikTok Shop, Lazada, atau Blibli dengan Chrome Extension, lalu klik <strong>+ Ref. Toko</strong> di Inbox Scrape untuk mengangkat data toko asli.
+                  </p>
+                </div>
+                <div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => setActiveTab('extension-inbox')}
+                  >
+                    <Puzzle className="w-3.5 h-3.5 text-blue-500" />
+                    Buka Inbox Scrape
+                  </Button>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex flex-col justify-between gap-2.5">
+                <div className="space-y-1">
+                  <div className="font-semibold text-amber-600 dark:text-amber-400">
+                    3. Impor CSV &amp; Input Manual Sentra
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Cari manual di Google Maps / direktori sentra / 1688 atau impor daftar supplier lewat CSV (kolom Nama Supplier, Kota, WhatsApp), lalu lakukan outreach WA &amp; audit 6 Poin.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {perms.canEditProductsAndPricing && (
+                    <>
+                      <Button size="sm" variant="secondary" onClick={() => setCsvImportOpen(true)}>
+                        <Upload className="w-3.5 h-3.5" />
+                        Impor CSV
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => openCreateCandidate()}>
+                        <Plus className="w-3.5 h-3.5" />
+                        Input Manual
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          </Accordion>
+
+          <Accordion
+            defaultOpen={false}
+            title="Insight Teruji: 4 Metode Mencari &amp; Menyaring Supplier Tangan Pertama"
+            meta="Sentra Geografis · Reverse Image · Anti-Makelar · Verifikasi"
+          >
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              {PROVEN_RESEARCH_INSIGHTS[1].methods.map((method) => (
+                <div
+                  key={method.id}
+                  className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="font-semibold text-slate-900 dark:text-white leading-snug">
+                      {method.title}
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-[10px] font-semibold shrink-0">
+                      {method.badge}
+                    </span>
+                  </div>
+                  <ol className="space-y-1 text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {method.howToFind.map((stepText, idx) => (
+                      <li key={idx} className="flex items-start gap-1.5">
+                        <span className="font-mono text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 mt-0.5 shrink-0">
+                          0{idx + 1}.
+                        </span>
+                        <span>{stepText}</span>
+                      </li>
+                    ))}
+                  </ol>
+                  <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex items-start gap-1.5 text-[11px] text-amber-700 dark:text-amber-300">
+                    <Lightbulb className="w-3.5 h-3.5 text-amber-500 shrink-0 mt-0.5" />
+                    <span>{method.decisionRule}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </Accordion>
+
           {filteredCandidates.length === 0 ? (
             <Surface className="p-8">
               <EmptyState
                 icon={<Factory className="w-6 h-6 text-blue-500" />}
                 title="Belum ada kandidat supplier di filter ini"
-                description="Catat calon pabrik, konveksi, atau importir langsung untuk diverifikasi dengan 6 ceklis anti-makelar sebelum dijadikan mitra resmi."
+                description="Tarik otomatis daftar pabrik/distributor via Google Maps Scraper, ambil toko asli dari Inbox Chrome Extension, impor CSV, atau catat manual untuk diaudit 6 ceklis anti-makelar."
                 action={
                   perms.canEditProductsAndPricing ? (
-                    <Button size="sm" onClick={() => openCreateCandidate()}>
-                      <Plus className="w-3.5 h-3.5" />
-                      Tambah Kandidat Supplier
-                    </Button>
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Button size="sm" variant="secondary" onClick={() => setGmapsModalOpen(true)}>
+                        <MapPin className="w-3.5 h-3.5 text-emerald-500" />
+                        Cari via Maps Scraper
+                      </Button>
+                      <Button size="sm" onClick={() => openCreateCandidate()}>
+                        <Plus className="w-3.5 h-3.5" />
+                        Tambah Kandidat Supplier
+                      </Button>
+                    </div>
                   ) : undefined
                 }
               />
@@ -1652,8 +1923,18 @@ export function ResearchPage() {
             </div>
 
             {trendError && (
-              <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300">
-                {trendError}
+              <div className="p-3 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                  <span>{trendError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setTrendError(null)}
+                  className="text-[11px] font-medium underline shrink-0 cursor-pointer"
+                >
+                  Tutup
+                </button>
               </div>
             )}
 
@@ -1917,6 +2198,11 @@ export function ResearchPage() {
                         {item.description && (
                           <p className="text-slate-500 dark:text-slate-400 line-clamp-2">
                             {item.description}
+                          </p>
+                        )}
+                        {item.reviewHighlights && (
+                          <p className="text-[11px] text-amber-700 dark:text-amber-300/90 line-clamp-1">
+                            Sorotan ulasan: {item.reviewHighlights}
                           </p>
                         )}
                       </div>
@@ -2278,8 +2564,18 @@ export function ResearchPage() {
                     </div>
 
                     {aiErrorText && (
-                      <div className="p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-700 dark:text-amber-300">
-                        {aiErrorText}
+                      <div className="p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2">
+                          <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                          <span>{aiErrorText}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setAiErrorText(null)}
+                          className="text-[11px] font-medium underline shrink-0 cursor-pointer"
+                        >
+                          Tutup
+                        </button>
                       </div>
                     )}
 
@@ -3199,11 +3495,13 @@ export function ResearchPage() {
                                     <div className="font-medium text-slate-900 dark:text-slate-100">
                                       {v.name}
                                     </div>
-                                    {v.attributes && Object.keys(v.attributes).length > 0 && (
+                                    {v.attributes && (
                                       <div className="text-[10px] text-slate-400">
-                                        {Object.entries(v.attributes)
-                                          .map(([k, val]) => `${k}: ${val}`)
-                                          .join(' · ')}
+                                        {typeof v.attributes === 'string'
+                                          ? v.attributes
+                                          : Object.entries(v.attributes as Record<string, string>)
+                                              .map(([k, val]) => `${k}: ${val}`)
+                                              .join(' · ')}
                                       </div>
                                     )}
                                   </div>
@@ -3267,6 +3565,17 @@ export function ResearchPage() {
                   </h4>
                   <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 max-h-44 overflow-y-auto whitespace-pre-line text-slate-600 dark:text-slate-300 leading-relaxed">
                     {detailScrapeItem.description}
+                  </div>
+                </div>
+              )}
+
+              {detailScrapeItem.reviewHighlights && (
+                <div className="space-y-1.5">
+                  <h4 className="font-semibold text-slate-900 dark:text-slate-100">
+                    Cuplikan Ulasan Pembeli
+                  </h4>
+                  <div className="p-3 rounded-lg bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900/40 text-slate-700 dark:text-slate-200 leading-relaxed">
+                    {detailScrapeItem.reviewHighlights}
                   </div>
                 </div>
               )}

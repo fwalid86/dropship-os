@@ -18,6 +18,10 @@
     }
   };
 
+  function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
   function isGenericShopName(raw) {
     const cleaned = CLEAN_TEXT(raw, 120);
     if (!cleaned) return true;
@@ -43,7 +47,6 @@
   function parseShopeeApiPrice(raw) {
     const num = Number(raw) || 0;
     if (num <= 0) return 0;
-    // Shopee v4 API stores money in units of 1/100,000 IDR (e.g. Rp 99.000 => 9900000000)
     if (num >= 10000000 || (num >= 100000 && num % 1000 === 0)) {
       return Math.round(num / 100000);
     }
@@ -295,10 +298,10 @@
   }
 
   // =========================================================================
-  // SEARCH RESULT SCRAPERS (PER CARD — ZERO GENERIC STORE NAMES)
+  // SEARCH RESULT SCRAPERS (DOM + NETWORK SEARCH API MERGE)
   // =========================================================================
 
-  function extractShopeeCard(cardEl) {
+  function extractShopeeCard(cardEl, networkSearchMap = null) {
     const linkEl = cardEl.tagName === 'A' ? cardEl : cardEl.querySelector('a[href*="-i."], a[href*="/product/"]');
     const productUrl = SAFE_URL(linkEl ? linkEl.getAttribute('href') : '');
     if (!productUrl) return null;
@@ -322,7 +325,7 @@
     const shopLinkEl = cardEl.querySelector('a[href*="/shop/"]');
     const shopUrl = SAFE_URL(shopLinkEl ? shopLinkEl.getAttribute('href') : '');
 
-    return {
+    let base = {
       channel: 'Shopee',
       pageType: 'search',
       title,
@@ -336,9 +339,20 @@
       shopName,
       ...(shopUrl ? { shopUrl } : {}),
     };
+
+    if (networkSearchMap) {
+      const m = productUrl.match(/-i\.(\d+)\.(\d+)/) || productUrl.match(/\/product\/(\d+)\/(\d+)/);
+      const netItem = m ? networkSearchMap[`${m[1]}.${m[2]}`] : null;
+      if (netItem) {
+        base = mergeFieldPreferRich(base, extractFromShopeeRawItem(netItem, null, productUrl));
+        base.pageType = 'search';
+      }
+    }
+
+    return base;
   }
 
-  function extractTokopediaCard(cardEl) {
+  function extractTokopediaCard(cardEl, networkSearchMap = null) {
     const linkEl = cardEl.tagName === 'A' ? cardEl : cardEl.querySelector('a[href*="tokopedia.com/"], a[href^="/"]');
     const productUrl = SAFE_URL(linkEl ? linkEl.getAttribute('href') : '');
     if (!productUrl || productUrl.includes('/search')) return null;
@@ -372,7 +386,6 @@
       )
     );
 
-    // Fallback for modern Tokopedia SRP cards: shop badge img followed by shop name & city spans
     if (!shopName) {
       const shopSpans = Array.from(cardEl.querySelectorAll('span'))
         .map((sp) => CLEAN_TEXT(sp.textContent, 80))
@@ -402,7 +415,7 @@
     const imgEl = cardEl.querySelector('img[src]');
     const imageUrl = SAFE_URL(imgEl ? imgEl.getAttribute('src') : '');
 
-    return {
+    let base = {
       channel: 'Tokopedia',
       pageType: 'search',
       title,
@@ -416,6 +429,31 @@
       ...(shopUrl ? { shopUrl } : {}),
       shopCity: findCityFromText(shopLocation || cardEl.textContent) || shopLocation,
     };
+
+    if (networkSearchMap) {
+      try {
+        const pathKey = new URL(productUrl).pathname.replace(/\/+$/, '').toLowerCase();
+        const netItem = networkSearchMap[pathKey];
+        if (netItem) {
+          const shopObj = netItem.shop || {};
+          base = mergeFieldPreferRich(base, {
+            title: CLEAN_TEXT(netItem.name || '', 220),
+            price: netItem.price ? parsePriceText(String(netItem.price)) : '',
+            originalPrice: netItem.originalPrice ? parsePriceText(String(netItem.originalPrice)) : '',
+            rating: netItem.rating ? Number(netItem.rating) : undefined,
+            soldText: netItem.countSold ? CLEAN_TEXT(String(netItem.countSold), 40) : '',
+            shopName: cleanShopName(shopObj.name || ''),
+            shopCity: findCityFromText(shopObj.city || '') || CLEAN_TEXT(shopObj.city || '', 50),
+            shopUrl: SAFE_URL(shopObj.url || ''),
+            shopBadge: shopObj.isOfficial ? 'Official Store' : shopObj.isPowerBadge ? 'Power Merchant' : '',
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    return base;
   }
 
   function extractTikTokCard(cardEl) {
@@ -548,9 +586,9 @@
     return [];
   }
 
-  function extractSingleCardItem(channel, cardEl) {
-    if (channel === 'Shopee') return extractShopeeCard(cardEl);
-    if (channel === 'Tokopedia') return extractTokopediaCard(cardEl);
+  function extractSingleCardItem(channel, cardEl, networkSearchMap = null) {
+    if (channel === 'Shopee') return extractShopeeCard(cardEl, networkSearchMap);
+    if (channel === 'Tokopedia') return extractTokopediaCard(cardEl, networkSearchMap);
     if (channel === 'TikTok Shop') return extractTikTokCard(cardEl);
     if (channel === 'Lazada') return extractLazadaCard(cardEl);
     if (channel === 'Blibli') return extractBlibliCard(cardEl);
@@ -568,7 +606,7 @@
       out.title = CLEAN_TEXT(itemObj.name || itemObj.title || '', 220);
       out.brand = CLEAN_TEXT(itemObj.brand || '', 80);
       out.sku = CLEAN_TEXT(itemObj.item_sku || itemObj.sku || itemObj.itemid || '', 80);
-      out.description = CLEAN_TEXT(itemObj.description || '', 2500);
+      out.description = CLEAN_TEXT(itemObj.description || itemObj.rich_text_description || '', 2500);
       out.shopCity = findCityFromText(itemObj.shop_location || '');
       if (itemObj.weight) {
         const w = Number(itemObj.weight);
@@ -579,7 +617,10 @@
         out.soldCount = sold;
         out.soldText = `${sold.toLocaleString('id-ID')} terjual`;
       }
-      if (itemObj.stock !== undefined) out.stock = Number(itemObj.stock);
+      const explicitStock = itemObj.stock !== undefined ? Number(itemObj.stock) : itemObj.normal_stock !== undefined ? Number(itemObj.normal_stock) : undefined;
+      if (explicitStock !== undefined && Number.isFinite(explicitStock)) {
+        out.stock = explicitStock;
+      }
       if (itemObj.item_rating) {
         const r = Number(itemObj.item_rating.rating_star || 0);
         if (r > 0) out.rating = Number(r.toFixed(1));
@@ -601,11 +642,28 @@
             value: CLEAN_TEXT(a.value || '', 150),
           }))
           .filter((a) => a.label && a.value);
+        for (const sp of out.specifications) {
+          if (!out.brand && /^merek|brand$/i.test(sp.label) && sp.value !== '-') {
+            out.brand = CLEAN_TEXT(sp.value, 80);
+          }
+          if (!out.weightText && /^berat/i.test(sp.label)) {
+            out.weightText = CLEAN_TEXT(sp.value, 40);
+          }
+        }
       }
       if (Array.isArray(itemObj.images) && itemObj.images.length > 0) {
         out.images = dedupeImages(itemObj.images.map(shopeeImgUrl));
         out.imageUrl = out.images[0] || '';
+      } else if (itemObj.image) {
+        out.imageUrl = shopeeImgUrl(itemObj.image);
       }
+
+      if (itemObj.shop_name) {
+        out.shopName = cleanShopName(itemObj.shop_name);
+      }
+      if (itemObj.is_official_shop) out.shopBadge = 'Shopee Mall';
+      else if (itemObj.is_preferred_plus_seller) out.shopBadge = 'Star+';
+      else if (itemObj.is_shopee_verified) out.shopBadge = 'Star';
 
       const tierImageMap = new Map();
       if (Array.isArray(itemObj.tier_variations)) {
@@ -653,7 +711,7 @@
                   : mName,
               price: vPrice,
               originalPrice: vOrig > vPrice ? vOrig : undefined,
-              stock: m.stock !== undefined ? Number(m.stock) : undefined,
+              stock: m.stock !== undefined ? Number(m.stock) : m.normal_stock !== undefined ? Number(m.normal_stock) : undefined,
               imageUrl: vImg,
             };
           });
@@ -684,7 +742,8 @@
     }
 
     if (shopObj) {
-      out.shopName = cleanShopName(shopObj.name || '');
+      const sName = cleanShopName(shopObj.name || shopObj.shop_name || '');
+      if (sName) out.shopName = sName;
       const username = CLEAN_TEXT(shopObj.username || (shopObj.account && shopObj.account.username) || '', 80);
       if (username) {
         out.shopHandle = username;
@@ -702,7 +761,7 @@
       if (shopObj.follower_count) {
         out.shopFollowers = Number(shopObj.follower_count).toLocaleString('id-ID');
       }
-    } else if (productUrl) {
+    } else if (productUrl && !out.shopUrl) {
       const m = productUrl.match(/-i\.(\d+)\.(\d+)/);
       if (m?.[1]) out.shopUrl = `https://shopee.co.id/shop/${m[1]}`;
     }
@@ -710,43 +769,43 @@
     return out;
   }
 
-  function extractFromTokopediaApolloCache(apolloCache, productUrl) {
-    if (!apolloCache || typeof apolloCache !== 'object') return null;
+  function extractFromTokopediaApolloLayout(layoutObj, apolloCache, productUrl) {
+    if (!layoutObj && !apolloCache) return null;
     const out = {};
-    const keys = Object.keys(apolloCache);
+    const keys = apolloCache ? Object.keys(apolloCache) : [];
 
-    let layoutObj = null;
-    for (const k of keys) {
-      const val = apolloCache[k];
-      if (!val || typeof val !== 'object') continue;
-      if (val.basicInfo || (val.components && Array.isArray(val.components))) {
-        layoutObj = val;
-        break;
+    let resolvedLayout = layoutObj;
+    if (!resolvedLayout && apolloCache) {
+      for (const k of keys) {
+        const val = apolloCache[k];
+        if (!val || typeof val !== 'object') continue;
+        if (val.basicInfo || (val.components && Array.isArray(val.components))) {
+          resolvedLayout = val;
+          break;
+        }
       }
-    }
-
-    // Check ROOT_QUERY for pdpGetLayout
-    if (!layoutObj && apolloCache.ROOT_QUERY && typeof apolloCache.ROOT_QUERY === 'object') {
-      for (const rk of Object.keys(apolloCache.ROOT_QUERY)) {
-        if (rk.includes('pdpGetLayout')) {
-          const val = apolloCache.ROOT_QUERY[rk];
-          if (val && typeof val === 'object') {
-            layoutObj = val;
-            break;
+      if (!resolvedLayout && apolloCache.ROOT_QUERY && typeof apolloCache.ROOT_QUERY === 'object') {
+        for (const rk of Object.keys(apolloCache.ROOT_QUERY)) {
+          if (rk.includes('pdpGetLayout')) {
+            const val = apolloCache.ROOT_QUERY[rk];
+            if (val && typeof val === 'object') {
+              resolvedLayout = val;
+              break;
+            }
           }
         }
       }
     }
 
     const resolveRef = (maybeRef) => {
-      if (!maybeRef || typeof maybeRef !== 'object') return maybeRef;
+      if (!maybeRef || typeof maybeRef !== 'object' || !apolloCache) return maybeRef;
       if (maybeRef.__ref && apolloCache[maybeRef.__ref]) return apolloCache[maybeRef.__ref];
       if (maybeRef.id && apolloCache[maybeRef.id]) return apolloCache[maybeRef.id];
       return maybeRef;
     };
 
-    if (layoutObj) {
-      const basic = resolveRef(layoutObj.basicInfo) || {};
+    if (resolvedLayout) {
+      const basic = resolveRef(resolvedLayout.basicInfo) || {};
       if (basic.alias || basic.shopName || basic.id) {
         if (basic.shopName) out.shopName = cleanShopName(basic.shopName);
         if (basic.weight) out.weightText = `${basic.weight} ${basic.weightUnit || 'gr'}`;
@@ -761,7 +820,7 @@
         if (basic.stats && basic.stats.countReview) out.reviewCount = Number(basic.stats.countReview);
       }
 
-      const components = Array.isArray(layoutObj.components) ? layoutObj.components : [];
+      const components = Array.isArray(resolvedLayout.components) ? resolvedLayout.components : [];
       for (const compRef of components) {
         const comp = resolveRef(compRef);
         if (!comp || !Array.isArray(comp.data)) continue;
@@ -797,7 +856,6 @@
             if (specs.length > 0) out.specifications = specs;
           }
 
-          // Tokopedia variant matrix
           if (Array.isArray(d.variants) && Array.isArray(d.children)) {
             const groups = [];
             const optionLookup = new Map();
@@ -846,7 +904,6 @@
             if (vList.length > 0) out.variants = dedupeVariants(vList);
           }
 
-          // Tokopedia shop info
           if (d.shopInfo || d.shopName || d.shopCore) {
             const si = resolveRef(d.shopInfo || d);
             const sc = resolveRef(si.shopCore || si);
@@ -858,13 +915,18 @@
             if (si.location) out.shopCity = findCityFromText(si.location) || CLEAN_TEXT(si.location, 60);
             if (si.badgeOS || /official/i.test(String(si.shopType || ''))) out.shopBadge = 'Official Store';
             else if (si.isPM || /power/i.test(String(si.shopType || ''))) out.shopBadge = 'Power Merchant';
+            if (si.shopRating || (si.favoriteData && si.favoriteData.totalFavorite)) {
+              if (si.shopRating) out.shopRating = Number(Number(si.shopRating).toFixed(1));
+              if (si.favoriteData && si.favoriteData.totalFavorite) {
+                out.shopFollowers = Number(si.favoriteData.totalFavorite).toLocaleString('id-ID');
+              }
+            }
           }
         }
       }
     }
 
-    // Fallback scan across apolloCache entries for ShopInfoCore
-    if (!out.shopName) {
+    if (!out.shopName && apolloCache) {
       for (const k of keys) {
         if (k.startsWith('ShopInfoCore') || k.startsWith('pdpShopInfo')) {
           const val = apolloCache[k];
@@ -1002,13 +1064,12 @@
     const queue = [rootObj];
     let steps = 0;
 
-    while (queue.length > 0 && steps < 600) {
+    while (queue.length > 0 && steps < 1200) {
       const cur = queue.shift();
       steps += 1;
       if (!cur || typeof cur !== 'object' || visited.has(cur)) continue;
       visited.add(cur);
 
-      // TikTok Shop / Blibli / generic product shapes
       if (!out.shopName) {
         const candidateSeller = cur.seller || cur.sellerInfo || cur.shopInfo || cur.merchant || cur.shop;
         if (candidateSeller && typeof candidateSeller === 'object') {
@@ -1021,6 +1082,7 @@
             if (candidateSeller.city || candidateSeller.location) {
               out.shopCity = findCityFromText(candidateSeller.city || candidateSeller.location) || CLEAN_TEXT(candidateSeller.city || candidateSeller.location, 60);
             }
+            if (candidateSeller.rating) out.shopRating = Number(Number(candidateSeller.rating).toFixed(1));
           }
         }
       }
@@ -1040,6 +1102,7 @@
             return {
               name: vName,
               sku: CLEAN_TEXT(s.sku_id || s.sku || s.itemSku || '', 80),
+              attributes: props || vName,
               price: priceVal > 0 ? priceVal : undefined,
               stock: s.stock !== undefined ? Number(s.stock) : s.quantity !== undefined ? Number(s.quantity) : undefined,
               imageUrl: s.img || s.imageUrl || (s.image && s.image.url_list && s.image.url_list[0]) || '',
@@ -1049,16 +1112,33 @@
         if (mapped.length > 0) out.variants = dedupeVariants(mapped);
       }
 
+      if (!out.variantGroups && Array.isArray(cur.sale_props) && cur.sale_props.length > 0) {
+        const groups = cur.sale_props
+          .map((sp) => {
+            const gName = CLEAN_TEXT(sp.prop_name || sp.name || '', 50);
+            const opts = Array.isArray(sp.sale_prop_values)
+              ? sp.sale_prop_values.map((v) => CLEAN_TEXT(v.prop_value || v.value || '', 60)).filter(Boolean)
+              : [];
+            return gName && opts.length > 0 ? { name: gName, options: opts } : null;
+          })
+          .filter(Boolean);
+        if (groups.length > 0) out.variantGroups = groups;
+      }
+
       if (!out.title && typeof cur.productName === 'string') out.title = CLEAN_TEXT(cur.productName, 220);
+      if (!out.brand && typeof cur.brandName === 'string') out.brand = CLEAN_TEXT(cur.brandName, 80);
+      if (!out.weightText && (cur.weight || cur.productWeight)) {
+        out.weightText = typeof cur.weight === 'number' ? `${cur.weight} gr` : CLEAN_TEXT(cur.weight || cur.productWeight, 40);
+      }
       if (!out.description && typeof cur.description === 'string' && cur.description.length > 30) {
         out.description = CLEAN_TEXT(cur.description, 2500);
       }
 
       if (Array.isArray(cur)) {
-        for (let i = 0; i < Math.min(cur.length, 20); i += 1) queue.push(cur[i]);
+        for (let i = 0; i < Math.min(cur.length, 25); i += 1) queue.push(cur[i]);
       } else {
         const ks = Object.keys(cur);
-        for (let i = 0; i < Math.min(ks.length, 30); i += 1) queue.push(cur[ks[i]]);
+        for (let i = 0; i < Math.min(ks.length, 40); i += 1) queue.push(cur[ks[i]]);
       }
     }
 
@@ -1069,13 +1149,35 @@
   // RESILIENT SEMANTIC DOM EXTRACTORS (PDP)
   // =========================================================================
 
+  function extractDomReviewHighlights(doc = document) {
+    const selectors = [
+      '.shopee-product-rating__content',
+      '[class*="product-rating__content"]',
+      '[data-testid="lblItemUlasan"]',
+      '[data-testid*="review-content"]',
+      '.item-reviews .content',
+    ];
+    const snippets = [];
+    for (const sel of selectors) {
+      const nodes = Array.from(doc.querySelectorAll(sel));
+      for (const n of nodes.slice(0, 6)) {
+        const txt = CLEAN_TEXT(n.textContent, 120);
+        if (txt && txt.length >= 12 && !snippets.includes(txt)) {
+          snippets.push(txt);
+        }
+        if (snippets.length >= 4) break;
+      }
+      if (snippets.length >= 4) break;
+    }
+    return snippets.length > 0 ? snippets.join(' | ').slice(0, 500) : '';
+  }
+
   function extractShopeeShopFromDom(doc = document) {
     let shopName = '';
     let shopUrl = '';
     let shopHandle = '';
     let shopBadge = '';
 
-    // Anchor on "Kunjungi Toko" / "Lihat Toko" / "Chat Sekarang" — resilient against Shopee class obfuscation
     const anchors = Array.from(doc.querySelectorAll('a[href^="/"], a[href*="shopee.co.id/"]'));
     const visitShopAnchor = anchors.find((a) => {
       const txt = CLEAN_TEXT(a.textContent, 60).toLowerCase();
@@ -1099,7 +1201,7 @@
       }
 
       let container = visitShopAnchor.parentElement;
-      for (let i = 0; i < 5 && container; i += 1) {
+      for (let i = 0; i < 6 && container; i += 1) {
         const containerText = CLEAN_TEXT(container.innerText || container.textContent, 600);
         if (/penilaian|produk|bergabung|aktif|pengikut/i.test(containerText)) break;
         container = container.parentElement;
@@ -1111,7 +1213,6 @@
         else if (/star\+/i.test(cText)) shopBadge = 'Star+';
         else if (/\bstar\b/i.test(cText)) shopBadge = 'Star';
 
-        // Find prominent store name lines before "Aktif" / "Chat Sekarang" / "Kunjungi Toko"
         const lines = (container.innerText || '')
           .split('\n')
           .map((l) => CLEAN_TEXT(l, 100))
@@ -1143,7 +1244,6 @@
     const shopInfo = extractShopeeShopFromDom(doc);
     const bodyText = CLEAN_TEXT(doc.body ? doc.body.innerText : '', 10000);
 
-    // Extract variant groups & buttons semantically from briefing area
     const variantGroups = [];
     const variants = [];
     const seenButtons = new Set();
@@ -1194,7 +1294,6 @@
       }
     }
 
-    // Extract Specifications & Description from headings
     const specifications = [];
     let description = '';
     let brand = '';
@@ -1246,6 +1345,7 @@
       stock: specStock,
       images: galleryImgs,
       category: catLinks.join(' > '),
+      reviewHighlights: extractDomReviewHighlights(doc),
     };
   }
 
@@ -1258,9 +1358,9 @@
     if (patch.priceMin && !out.priceMin) out.priceMin = patch.priceMin;
     if (patch.priceMax && !out.priceMax) out.priceMax = patch.priceMax;
     if (!out.soldText && patch.soldText) out.soldText = patch.soldText;
-    if (patch.soldCount && !out.soldCount) out.soldCount = patch.soldCount;
+    if (patch.soldCount && (!out.soldCount || patch.soldCount > out.soldCount)) out.soldCount = patch.soldCount;
     if (!out.rating && patch.rating) out.rating = patch.rating;
-    if (!out.reviewCount && patch.reviewCount) out.reviewCount = patch.reviewCount;
+    if (patch.reviewCount && (!out.reviewCount || patch.reviewCount > out.reviewCount)) out.reviewCount = patch.reviewCount;
     if (out.stock === undefined || out.stock === '') {
       if (patch.stock !== undefined && patch.stock !== '') out.stock = patch.stock;
     }
@@ -1270,6 +1370,9 @@
     if (!out.sku && patch.sku) out.sku = patch.sku;
     if ((!out.description || (patch.description && patch.description.length > out.description.length)) && patch.description) {
       out.description = patch.description;
+    }
+    if ((!out.reviewHighlights || (patch.reviewHighlights && patch.reviewHighlights.length > out.reviewHighlights.length)) && patch.reviewHighlights) {
+      out.reviewHighlights = patch.reviewHighlights;
     }
     if (!out.shopName && patch.shopName && !isGenericShopName(patch.shopName)) out.shopName = patch.shopName;
     if (!out.shopHandle && patch.shopHandle) out.shopHandle = patch.shopHandle;
@@ -1313,6 +1416,7 @@
       lazadaModuleData: (mainWorldState && mainWorldState.lazadaModuleData) || inlineState.lazadaModuleData,
       initialState: mainWorldState && mainWorldState.initialState,
       reactProductState: mainWorldState && mainWorldState.reactProductState,
+      networkCaptured: mainWorldState && mainWorldState.networkCaptured,
     };
 
     const ldImages = Array.isArray(ld.image) ? ld.image : ld.image ? [ld.image] : [];
@@ -1359,14 +1463,42 @@
       variantGroups: [],
       specifications: [],
       description: CLEAN_TEXT(ld.description || '', 2500),
+      reviewHighlights: '',
       shopName: ldSellerName,
       shopUrl: ldSellerUrl,
       shopBadge: '',
       shopCity: '',
     };
 
-    // 1. Hydration / memory state per marketplace
+    const net = mergedState.networkCaptured || null;
+
+    // 1. Captured network payloads & hydration/memory state per marketplace
     if (channel === 'Shopee') {
+      const m = String(pageUrl || '').match(/-i\.(\d+)\.(\d+)/) || String(pageUrl || '').match(/\/product\/(\d+)\/(\d+)/);
+      const shopId = m ? m[1] : '';
+      const itemId = m ? m[2] : '';
+
+      if (net) {
+        const netEntry =
+          (shopId && itemId && net.detailsByKey && net.detailsByKey[`${shopId}.${itemId}`]) ||
+          (itemId && net.detailsByKey && net.detailsByKey[itemId]) ||
+          net.latestDetail;
+        const netShop = (shopId && net.shopsByKey && net.shopsByKey[shopId]) || (netEntry && netEntry.shop) || null;
+        if (netEntry && (netEntry.item || netShop)) {
+          data = mergeFieldPreferRich(
+            data,
+            extractFromShopeeRawItem(netEntry.item, netShop, pageUrl)
+          );
+        }
+        const netRating =
+          (itemId && net.ratingsByKey && net.ratingsByKey[itemId]) ||
+          (net.ratingsByKey && net.ratingsByKey.latest) ||
+          null;
+        if (netRating && netRating.summaryText) {
+          data.reviewHighlights = netRating.summaryText;
+        }
+      }
+
       if (mergedState.reactProductState) {
         data = mergeFieldPreferRich(
           data,
@@ -1377,6 +1509,7 @@
           )
         );
       }
+
       const nextProps = mergedState.nextData && mergedState.nextData.props && mergedState.nextData.props.pageProps;
       if (nextProps) {
         data = mergeFieldPreferRich(
@@ -1384,11 +1517,34 @@
           extractFromShopeeRawItem(nextProps.item || nextProps.product, nextProps.shop, pageUrl)
         );
       }
-    } else if (channel === 'Tokopedia' && mergedState.apolloCache) {
-      data = mergeFieldPreferRich(data, extractFromTokopediaApolloCache(mergedState.apolloCache, pageUrl));
-    } else if (channel === 'Lazada' && mergedState.lazadaModuleData) {
-      data = mergeFieldPreferRich(data, extractFromLazadaModuleData(mergedState.lazadaModuleData));
+    } else if (channel === 'Tokopedia') {
+      if (net && net.latestDetail && net.latestDetail.apolloLayout) {
+        data = mergeFieldPreferRich(
+          data,
+          extractFromTokopediaApolloLayout(net.latestDetail.apolloLayout, mergedState.apolloCache, pageUrl)
+        );
+      }
+      if (mergedState.apolloCache) {
+        data = mergeFieldPreferRich(
+          data,
+          extractFromTokopediaApolloLayout(null, mergedState.apolloCache, pageUrl)
+        );
+      }
+      if (net && net.ratingsByKey && net.ratingsByKey.latest && net.ratingsByKey.latest.summaryText) {
+        data.reviewHighlights = net.ratingsByKey.latest.summaryText;
+      }
+    } else if (channel === 'Lazada') {
+      if (mergedState.lazadaModuleData) {
+        data = mergeFieldPreferRich(data, extractFromLazadaModuleData(mergedState.lazadaModuleData));
+      }
+      if (net && net.latestDetail && net.latestDetail.genericPayload) {
+        data = mergeFieldPreferRich(data, extractFromLazadaModuleData(net.latestDetail.genericPayload));
+        data = mergeFieldPreferRich(data, extractFromDeepJsonSearch(net.latestDetail.genericPayload));
+      }
     } else {
+      if (net && net.latestDetail && net.latestDetail.genericPayload) {
+        data = mergeFieldPreferRich(data, extractFromDeepJsonSearch(net.latestDetail.genericPayload));
+      }
       const candidateObj =
         mergedState.modernRouterData ||
         mergedState.renderData ||
@@ -1436,6 +1592,7 @@
         shopUrl: domShopHref,
         shopCity: findCityFromText(firstText(['[data-testid="lblPDPInfoShipment"]'], doc) || bodyText),
         variants: dedupeVariants(tokVariants),
+        reviewHighlights: extractDomReviewHighlights(doc),
         shopBadge: /Official Store/i.test(bodyText)
           ? 'Official Store'
           : /Power Merchant/i.test(bodyText)
@@ -1460,6 +1617,7 @@
         shopUrl: SAFE_URL(shopAnchor ? shopAnchor.getAttribute('href') : ''),
         shopCity: findCityFromText(bodyText),
         variants: dedupeVariants(ttVariants),
+        reviewHighlights: extractDomReviewHighlights(doc),
         shopBadge: /\bMall\b/i.test(bodyText) ? 'Mall' : '',
       });
     } else if (channel === 'Lazada') {
@@ -1487,6 +1645,7 @@
         variants: dedupeVariants(lazVariants),
         specifications: lazSpecs,
         description: firstText(['.pdp-product-desc'], doc),
+        reviewHighlights: extractDomReviewHighlights(doc),
         shopBadge: /LazMall/i.test(bodyText) ? 'LazMall' : '',
       });
     } else if (channel === 'Blibli') {
@@ -1508,6 +1667,7 @@
         shopUrl: SAFE_URL(bliShopAnchor ? bliShopAnchor.getAttribute('href') : ''),
         shopCity: findCityFromText(bodyText),
         variants: dedupeVariants(bliVariants),
+        reviewHighlights: extractDomReviewHighlights(doc),
         shopBadge: /Official Store/i.test(bodyText) ? 'Official Store' : '',
       });
     }
@@ -1533,8 +1693,89 @@
   }
 
   // =========================================================================
-  // SAME-ORIGIN REAL-DATA ENRICHMENT (API + HTML FETCH FOR SEARCH/PDP)
+  // MAIN WORLD BRIDGE (POSTMESSAGE + BACKGROUND SCRIPTING FALLBACK)
   // =========================================================================
+
+  function requestMainCapturedViaPostMessage(timeoutMs = 200) {
+    return new Promise((resolve) => {
+      const requestId = `dso_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          window.removeEventListener('message', onMsg);
+          resolve(null);
+        }
+      }, timeoutMs);
+
+      function onMsg(event) {
+        if (event.source !== window) return;
+        const msg = event.data;
+        if (
+          msg &&
+          msg.source === 'DROPSHIP_OS_MAIN_HOOK' &&
+          msg.type === 'DSO_MAIN_CAPTURED_RESULT' &&
+          msg.requestId === requestId
+        ) {
+          settled = true;
+          clearTimeout(timer);
+          window.removeEventListener('message', onMsg);
+          resolve(msg.state || null);
+        }
+      }
+
+      window.addEventListener('message', onMsg);
+      try {
+        window.postMessage(
+          {
+            source: 'DROPSHIP_OS_CONTENT',
+            type: 'DSO_READ_MAIN_CAPTURED',
+            requestId,
+          },
+          window.location.origin
+        );
+      } catch {
+        settled = true;
+        clearTimeout(timer);
+        window.removeEventListener('message', onMsg);
+        resolve(null);
+      }
+    });
+  }
+
+  async function requestMainWorldState() {
+    const viaPost = await requestMainCapturedViaPostMessage(220);
+    if (viaPost) return viaPost;
+    return new Promise((resolve) => {
+      try {
+        chrome.runtime.sendMessage({ type: 'DSO_READ_MAIN_WORLD_STATE' }, (resp) => {
+          if (chrome.runtime.lastError || !resp || !resp.ok) {
+            resolve(null);
+          } else {
+            resolve(resp.state || null);
+          }
+        });
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  // =========================================================================
+  // SAME-ORIGIN + HIDDEN BACKGROUND TAB ENRICHMENT
+  // =========================================================================
+
+  function isScrapeItemRichEnough(item) {
+    if (!item) return false;
+    const hasShop = Boolean((item.shopName && !isGenericShopName(item.shopName)) || item.shopHandle);
+    const hasDetails = Boolean(
+      (item.description && item.description.length > 20) ||
+      (Array.isArray(item.specifications) && item.specifications.length > 0) ||
+      item.weightText
+    );
+    const hasVariantsOrSingle = item.pageType === 'detail' && (Boolean(item.variants && item.variants.length > 0) || hasDetails);
+    return hasShop && hasDetails && hasVariantsOrSingle;
+  }
 
   async function fetchJsonWithTimeout(url, timeoutMs = 4000) {
     const ctrl = new AbortController();
@@ -1581,7 +1822,6 @@
     const itemId = match[2];
 
     let data = { ...baseData };
-
     const needsItemRichness =
       !data.variants ||
       data.variants.length === 0 ||
@@ -1589,7 +1829,9 @@
       !data.description;
 
     if (needsItemRichness) {
-      const pdpRes = await fetchJsonWithTimeout(`/api/v4/pdp/get_pc?shop_id=${shopId}&item_id=${itemId}`);
+      const pdpRes =
+        (await fetchJsonWithTimeout(`/api/v4/pdp/get_pc?shop_id=${shopId}&item_id=${itemId}`)) ||
+        (await fetchJsonWithTimeout(`/api/v4/pdp/get_rw?shop_id=${shopId}&item_id=${itemId}`));
       const pdpData = pdpRes && pdpRes.data;
       if (pdpData && (pdpData.item || pdpData.shop_detailed)) {
         data = mergeFieldPreferRich(
@@ -1616,97 +1858,191 @@
     return data;
   }
 
-  async function enrichSingleItemFromMarketplace(item) {
-    if (!item || !item.productUrl) return item;
-    const needsStore = !item.shopName || isGenericShopName(item.shopName);
-    const needsDetail = !item.variants || item.variants.length === 0 || !item.description;
-    if (!needsStore && !needsDetail) return item;
-
-    try {
-      if (item.channel === 'Shopee') {
-        const enriched = await enrichShopeeFromSameOriginApi(item, item.productUrl);
-        if (enriched.shopName || (enriched.variants && enriched.variants.length > 0)) {
-          return {
-            ...enriched,
-            pageType: enriched.variants && enriched.variants.length > 0 ? 'detail' : item.pageType,
-          };
-        }
-        return item;
-      }
-
-      if (item.channel === 'Blibli') {
-        const skuMatch = item.productUrl.match(/\/(ps--[a-z0-9-]+)/i);
-        if (skuMatch) {
-          const sumJson = await fetchJsonWithTimeout(`/backend/product-detail/products/${skuMatch[1]}/_summary`);
-          if (sumJson && sumJson.data) {
-            const parsedDeep = extractFromDeepJsonSearch(sumJson.data);
-            if (parsedDeep) {
-              return { ...mergeFieldPreferRich(item, parsedDeep), pageType: 'detail' };
-            }
-          }
-        }
-      }
-
-      const doc = await fetchHtmlDocWithTimeout(item.productUrl);
-      if (!doc) return item;
-      const parsedHtml = extractFromDocument(item.channel, doc, item.productUrl, null);
-      return {
-        ...mergeFieldPreferRich(item, parsedHtml),
-        pageType: parsedHtml.variants && parsedHtml.variants.length > 0 ? 'detail' : item.pageType,
-      };
-    } catch {
-      return item;
-    }
-  }
-
-  async function enrichItemsBatch(items) {
-    if (!Array.isArray(items) || items.length === 0) return [];
-    const results = new Array(items.length);
-    let cursor = 0;
-    const concurrency = 3;
-
-    async function worker() {
-      while (cursor < items.length) {
-        const idx = cursor;
-        cursor += 1;
-        results[idx] = await enrichSingleItemFromMarketplace(items[idx]);
-      }
-    }
-
-    await Promise.all(
-      Array.from({ length: Math.min(concurrency, items.length) }, () => worker())
-    );
-    return results;
-  }
-
-  function requestMainWorldState() {
+  function enrichViaBackgroundTab(productUrl) {
     return new Promise((resolve) => {
       try {
-        chrome.runtime.sendMessage({ type: 'DSO_READ_MAIN_WORLD_STATE' }, (resp) => {
-          if (chrome.runtime.lastError || !resp || !resp.ok) {
-            resolve(null);
-          } else {
-            resolve(resp.state || null);
+        chrome.runtime.sendMessage(
+          { type: 'DSO_ENRICH_VIA_BACKGROUND_TAB', productUrl },
+          (resp) => {
+            if (chrome.runtime.lastError || !resp || !resp.ok || !resp.item) {
+              resolve(null);
+            } else {
+              resolve(resp.item);
+            }
           }
-        });
+        );
       } catch {
         resolve(null);
       }
     });
   }
 
-  async function scanCurrentMarketplacePageAsync() {
+  async function enrichSingleItemFromMarketplace(item, options = {}) {
+    if (!item || !item.productUrl) return item;
+    const allowBackgroundTab = options.allowBackgroundTab !== false;
+
+    let current = { ...item };
+
+    // 1. Check if main-world-hook already captured this detail payload
+    const mainState = await requestMainWorldState();
+    const net = mainState && mainState.networkCaptured;
+    if (net && current.channel === 'Shopee') {
+      const m = current.productUrl.match(/-i\.(\d+)\.(\d+)/) || current.productUrl.match(/\/product\/(\d+)\/(\d+)/);
+      if (m) {
+        const key = `${m[1]}.${m[2]}`;
+        const capDetail = net.detailsByKey && net.detailsByKey[key];
+        const capShop = net.shopsByKey && net.shopsByKey[m[1]];
+        if (capDetail || capShop) {
+          current = mergeFieldPreferRich(
+            current,
+            extractFromShopeeRawItem(capDetail && capDetail.item, (capDetail && capDetail.shop) || capShop, current.productUrl)
+          );
+          if (capDetail && capDetail.item) current.pageType = 'detail';
+        }
+      }
+    }
+
+    if (isScrapeItemRichEnough(current)) {
+      return current;
+    }
+
+    // 2. Fast same-origin API or HTML fetch
+    try {
+      if (current.channel === 'Shopee') {
+        const apiEnriched = await enrichShopeeFromSameOriginApi(current, current.productUrl);
+        current = mergeFieldPreferRich(current, apiEnriched);
+        if (current.variants && current.variants.length > 0 && current.description) {
+          current.pageType = 'detail';
+        }
+      } else if (current.channel === 'Blibli') {
+        const skuMatch = current.productUrl.match(/\/(ps--[a-z0-9-]+)/i);
+        if (skuMatch) {
+          const sumJson = await fetchJsonWithTimeout(`/backend/product-detail/products/${skuMatch[1]}/_summary`);
+          if (sumJson && sumJson.data) {
+            const parsedDeep = extractFromDeepJsonSearch(sumJson.data);
+            if (parsedDeep) {
+              current = { ...mergeFieldPreferRich(current, parsedDeep), pageType: 'detail' };
+            }
+          }
+        }
+      }
+
+      if (!isScrapeItemRichEnough(current) && current.channel !== 'Shopee') {
+        const doc = await fetchHtmlDocWithTimeout(current.productUrl);
+        if (doc) {
+          const parsedHtml = extractFromDocument(current.channel, doc, current.productUrl, null);
+          current = mergeFieldPreferRich(current, parsedHtml);
+          if (parsedHtml.variants && parsedHtml.variants.length > 0) {
+            current.pageType = 'detail';
+          }
+        }
+      }
+    } catch {
+      // fall through to background tab enrichment
+    }
+
+    // 3. Guaranteed real-browser background tab enrichment if fast path lacked data (anti-bot / SPA)
+    if (!isScrapeItemRichEnough(current) && allowBackgroundTab) {
+      const bgItem = await enrichViaBackgroundTab(current.productUrl);
+      if (bgItem) {
+        current = {
+          ...mergeFieldPreferRich(current, bgItem),
+          pageType: 'detail',
+        };
+      }
+    }
+
+    return current;
+  }
+
+  async function enrichItemsBatch(items, options = {}) {
+    if (!Array.isArray(items) || items.length === 0) return [];
+    const allowBackgroundTab = options.allowBackgroundTab !== false;
+    const results = new Array(items.length);
+
+    // First pass: fast parallel API/HTML check (concurrency 3)
+    let cursor = 0;
+    async function fastWorker() {
+      while (cursor < items.length) {
+        const idx = cursor;
+        cursor += 1;
+        results[idx] = await enrichSingleItemFromMarketplace(items[idx], { allowBackgroundTab: false });
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(3, items.length) }, () => fastWorker()));
+
+    // Second pass: background real-tab fallback only for items still missing rich details (cap 10 per batch)
+    if (allowBackgroundTab) {
+      let tabCount = 0;
+      for (let i = 0; i < results.length; i += 1) {
+        if (tabCount >= 10) break;
+        if (!isScrapeItemRichEnough(results[i])) {
+          tabCount += 1;
+          const bgItem = await enrichViaBackgroundTab(results[i].productUrl);
+          if (bgItem) {
+            results[i] = {
+              ...mergeFieldPreferRich(results[i], bgItem),
+              pageType: 'detail',
+            };
+          }
+        }
+      }
+    }
+
+    return results;
+  }
+
+  // =========================================================================
+  // ACTIVE PDP LAZY-LOAD WARMUP & PAGE SCANNER
+  // =========================================================================
+
+  async function warmupLazyPdpSections(restoreScroll) {
+    const origY = window.scrollY || 0;
+    try {
+      const h = Math.max(document.body ? document.body.scrollHeight : 0, 1800);
+      window.scrollTo({ top: Math.round(h * 0.42), behavior: 'instant' });
+      await sleepMs(280);
+      window.scrollTo({ top: Math.round(h * 0.78), behavior: 'instant' });
+      await sleepMs(320);
+    } catch {
+      // ignore scroll restrictions
+    } finally {
+      if (restoreScroll) {
+        try {
+          window.scrollTo({ top: origY, behavior: 'instant' });
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  async function scanCurrentMarketplacePageAsync(options = {}) {
     const ctx = detectMarketplaceContext();
     if (!ctx) {
       return { ok: false, supported: false, items: [] };
     }
 
+    let mainWorldState = await requestMainWorldState();
+
     if (ctx.pageType === 'detail') {
-      const mainWorldState = await requestMainWorldState();
       let detail = extractFromDocument(ctx.channel, document, window.location.href, mainWorldState);
 
       if (ctx.channel === 'Shopee') {
         detail = await enrichShopeeFromSameOriginApi(detail, window.location.href);
+      }
+
+      // If key lazy sections (description, specs, shopName, or reviews) are still missing, warm up scroll & re-extract
+      if (
+        options.deepWarmup ||
+        !detail.description ||
+        !detail.shopName ||
+        (detail.specifications && detail.specifications.length === 0)
+      ) {
+        await warmupLazyPdpSections(!options.deepWarmup);
+        mainWorldState = await requestMainWorldState();
+        const afterWarmup = extractFromDocument(ctx.channel, document, window.location.href, mainWorldState);
+        detail = mergeFieldPreferRich(detail, afterWarmup);
       }
 
       return {
@@ -1719,12 +2055,19 @@
       };
     }
 
+    const netSearchMap =
+      mainWorldState &&
+      mainWorldState.networkCaptured &&
+      mainWorldState.networkCaptured.searchItemsByKey
+        ? mainWorldState.networkCaptured.searchItemsByKey
+        : null;
+
     const cards = getSearchCardNodes(ctx.channel);
     const items = [];
     const seenUrls = new Set();
 
     for (const card of cards) {
-      const extracted = extractSingleCardItem(ctx.channel, card);
+      const extracted = extractSingleCardItem(ctx.channel, card, netSearchMap);
       if (!extracted) continue;
       const cleanUrl = extracted.productUrl.split('?')[0];
       if (seenUrls.has(cleanUrl)) continue;
@@ -1786,17 +2129,20 @@
       btn.addEventListener('click', async (e) => {
         e.preventDefault();
         e.stopPropagation();
-        const latest = extractSingleCardItem(ctx.channel, card) || preview;
+        const mainState = await requestMainWorldState();
+        const netMap = mainState?.networkCaptured?.searchItemsByKey || null;
+        const latest = extractSingleCardItem(ctx.channel, card, netMap) || preview;
         btn.textContent = 'Mengambil detail...';
         btn.disabled = true;
 
-        const enriched = await enrichSingleItemFromMarketplace(latest);
+        const enriched = await enrichSingleItemFromMarketplace(latest, { allowBackgroundTab: true });
         btn.textContent = 'Menyimpan...';
 
         chrome.runtime.sendMessage({ type: 'DSO_SAVE_SCRAPES', items: [enriched] }, (resp) => {
           btn.disabled = false;
           if (resp && resp.ok) {
-            btn.textContent = enriched.shopName ? '✓ Detail Tersimpan' : '✓ Tersimpan';
+            const fullOk = Boolean(enriched.shopName && (enriched.variants?.length || enriched.description));
+            btn.textContent = fullOk ? '✓ Detail Lengkap' : enriched.shopName ? '✓ Toko & Produk' : '✓ Tersimpan';
             btn.style.backgroundColor = '#059669';
           } else {
             btn.textContent = '! Antrean Lokal';
@@ -1830,14 +2176,14 @@
     if (!message || typeof message !== 'object') return false;
 
     if (message.type === 'DSO_SCAN_PAGE') {
-      scanCurrentMarketplacePageAsync()
+      scanCurrentMarketplacePageAsync({ deepWarmup: Boolean(message.deepWarmup) })
         .then(sendResponse)
         .catch(() => sendResponse({ ok: false, supported: false, items: [] }));
       return true;
     }
 
     if (message.type === 'DSO_ENRICH_ITEMS') {
-      enrichItemsBatch(message.items || [])
+      enrichItemsBatch(message.items || [], { allowBackgroundTab: message.allowBackgroundTab !== false })
         .then((items) => sendResponse({ ok: true, items }))
         .catch(() => sendResponse({ ok: false, items: message.items || [] }));
       return true;

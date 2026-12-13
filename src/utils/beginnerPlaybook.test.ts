@@ -7,7 +7,9 @@ import {
   calculateBeginnerChecklistProgress,
   calculateDailyScheduleProgress,
   DAILY_DROPSHIP_SCHEDULE_BLOCKS,
+  EXTERNAL_DATA_ACQUISITION_GUIDES,
   getActiveDailyScheduleBlockId,
+  PROVEN_RESEARCH_INSIGHTS,
 } from './beginnerPlaybook';
 import { NavPage } from '../types/domain';
 
@@ -84,6 +86,40 @@ test('daily dropshipping schedule blocks cover morning to night with valid targe
 
   for (const rule of BEGINNER_GOLDEN_RULES) {
     assert.ok(VALID_PAGES.has(rule.relatedPage), `Invalid rule page ${rule.relatedPage}`);
+  }
+});
+
+test('external data acquisition guides cover automated, semi-automated, and manual flows for both products and suppliers', () => {
+  const ids = EXTERNAL_DATA_ACQUISITION_GUIDES.map((g) => g.id);
+  assert.deepEqual(ids, ['PRODUK', 'SUPPLIER']);
+
+  for (const group of EXTERNAL_DATA_ACQUISITION_GUIDES) {
+    const modes = new Set(group.methods.map((m) => m.mode));
+    assert.ok(modes.has('OTOMATIS'), `${group.id} missing OTOMATIS`);
+    assert.ok(modes.has('SEMI_OTOMATIS'), `${group.id} missing SEMI_OTOMATIS`);
+    assert.ok(modes.has('MANUAL'), `${group.id} missing MANUAL`);
+
+    for (const method of group.methods) {
+      assert.ok(VALID_PAGES.has(method.targetPage), `Invalid targetPage ${method.targetPage}`);
+      assert.ok(method.steps.length >= 3, `Expected >=3 steps on ${method.id}`);
+    }
+  }
+});
+
+test('proven field research insights cover real-world product and supplier sourcing methods', () => {
+  const ids = PROVEN_RESEARCH_INSIGHTS.map((g) => g.id);
+  assert.deepEqual(ids, ['PRODUK', 'SUPPLIER']);
+
+  const methodIds = new Set<string>();
+  for (const group of PROVEN_RESEARCH_INSIGHTS) {
+    assert.equal(group.methods.length, 4);
+    for (const method of group.methods) {
+      assert.ok(!methodIds.has(method.id), `Duplicate insight id ${method.id}`);
+      methodIds.add(method.id);
+      assert.ok(method.howToFind.length >= 3, `Missing howToFind on ${method.id}`);
+      assert.ok(method.whatDataToCollect.length >= 3, `Missing whatDataToCollect on ${method.id}`);
+      assert.ok(method.decisionRule.length > 10, `Missing decisionRule on ${method.id}`);
+    }
   }
 });
 

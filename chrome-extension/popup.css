@@ -317,10 +317,49 @@ body {
   color: #64748b;
 }
 
+.completeness-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.completeness-chip {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #64748b;
+}
+
+.completeness-chip.ok {
+  border-color: #a7f3d0;
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.completeness-chip.miss {
+  border-color: #fde68a;
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.deep-enrich-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: #334155;
+  margin-bottom: 8px;
+  cursor: pointer;
+}
+
 .search-toolbar {
   display: flex;
   gap: 6px;
-  margin-bottom: 8px;
+  margin-bottom: 6px;
 }
 
 .search-list {

@@ -43,13 +43,22 @@ async function appendLocalQueue(items) {
   return merged;
 }
 
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 /**
- * Executed in the marketplace page's MAIN world (read-only) to extract
- * hydration JSON / Redux / Apollo / React Fiber state that content scripts
- * running in an ISOLATED world cannot read directly from `window`.
+ * Fallback MAIN world reader if window.__dsoGetCapturedState wasn't installed yet.
  */
-function mainWorldExtractMarketplaceState() {
-  const safeClone = (val, maxBytes = 350000) => {
+function fallbackMainWorldExtract() {
+  if (typeof window.__dsoGetCapturedState === 'function') {
+    try {
+      return window.__dsoGetCapturedState();
+    } catch {
+      // fall through
+    }
+  }
+  const safeClone = (val, maxBytes = 450000) => {
     try {
       const json = JSON.stringify(val);
       if (!json || json.length > maxBytes) return null;
@@ -58,185 +67,18 @@ function mainWorldExtractMarketplaceState() {
       return null;
     }
   };
-
-  const host = (window.location.hostname || '').toLowerCase();
-  const result = {
-    host,
-    nextData: null,
-    apolloCache: null,
-    modernRouterData: null,
-    renderData: null,
-    lazadaModuleData: null,
-    initialState: null,
+  return {
+    host: (window.location.hostname || '').toLowerCase(),
+    href: window.location.href,
+    nextData: window.__NEXT_DATA__ ? safeClone(window.__NEXT_DATA__, 450000) : null,
+    apolloCache: window.__cache || window.__APOLLO_STATE__ ? safeClone(window.__cache || window.__APOLLO_STATE__, 450000) : null,
+    modernRouterData: window.__MODERN_ROUTER_DATA__ ? safeClone(window.__MODERN_ROUTER_DATA__, 450000) : null,
+    renderData: window.RENDER_DATA ? safeClone(window.RENDER_DATA, 450000) : null,
+    lazadaModuleData: window.__moduleData__ || window.runParams ? safeClone(window.__moduleData__ || window.runParams, 450000) : null,
+    initialState: window.__INITIAL_STATE__ || window.__PRELOADED_STATE__ ? safeClone(window.__INITIAL_STATE__ || window.__PRELOADED_STATE__, 450000) : null,
     reactProductState: null,
+    networkCaptured: null,
   };
-
-  try {
-    if (window.__NEXT_DATA__) {
-      result.nextData = safeClone(window.__NEXT_DATA__, 450000);
-    }
-  } catch {
-    // ignore
-  }
-
-  try {
-    const cacheObj = window.__cache || window.__APOLLO_STATE__;
-    if (cacheObj && typeof cacheObj === 'object') {
-      const picked = {};
-      let count = 0;
-      for (const k of Object.keys(cacheObj)) {
-        if (
-          k.includes('pdp') ||
-          k.includes('Product') ||
-          k.includes('Shop') ||
-          k.includes('Variant') ||
-          k.includes('ROOT_QUERY')
-        ) {
-          picked[k] = cacheObj[k];
-          count += 1;
-          if (count >= 120) break;
-        }
-      }
-      result.apolloCache = safeClone(picked, 450000);
-    }
-  } catch {
-    // ignore
-  }
-
-  try {
-    if (window.__MODERN_ROUTER_DATA__) {
-      result.modernRouterData = safeClone(window.__MODERN_ROUTER_DATA__, 450000);
-    }
-    if (window.RENDER_DATA) {
-      result.renderData = safeClone(window.RENDER_DATA, 450000);
-    }
-  } catch {
-    // ignore
-  }
-
-  try {
-    if (window.__moduleData__) {
-      result.lazadaModuleData = safeClone(window.__moduleData__, 450000);
-    } else if (window.runParams) {
-      result.lazadaModuleData = safeClone(window.runParams, 450000);
-    }
-  } catch {
-    // ignore
-  }
-
-  try {
-    const init = window.__INITIAL_STATE__ || window.__PRELOADED_STATE__;
-    if (init && typeof init === 'object') {
-      result.initialState = safeClone(init, 450000);
-    }
-  } catch {
-    // ignore
-  }
-
-  // Shopee / React SPA fiber state inspection for live item + shop + models
-  if (host.includes('shopee.co.id')) {
-    try {
-      const roots = [
-        document.querySelector('h1'),
-        document.querySelector('[class*="product-briefing"]'),
-        document.querySelector('#main'),
-        document.querySelector('#app'),
-      ].filter(Boolean);
-
-      const seen = new Set();
-      let foundItem = null;
-      let foundShop = null;
-
-      const scanObj = (obj, depth = 0) => {
-        if (!obj || typeof obj !== 'object' || depth > 4 || seen.has(obj)) return;
-        seen.add(obj);
-        if (seen.size > 400) return;
-
-        if (!foundItem && obj.itemid && (obj.models || obj.tier_variations || obj.name)) {
-          foundItem = safeClone({
-            itemid: obj.itemid,
-            shopid: obj.shopid,
-            name: obj.name,
-            price: obj.price,
-            price_min: obj.price_min,
-            price_max: obj.price_max,
-            price_before_discount: obj.price_before_discount,
-            stock: obj.stock,
-            historical_sold: obj.historical_sold,
-            sold: obj.sold,
-            brand: obj.brand,
-            description: obj.description,
-            images: obj.images,
-            categories: obj.categories,
-            attributes: obj.attributes,
-            tier_variations: obj.tier_variations,
-            models: obj.models,
-            item_rating: obj.item_rating,
-            shop_location: obj.shop_location,
-            weight: obj.weight,
-          }, 280000);
-        }
-
-        if (!foundShop && (obj.shopid || obj.shop_id) && (obj.name || obj.account)) {
-          if (obj.account || obj.is_official_shop !== undefined || obj.follower_count !== undefined) {
-            foundShop = safeClone({
-              shopid: obj.shopid || obj.shop_id,
-              name: obj.name,
-              place: obj.place || obj.shop_location,
-              username: obj.account && obj.account.username,
-              is_official_shop: obj.is_official_shop,
-              is_shopee_verified: obj.is_shopee_verified,
-              is_preferred_plus_seller: obj.is_preferred_plus_seller,
-              rating_star: obj.rating_star,
-              follower_count: obj.follower_count,
-            }, 40000);
-          }
-        }
-
-        if (foundItem && foundShop) return;
-        if (Array.isArray(obj)) {
-          for (let i = 0; i < Math.min(obj.length, 15); i += 1) {
-            scanObj(obj[i], depth + 1);
-          }
-        } else {
-          const keys = Object.keys(obj);
-          for (let i = 0; i < Math.min(keys.length, 35); i += 1) {
-            const k = keys[i];
-            if (k === 'children' || k === '_owner' || k === 'stateNode') continue;
-            scanObj(obj[k], depth + 1);
-          }
-        }
-      };
-
-      for (const el of roots) {
-        const fiberKey = Object.keys(el).find(
-          (k) =>
-            k.startsWith('__reactFiber$') ||
-            k.startsWith('__reactInternalInstance$') ||
-            k.startsWith('__reactProps$') ||
-            k.startsWith('__reactContainer$')
-        );
-        if (!fiberKey) continue;
-        let node = el[fiberKey];
-        let steps = 0;
-        while (node && steps < 45 && !(foundItem && foundShop)) {
-          if (node.memoizedProps) scanObj(node.memoizedProps, 0);
-          if (node.memoizedState) scanObj(node.memoizedState, 0);
-          node = node.return;
-          steps += 1;
-        }
-        if (foundItem && foundShop) break;
-      }
-
-      if (foundItem || foundShop) {
-        result.reactProductState = { item: foundItem, shop: foundShop };
-      }
-    } catch {
-      // ignore fiber inspection errors
-    }
-  }
-
-  return result;
 }
 
 async function readMainWorldStateForTab(tabId) {
@@ -245,12 +87,108 @@ async function readMainWorldStateForTab(tabId) {
     const executions = await chrome.scripting.executeScript({
       target: { tabId },
       world: 'MAIN',
-      func: mainWorldExtractMarketplaceState,
+      func: fallbackMainWorldExtract,
     });
     return executions && executions[0] ? executions[0].result || null : null;
   } catch {
     return null;
   }
+}
+
+// Mutex so hidden background tabs execute cleanly one at a time
+let backgroundTabQueue = Promise.resolve();
+
+function waitForTabComplete(tabId, timeoutMs = 11000) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+        resolve(false);
+      }
+    }, timeoutMs);
+
+    function onUpdated(updatedTabId, changeInfo) {
+      if (updatedTabId === tabId && changeInfo.status === 'complete' && !settled) {
+        settled = true;
+        clearTimeout(timer);
+        chrome.tabs.onUpdated.removeListener(onUpdated);
+        resolve(true);
+      }
+    }
+
+    chrome.tabs.onUpdated.addListener(onUpdated);
+    chrome.tabs
+      .get(tabId)
+      .then((t) => {
+        if (t && t.status === 'complete' && !settled) {
+          settled = true;
+          clearTimeout(timer);
+          chrome.tabs.onUpdated.removeListener(onUpdated);
+          resolve(true);
+        }
+      })
+      .catch(() => {});
+  });
+}
+
+async function sendScanToTabWithRetry(tabId) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      const resp = await chrome.tabs.sendMessage(tabId, {
+        type: 'DSO_SCAN_PAGE',
+        deepWarmup: true,
+      });
+      if (resp && resp.ok && Array.isArray(resp.items) && resp.items[0]) {
+        return resp.items[0];
+      }
+    } catch {
+      if (attempt === 1) {
+        try {
+          await chrome.scripting.executeScript({
+            target: { tabId },
+            files: ['content-marketplace.js'],
+          });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    await sleepMs(650);
+  }
+  return null;
+}
+
+function enrichViaBackgroundTabSerialized(productUrl) {
+  const run = async () => {
+    if (!productUrl || !/^https?:\/\//i.test(productUrl)) return null;
+    let tab = null;
+    try {
+      tab = await chrome.tabs.create({
+        url: productUrl,
+        active: false,
+      });
+      if (!tab || !tab.id) return null;
+
+      await waitForTabComplete(tab.id, 11000);
+      // Allow SPA hydration & intercepted network responses to settle
+      await sleepMs(1300);
+
+      const scannedItem = await sendScanToTabWithRetry(tab.id);
+      return scannedItem;
+    } catch {
+      return null;
+    } finally {
+      if (tab && tab.id) {
+        chrome.tabs.remove(tab.id).catch(() => {});
+      }
+    }
+  };
+
+  const task = backgroundTabQueue.then(run, run);
+  backgroundTabQueue = task.catch(() => {});
+  return task;
 }
 
 async function pushToDropshipTabBridge(items, config) {
@@ -453,6 +391,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.type === 'DSO_READ_MAIN_WORLD_STATE') {
     const targetTabId = message.tabId || (sender && sender.tab && sender.tab.id);
     readMainWorldStateForTab(targetTabId).then((state) => sendResponse({ ok: true, state }));
+    return true;
+  }
+
+  if (message.type === 'DSO_ENRICH_VIA_BACKGROUND_TAB') {
+    enrichViaBackgroundTabSerialized(message.productUrl).then((item) =>
+      sendResponse({ ok: Boolean(item), item })
+    );
     return true;
   }
 

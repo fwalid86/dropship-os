@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   BookOpen,
   Calendar,
   ExternalLink,
@@ -15,6 +16,7 @@ import {
 import { useAppStore } from '../stores/useAppStore';
 import { requestConfirm } from '../stores/useConfirmStore';
 import type { Campaign, ContentCalendarItem, SocialPublishPlatform } from '../types/domain';
+import { parseAiJsonResponse } from '../utils/aiApiClient';
 import { formatDateID, formatIDR, formatPercent } from '../utils/formatters';
 import {
   mapChannelToMarketingProvider,
@@ -87,7 +89,8 @@ export function MarketingPage() {
   const [genTone, setGenTone] = useState('Informatif & Persuasif');
   const [genMediaUrl, setGenMediaUrl] = useState('');
   const [genOutput, setGenOutput] = useState('');
-  const [genSource, setGenSource] = useState<'gemini' | 'demo' | null>(null);
+  const [genSource, setGenSource] = useState<'gemini' | null>(null);
+  const [genError, setGenError] = useState<string | null>(null);
   const [genLoading, setGenLoading] = useState(false);
 
   const bizCampaigns = useMemo(
@@ -144,8 +147,9 @@ export function MarketingPage() {
 
   const handleGenerateCopy = async () => {
     const product = bizProducts.find((p) => p.id === genProductId) || bizProducts[0];
-    if (!product) return;
+    if (!product || genLoading) return;
     setGenLoading(true);
+    setGenError(null);
     try {
       const res = await fetch('/api/ai/marketing', {
         method: 'POST',
@@ -159,20 +163,21 @@ export function MarketingPage() {
           tone: genTone,
         }),
       });
-      if (!res.ok) {
-        throw new Error('SERVER_DEMO_FALLBACK');
-      }
-      const data = (await res.json()) as { source: 'gemini'; content: string };
+      const data = await parseAiJsonResponse<{ source: 'gemini'; content: string }>(
+        res,
+        'Gagal menghasilkan konten promosi dengan Gemini AI.'
+      );
       setGenOutput(data.content);
       setGenSource('gemini');
-    } catch {
-      const demoTemplates = {
-        caption: `[MODE DEMO AI] Bikin aktivitas harian makin rapi dengan ${product.name}! Dirancang khusus untuk kebutuhan kategori ${product.category} dengan harga spesial ${formatIDR(product.sellingPrice)}. Stok terbatas—klik keranjang atau chat kami sekarang untuk pengiriman hari ini.`,
-        description: `[MODE DEMO AI]\n${product.name}\n\nKeunggulan Produk:\n• Kategori: ${product.category}\n• Material pilihan & pengemasan aman dari supplier terverifikasi\n• Berat ringan (${product.weightGrams}g), hemat ongkos kirim\n\nHarga Promo: ${formatIDR(product.sellingPrice)}. Garansi tukar baru jika produk diterima cacat.`,
-        script: `[MODE DEMO AI — Naskah Video 30 Detik]\n00-03s (Hook): "Masih sering ribet sama perlengkapan kerja yang berantakan?"\n03-18s (Solusi): Tunjukkan detail ${product.name} saat digunakan sehari-hari.\n18-25s (Penawaran): "Harganya cuma ${formatIDR(product.sellingPrice)} dan bisa kirim ke seluruh Indonesia."\n25-30s (CTA): "Cek keranjang sekarang sebelum stok batch ini habis!"`,
-      };
-      setGenOutput(demoTemplates[genMode]);
-      setGenSource('demo');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal menghubungi layanan Gemini AI.';
+      setGenError(msg);
+      pushToast({
+        title: 'Generator Konten AI Belum Tersedia',
+        description: msg,
+        variant: 'warning',
+      });
     } finally {
       setGenLoading(false);
     }
@@ -558,9 +563,7 @@ export function MarketingPage() {
             subtitle={
               genSource === 'gemini'
                 ? 'Terhubung ke Gemini AI Server'
-                : genSource === 'demo'
-                  ? 'Mode Demo (GEMINI_API_KEY belum aktif)'
-                  : 'Caption, Deskripsi & Publish Langsung'
+                : 'Caption, Deskripsi & Publish Langsung'
             }
           />
           <div className="space-y-2.5 text-xs">
@@ -648,6 +651,22 @@ export function MarketingPage() {
               <Sparkles className="w-3.5 h-3.5" />
               <span>{genLoading ? 'Menyusun Materi...' : 'Buat Materi Promosi'}</span>
             </Button>
+
+            {genError && (
+              <div className="p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                  <span>{genError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGenError(null)}
+                  className="text-[11px] font-medium underline shrink-0 cursor-pointer"
+                >
+                  Tutup
+                </button>
+              </div>
+            )}
 
             {genOutput && (
               <div className="space-y-2 pt-1">

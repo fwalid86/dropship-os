@@ -84,6 +84,314 @@ export const BEGINNER_PHASES_META: Array<{
   },
 ];
 
+export type ExternalAcquisitionMode = 'OTOMATIS' | 'SEMI_OTOMATIS' | 'MANUAL';
+
+export interface ExternalResearchMethod {
+  id: string;
+  mode: ExternalAcquisitionMode;
+  modeLabel: string;
+  title: string;
+  externalSource: string;
+  summary: string;
+  steps: string[];
+  actionLabel: string;
+  targetPage: NavPage;
+}
+
+export interface ExternalResearchCategoryGuide {
+  id: 'PRODUK' | 'SUPPLIER';
+  title: string;
+  subtitle: string;
+  methods: ExternalResearchMethod[];
+}
+
+export const EXTERNAL_DATA_ACQUISITION_GUIDES: ExternalResearchCategoryGuide[] = [
+  {
+    id: 'PRODUK',
+    title: 'Cara Mengambil Data Produk dari Aplikasi Eksternal',
+    subtitle:
+      'Pilih cara otomatis dari marketplace, semi-otomatis lewat impor file, atau input manual terpandu.',
+    methods: [
+      {
+        id: 'prod-auto-extension',
+        mode: 'OTOMATIS',
+        modeLabel: 'Otomatis · Chrome Extension',
+        title: 'Scrape Langsung 5 Marketplace Indonesia (Shopee, Tokopedia, TikTok Shop, Lazada, Blibli)',
+        externalSource: 'Ekstensi Chrome (folder chrome-extension) → Tab 4: Inbox Scrape Extension',
+        summary:
+          'Menarik judul, rentang harga, jumlah terjual, rating, stok, deskripsi, spesifikasi, daftar varian lengkap, dan nama toko asli langsung dari browser.',
+        steps: [
+          'Buka chrome://extensions di Google Chrome, aktifkan Developer mode, klik Load unpacked, lalu pilih folder chrome-extension.',
+          'Buka modal Chrome Extension di menu Riset Produk & Supplier, buat Token Pairing lalu salin URL Server & Token ke pengaturan popup ekstensi (atau aktifkan mode Tab Bridge saat tab Dropship OS terbuka).',
+          'Buka halaman pencarian atau halaman detail produk di Shopee/Tokopedia/TikTok Shop/Lazada/Blibli, lalu klik tombol + Dropship OS pada kartu produk atau klik Kirim dari popup ekstensi.',
+          'Masuk ke Tab 4 (Inbox Scrape Extension), periksa varian & data toko real di Detail, lalu klik + Masuk Riset untuk memindahkan data ke Pipeline Produk.',
+        ],
+        actionLabel: 'Buka Inbox & Ekstensi Chrome',
+        targetPage: 'research',
+      },
+      {
+        id: 'prod-semi-import',
+        mode: 'SEMI_OTOMATIS',
+        modeLabel: 'Semi-Otomatis · Impor JSON / CSV',
+        title: 'Impor JSON Antrean Ekstensi atau File CSV Riset Pihak Ketiga / Excel',
+        externalSource: 'Clipboard JSON Ekstensi atau Spreadsheet CSV (Excel / Google Sheets / Tools Riset)',
+        summary:
+          'Cocok jika koneksi langsung ekstensi ke server dibatasi atau Anda sudah mengumpulkan daftar produk di spreadsheet/aplikasi riset lain.',
+        steps: [
+          'Untuk JSON Ekstensi: klik Salin JSON Antrean di popup ekstensi Chrome, buka menu Riset → Chrome Extension → tab Impor JSON Cadangan, lalu tempel & proses ke Inbox.',
+          'Untuk CSV Riset: siapkan data berformat kolom (Nama Produk, Kategori, Harga Jual, Harga Modal, Berat, Terjual/Bln, Persaingan, Nama Supplier, Kota, WhatsApp).',
+          'Klik tombol Impor CSV Riset di menu Riset Produk & Supplier, tempel isi CSV, lalu sistem otomatis menghitung Skor Winning, Laba Bersih, dan membuat kandidat suppliernya sekaligus.',
+        ],
+        actionLabel: 'Buka Alat Impor Riset',
+        targetPage: 'research',
+      },
+      {
+        id: 'prod-manual-ai',
+        mode: 'MANUAL',
+        modeLabel: 'Manual & AI Radar',
+        title: 'Telusuri Tren via AI Radar + Google Search atau Catat Manual',
+        externalSource: 'Gemini AI + Google Search Grounding / Penelusuran Marketplace Manual',
+        summary:
+          'Gunakan AI untuk menemukan ide niche minim perang harga, lalu catat angka kompetitor secara manual lewat formulir kandidat produk.',
+        steps: [
+          'Buka Tab 3 (AI Radar Tren & Sentra), masukkan kategori/niche dan batas modal maksimal per unit, lalu jalankan pencarian ide produk.',
+          'Jika riset dilakukan manual di aplikasi marketplace, catat harga termurah–tertinggi kompetitor, estimasi terjual bulanan, berat gramasi, dan keluhan ulasan bintang 1–3.',
+          'Klik + Kandidat Produk untuk menyimpan ke Pipeline Riset Produk dan menguji kelayakan Break-Even CPA.',
+        ],
+        actionLabel: 'Buka AI Radar & Pipeline Produk',
+        targetPage: 'research',
+      },
+    ],
+  },
+  {
+    id: 'SUPPLIER',
+    title: 'Cara Mengambil Data Supplier dari Aplikasi Eksternal',
+    subtitle:
+      'Kumpulkan kontak pabrik, konveksi, dan distributor tangan pertama dari Google Maps maupun marketplace.',
+    methods: [
+      {
+        id: 'supp-auto-gmaps-live',
+        mode: 'OTOMATIS',
+        modeLabel: 'Otomatis · Live API Bridge',
+        title: 'Tarik Data Pabrik & Gudang Google Maps via Server gosom/google-maps-scraper',
+        externalSource: 'Google Maps via Live API Server (GMAPS_SCRAPER_BASE_URL)',
+        summary:
+          'Menjalankan job scraping Google Maps langsung dari web Dropship OS dan menarik nama usaha, nomor WA/telepon (628...), alamat, website, dan rating.',
+        steps: [
+          'Jalankan container Docker gosom/google-maps-scraper mode Web Server di VPS/komputer dan isi environment variable GMAPS_SCRAPER_BASE_URL di server.',
+          'Buka menu Riset Produk & Supplier → klik Cari via Maps Scraper → buka tab Live API Bridge dan pastikan status server TERHUBUNG.',
+          'Atur kata kunci niche & kota sentra di tab Generator Query (mis. Bandung, Jakarta Barat, Solo, Surabaya, Tangerang), lalu klik Mulai Scrape Supplier dan Tarik Hasil ke Pratinjau.',
+        ],
+        actionLabel: 'Buka Maps Scraper',
+        targetPage: 'research',
+      },
+      {
+        id: 'supp-semi-docker-ext',
+        mode: 'SEMI_OTOMATIS',
+        modeLabel: 'Semi-Otomatis · Docker CLI / Ekstensi Toko',
+        title: 'Upload Output CLI Maps Scraper (.csv/.json/.jsonl) atau Ambil Toko Real dari Ekstensi',
+        externalSource: 'Docker CLI gosom/google-maps-scraper atau Chrome Extension Marketplace',
+        summary:
+          'Tanpa server 24 jam, Anda tetap bisa scrape massal sekali jalan di komputer atau mempromosikan toko asli hasil scrape produk marketplace.',
+        steps: [
+          'Via Docker CLI: buka Cari via Maps Scraper → tab Generator Query & Docker CLI → pilih kota sentra & unduh file queries.txt.',
+          'Jalankan perintah Docker yang disiapkan di terminal laptop/VPS hingga menghasilkan file output (.csv, .json, atau .jsonl), lalu unggah di Tab 1 modal untuk dinilai skor Sinyal Pabriknya secara otomatis.',
+          'Via Chrome Extension: saat Anda scrape halaman detail produk marketplace, data toko asli (nama toko, link toko, kota, rating) ikut masuk ke Inbox Scrape Extension. Klik + Ref. Toko untuk menjadikannya Kandidat Supplier.',
+        ],
+        actionLabel: 'Buka Maps Scraper / Inbox Ekstensi',
+        targetPage: 'research',
+      },
+      {
+        id: 'supp-manual-directory',
+        mode: 'MANUAL',
+        modeLabel: 'Manual · Direktori & CSV',
+        title: 'Input dari Google Maps Manual, Direktori Sentra Industri, 1688, atau Impor CSV',
+        externalSource: 'Google Maps, Direktori Kemenperin/Sentra, 1688, atau Spreadsheet Supplier',
+        summary:
+          'Cari langsung menggunakan kata kunci tangan pertama lalu verifikasi dengan Checklist 6 Poin anti-makelar dan outreach WhatsApp.',
+        steps: [
+          'Cari di Google Maps/direktori memakai kombinasi kata kunci "pabrik [produk] [kota]", "konveksi [produk]", atau "distributor utama [produk]".',
+          'Masukkan hasilnya satu per satu lewat tombol + Kandidat Supplier, atau impor massal lewat Impor CSV Riset (isi kolom Nama Supplier, Kota, WhatsApp).',
+          'Gunakan tombol Outreach WA untuk mengirim template cek status tangan pertama dan lengkapi Checklist 6 Poin sebelum memilih Mitra Aktif.',
+        ],
+        actionLabel: 'Buka Kandidat Supplier',
+        targetPage: 'research',
+      },
+    ],
+  },
+];
+
+export interface ProvenResearchInsightMethod {
+  id: string;
+  badge: string;
+  title: string;
+  howToFind: string[];
+  whatDataToCollect: string[];
+  decisionRule: string;
+}
+
+export interface ProvenResearchInsightGroup {
+  id: 'PRODUK' | 'SUPPLIER';
+  title: string;
+  subtitle: string;
+  methods: ProvenResearchInsightMethod[];
+}
+
+export const PROVEN_RESEARCH_INSIGHTS: ProvenResearchInsightGroup[] = [
+  {
+    id: 'PRODUK',
+    title: 'Ilmu Teruji: Metode Mencari & Mengumpulkan Data Produk Winning',
+    subtitle:
+      'Cara praktis di lapangan untuk menemukan produk yang benar-benar dicari pembeli—terlepas dari alat bantu apa pun yang Anda pakai.',
+    methods: [
+      {
+        id: 'insight-prod-review-mining',
+        badge: 'Review Mining',
+        title: 'Bedah Ulasan Bintang 1–3 pada Produk Terlaris di Marketplace',
+        howToFind: [
+          'Buka Shopee, Tokopedia, atau Lazada di kategori target lalu urutkan produk berdasarkan Terlaris (Top Sales).',
+          'Jangan terpaku pada ulasan bintang 5—filter ulasan Bintang 1, 2, dan 3 serta ulasan dengan foto/video terbantu.',
+          'Catat keluhan yang muncul berulang kali dari pembeli asli (misal: bahan tipis, sambungan bocor, kabel pendek, panduan pakai membingungkan, atau packing penyok).',
+        ],
+        whatDataToCollect: [
+          'Daftar 3–5 keluhan utama pembeli pada kompetitor teratas',
+          'Varian warna/ukuran yang paling sering habis atau paling banyak diulas',
+          'Harga wajar yang tetap bersedia dibayar pembeli bila keluhan tersebut teratasi',
+        ],
+        decisionRule:
+          'Produk terbaik bukan yang paling murah, melainkan produk dengan permintaan terbukti tetapi memiliki celah kualitas atau bonus yang bisa Anda perbaiki.',
+      },
+      {
+        id: 'insight-prod-social-intent',
+        badge: 'Demand Velocity',
+        title: 'Saring Video Viral TikTok & Reels Lewat Sinyal Komentar Pembeli',
+        howToFind: [
+          'Telusuri TikTok, Instagram Reels, TikTok Creative Center, atau Shopee Video dengan kata kunci berbasis masalah ("solusi dapur sempit", "racun barang rumah", "alat bantu kerja").',
+          'Buka kolom komentar di video dengan views puluhan ribu hingga ratusan ribu dalam 14–30 hari terakhir.',
+          'Bedakan konten hiburan dengan konten niat beli: cari komentar seperti "spill link", "beli di mana", "harganya berapa", atau "butuh banget buat di rumah".',
+        ],
+        whatDataToCollect: [
+          'Contoh video hook 3 detik yang memicu banyak komentar tanya beli',
+          'Alasan emosional atau masalah praktis yang membuat penonton tertarik',
+          'Perkiraan seberapa banyak toko di marketplace lokal yang sudah menjual barang yang sama',
+        ],
+        decisionRule:
+          'Masuklah saat produk sedang naik dan komentar tanya beli tinggi, namun penjual lokalnya belum sampai membanjiri marketplace dengan perang harga.',
+      },
+      {
+        id: 'insight-prod-search-season',
+        badge: 'Search Intent',
+        title: 'Uji Permintaan Stabil dengan Autocomplete Pencarian & Google Trends',
+        howToFind: [
+          'Ketik 1–2 kata masalah di kolom pencarian Shopee/Tokopedia/Google tanpa menekan Enter untuk melihat daftar saran (Autocomplete) yang paling sering diketik pembeli.',
+          'Cek kata kunci produk tersebut di Google Trends (wilayah Indonesia, rentang 12 bulan terakhir) untuk melihat apakah grafiknya stabil atau hanya meledak sesaat.',
+          'Periksa dimensi fisik barang: pilih barang ringan (< 1 kg), tidak mudah pecah saat dibanting kurir, dan tidak bergantung ukuran badan yang rawan salah pilih.',
+        ],
+        whatDataToCollect: [
+          'Kata kunci turunan spesifik yang paling sering dicari calon pembeli',
+          'Pola grafik: Evergreen (stabil sepanjang tahun) vs Musiman (Ramadan, hujan, masuk sekolah)',
+          'Estimasi berat & volume paket termasuk kardus/bubble wrap agar ongkir tidak meleset',
+        ],
+        decisionRule:
+          'Untuk pemula, prioritaskan produk evergreen dengan berat di bawah 1 kg, variasi ukuran minimal, dan tidak mudah rusak agar tingkat retur (RTS) tetap rendah.',
+      },
+      {
+        id: 'insight-prod-competitor-gap',
+        badge: 'Market Audit',
+        title: 'Audit Harga Kompetitor Realistis (Waspadai Harga Pancingan & Red Ocean)',
+        howToFind: [
+          'Bandingkan 5–10 toko penjual teratas untuk produk yang persis sama di marketplace.',
+          'Klik masuk ke masing-masing varian produk—sering kali harga rendah di halaman pencarian hanyalah harga aksesoris kecil/refill, bukan unit utamanya.',
+          'Periksa kecepatan terjual nyata dalam 30 hari terakhir (lihat jumlah ulasan terbaru dalam 1 bulan) serta rasio toko Mall/Official Store di halaman pertama.',
+        ],
+        whatDataToCollect: [
+          'Harga jual realistis varian utama (bukan harga pancingan termurah)',
+          'Kota pengiriman mayoritas penjual terlaris (petunjuk lokasi pusat importir/pabriknya)',
+          'Rentang harga rata-rata agar Anda bisa menghitung target harga jual dengan margin bersih >= 15–20%',
+        ],
+        decisionRule:
+          'Hindari kategori yang halaman pertamanya didominasi Official Store dengan harga jual nyaris sama dengan harga modal grosir.',
+      },
+    ],
+  },
+  {
+    id: 'SUPPLIER',
+    title: 'Ilmu Teruji: Metode Mencari & Menyaring Supplier Tangan Pertama',
+    subtitle:
+      'Teknik memetakan sentra produksi, melacak sumber pabrik, dan membedakan produsen/importir asli dari makelar.',
+    methods: [
+      {
+        id: 'insight-supp-geo-hub',
+        badge: 'Sentra Geografis',
+        title: 'Petakan Kota Sentra Industri & Gudang Importir di Indonesia',
+        howToFind: [
+          'Cari pemasok berdasarkan klaster sentra produksinya, bukan secara acak seluruh Indonesia.',
+          'Contoh klaster teruji: Jakarta Barat/Tangerang (Mangga Dua, Glodok, Dadap, Kosambi) untuk importir barang China & gadget/homeware; Bandung/Cimahi untuk konveksi tas & fesyen; Solo/Pekalongan untuk batik & daster; Surabaya/Sidoarjo untuk perabot plastik & hub distribusi Indonesia Timur; Jepara untuk kriya kayu.',
+          'Saat mencari di Google Maps atau direktori bisnis, gunakan prefiks "pabrik", "konveksi", "sentra produksi", "gudang importir", atau "distributor utama" — hindari kata "dropship" atau "eceran".',
+        ],
+        whatDataToCollect: [
+          'Nama usaha, alamat lengkap (kawasan pergudangan/industri vs ruko eceran), dan kota asal kirim',
+          'Nomor WhatsApp admin grosir/B2B beserta jam operasional & batas cut-off pengiriman harian',
+          'Kedekatan kota gudang supplier dengan kota target mayoritas pembeli Anda (memangkas ongkir)',
+        ],
+        decisionRule:
+          'Supplier tangan pertama hampir selalu berada di kawasan sentra/pergudangan kota hub dan menawarkan selisih harga modal jauh lebih rendah daripada penjual eceran.',
+      },
+      {
+        id: 'insight-supp-image-reverse',
+        badge: 'Reverse Image',
+        title: 'Lacak Sumber Pabrik Lewat Pencarian Gambar (Google Lens / 1688 / Grosir B2B)',
+        howToFind: [
+          'Ambil foto polos produk pemenang dari marketplace, lalu jalankan pencarian gambar menggunakan Google Lens atau fitur cari-foto di marketplace grosir (1688, Alibaba, Indotrading, Ralali, PaDi UMKM).',
+          'Dari hasil 1688/Alibaba, catat nama produk teknis, berat bersih pabrikan, dan patokan harga pabrik (ex-factory) untuk mengetahui apakah harga modal lokal yang ditawarkan supplier Indonesia masuk akal.',
+          'Gunakan kata kunci model/kode barang yang sama di Shopee/Tokopedia dengan filter lokasi Jakarta Barat/Tangerang/Surabaya dan urutkan stok terbanyak untuk menemukan importir lokal yang sudah menyetok barangnya di Indonesia.',
+        ],
+        whatDataToCollect: [
+          'Patokan harga modal asli di tingkat pabrik/importir (sebagai pembanding negosiasi)',
+          'Minimal Order Quantity (MOQ) grosir atau syarat gabung reseller/dropship tanpa minimum',
+          'Ketersediaan stok lokal siap kirim (ready stock Indonesia vs pre-order impor)',
+        ],
+        decisionRule:
+          'Membandingkan harga pabrik (1688) dengan penawaran importir lokal menghindarkan Anda mengambil barang dari makelar lapis ketiga.',
+      },
+      {
+        id: 'insight-supp-broker-filter',
+        badge: 'Anti-Makelar',
+        title: 'Audit Jejak Digital Toko Sebelum Menghubungi (Pabrik vs Reseller Gado-Gado)',
+        howToFind: [
+          'Periksa etalase toko di marketplace atau foto ulasan di Google Maps sebelum mengirim pesan.',
+          'Pabrik/distributor asli biasanya fokus pada 1–2 kategori produk sejenis dengan banyak varian teknis/sparepart, stok ribuan pcs per SKU, serta foto gudang/mesin/tumpukan kardus asli di ulasan Google Maps.',
+          'Waspadai ciri makelar/reseller bertingkat: katalog campur-aduk lintas kategori tanpa benang merah, stok rata-rata 1–5 pcs, foto seluruhnya hasil comot berwatermark beda-beda, dan waktu pengemasan > 2 hari.',
+        ],
+        whatDataToCollect: [
+          'Konsistensi katalog & kedalaman stok per varian',
+          'Bukti foto fasilitas gudang/produksi di Google Maps atau media sosial pabrik',
+          'Reputasi ketepatan waktu kirim & respon chat admin',
+        ],
+        decisionRule:
+          'Jangan bergantung pada 1 pemasok saja—kunci minimal 1 supplier utama dan 1 supplier cadangan untuk setiap produk fokus agar toko tidak lumpuh saat stok habis.',
+      },
+      {
+        id: 'insight-supp-field-verify',
+        badge: 'Verifikasi Lapangan',
+        title: 'Uji Bukti Stok Real, Skema White-Label & Pesan Sampel Mandiri',
+        howToFind: [
+          'Saat menghubungi admin supplier lewat WhatsApp, minta foto atau video stok gudang hari ini disertai tulisan tanggal/nama toko Anda di kertas.',
+          'Ajukan 4 pertanyaan kunci: (1) daftar harga bertingkat (satuan vs grosir), (2) kesediaan kirim white-label (nama pengirim toko Anda tanpa nota/stiker supplier), (3) dukungan resi otomatis marketplace & COD, (4) aturan retur jika barang cacat/rusak.',
+          'Pesan 1–2 pcs sampel sebagai pembeli biasa (atau uji order kecil) sebelum menjalankan iklan berbayar.',
+        ],
+        whatDataToCollect: [
+          'Harga modal net per tier kuantitas & biaya packing tambahan (jika ada)',
+          'Kecepatan respon WA (< 30 menit saat jam kerja) & jam cut-off pickup kurir hari yang sama',
+          'Kualitas fisik barang asli, kerapian kemasan, dan akurasi berat paket timbangan nyata',
+        ],
+        decisionRule:
+          'Supplier yang menolak foto stok real, membalas chat > 2 jam, atau menolak white-label berisiko merusak reputasi toko dan memicu pembatalan otomatis marketplace.',
+      },
+    ],
+  },
+];
+
 export const BEGINNER_START_TO_CLOSING_STEPS: BeginnerRoadmapStep[] = [
   {
     id: 'step-01-peta-alur',
@@ -112,19 +420,19 @@ export const BEGINNER_START_TO_CLOSING_STEPS: BeginnerRoadmapStep[] = [
     stepNumber: '02',
     phase: 'PERSIAPAN_FONDASI',
     phaseLabel: 'Riset Produk',
-    title: 'Riset Produk Potensial & Uji Kelayakan Margin',
+    title: 'Ambil Data Produk (Otomatis/Manual) & Uji Kelayakan Margin',
     menuLabel: 'Riset Produk & Supplier',
     targetPage: 'research',
     estimatedTime: '45–60 menit',
-    goal: 'Memilih 1–3 produk pemula yang menyelesaikan masalah nyata, punya permintaan stabil, dan margin bersih aman >= 15–20%.',
+    goal: 'Mengumpulkan kandidat produk dari marketplace atau alat eksternal (otomatis/impor/manual), lalu menyaring 1–3 produk bernilai margin bersih aman >= 15–20%.',
     howToExecute: [
-      'Buka tab AI Radar Tren di menu Riset Produk & Supplier, isi niche (misalnya perlengkapan dapur atau aksesori kerja), dan cari ide produk yang tidak sedang perang harga.',
-      'Masukkan kandidat ke Pipeline Riset Produk: isi kisaran harga kompetitor, target harga jual, berat gramasi, fee marketplace (6–10%), subsidi ongkir, estimasi iklan, dan cadangan retur COD.',
-      'Periksa skor otomatis dan angka Break-Even CPA; hanya lanjutkan produk yang statusnya Layak Tes atau Winning Potential.',
+      'Cara Otomatis (Chrome Extension): pasang ekstensi Chrome dari folder chrome-extension, buka pencarian/detail produk di Shopee, Tokopedia, TikTok Shop, Lazada, atau Blibli, lalu klik + Dropship OS / Kirim agar harga, terjual, varian, dan toko asli otomatis masuk ke Tab 4 (Inbox Scrape Extension) lalu klik + Masuk Riset.',
+      'Cara Semi-Otomatis (Impor JSON/CSV): salin JSON dari popup ekstensi ke tab Impor JSON Cadangan, atau unggah/tempel data hasil ekspor Excel/tools lain lewat Impor CSV Riset untuk langsung menghitung skor winning dan margin.',
+      'Cara AI Radar & Manual: jalankan Tab 3 (AI Radar Tren) untuk ide niche berbasis Google Search atau klik + Kandidat Produk secara manual, lalu pastikan hanya melanjutkan produk yang statusnya Layak Tes / Winning Potential dengan Break-Even CPA aman.',
     ],
     guardrailRule: 'Gugurkan (DROPPED) produk dengan margin kotor tipis atau biaya iklan break-even terlalu kecil agar modal tidak habis di tes pertama.',
     completionChecklist: [
-      { id: 'chk-02-a', label: 'Mencatat minimal 3 ide produk di Pipeline Riset Produk' },
+      { id: 'chk-02-a', label: 'Mengambil minimal 3 kandidat produk (via Ekstensi Chrome, Impor CSV/JSON, AI Radar, atau input manual)' },
       { id: 'chk-02-b', label: 'Memastikan produk terpilih punya margin bersih minimal 15–20%' },
     ],
   },
@@ -133,19 +441,19 @@ export const BEGINNER_START_TO_CLOSING_STEPS: BeginnerRoadmapStep[] = [
     stepNumber: '03',
     phase: 'PERSIAPAN_FONDASI',
     phaseLabel: 'Riset Supplier',
-    title: 'Cari & Verifikasi Supplier Tangan Pertama',
+    title: 'Ambil Data Supplier (Scraper/Manual) & Verifikasi Tangan Pertama',
     menuLabel: 'Riset Produk & Supplier',
     targetPage: 'research',
     estimatedTime: '1–2 jam',
-    goal: 'Mendapatkan pabrik, konveksi, atau distributor langsung dengan harga grosir terendah dan layanan dropship white-label.',
+    goal: 'Menarik daftar pabrik, konveksi, atau distributor dari Google Maps / marketplace (otomatis atau manual), lalu mengunci pemasok tangan pertama dengan layanan white-label.',
     howToExecute: [
-      'Gunakan fitur Cari via Maps Scraper atau tambah manual di tab Kandidat Supplier dengan menyasar kota sentra produksi (Bandung, Jakarta Barat, Solo, Surabaya, Tangerang).',
-      'Hubungi minimal 3–5 kandidat via WhatsApp untuk menanyakan harga bertingkat, stok harian, jam cut-off kirim, serta dukungan resi otomatis dan COD.',
-      'Isi Checklist 6 Poin Tangan Pertama (skor ideal >= 75), uji pesan 1 sampel untuk cek kualitas fisik dan kecepatan kirim, lalu klik Promosikan ke Mitra Aktif.',
+      'Cara Otomatis (Maps Scraper Live API): hubungkan server gosom/google-maps-scraper (GMAPS_SCRAPER_BASE_URL), buka Cari via Maps Scraper → pilih kota sentra (Bandung, Jakarta Barat, Solo, Surabaya, Tangerang) → klik Mulai Scrape Supplier & Tarik Hasil ke Pratinjau.',
+      'Cara Semi-Otomatis (Docker CLI / Toko Marketplace): jika belum punya server API, unduh queries.txt & jalankan perintah Docker gosom/google-maps-scraper lalu unggah file .csv/.json/.jsonl ke tab Impor; atau klik + Ref. Toko pada produk di Inbox Scrape Extension untuk mengambil data toko asli dari marketplace.',
+      'Cara Manual & Verifikasi: cari langsung di Google Maps/direktori atau impor CSV supplier, kirim outreach WhatsApp dari sistem, lengkapi Checklist 6 Poin Tangan Pertama (skor ideal >= 75), uji 1 sampel, lalu klik Jadikan Mitra.',
     ],
     guardrailRule: 'Hindari reseller bertingkat yang membalas chat > 2 jam atau menolak mengirim paket atas nama pengirim toko Anda (white-label).',
     completionChecklist: [
-      { id: 'chk-03-a', label: 'Memiliki minimal 2 kandidat supplier cadangan untuk 1 produk fokus' },
+      { id: 'chk-03-a', label: 'Mengumpulkan kandidat supplier (via Maps Scraper, + Ref. Toko Ekstensi, Impor CSV, atau manual)' },
       { id: 'chk-03-b', label: 'Melengkapi verifikasi 6 Poin Tangan Pertama dan mengecek dukungan white-label' },
     ],
   },

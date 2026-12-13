@@ -32,11 +32,13 @@
   const elDetailPrice = document.getElementById('detail-price');
   const elDetailOrigPrice = document.getElementById('detail-original-price');
   const elDetailGrid = document.getElementById('detail-grid');
+  const elDetailCompleteness = document.getElementById('detail-completeness');
   const elDetailVariants = document.getElementById('detail-variants');
   const elBtnSendDetail = document.getElementById('btn-send-detail');
 
   const elSearchFilter = document.getElementById('search-filter');
   const elBtnSelectAll = document.getElementById('btn-select-all');
+  const elChkAutoTabEnrich = document.getElementById('chk-auto-tab-enrich');
   const elSearchList = document.getElementById('search-list');
   const elBtnSendSelected = document.getElementById('btn-send-selected');
 
@@ -156,10 +158,27 @@
       )
     );
 
-    elDetailVariants.replaceChildren();
+    elDetailCompleteness.replaceChildren();
     const variants = Array.isArray(item.variants) ? item.variants.filter((v) => v && v.name) : [];
     const specs = Array.isArray(item.specifications) ? item.specifications : [];
     const imagesCount = Array.isArray(item.images) ? item.images.length : item.imageUrl ? 1 : 0;
+
+    const checks = [
+      { label: 'Toko Real', ok: Boolean(item.shopName || item.shopHandle) },
+      { label: variants.length > 0 ? `${variants.length} Varian` : 'Varian', ok: variants.length > 0 },
+      { label: specs.length > 0 ? `${specs.length} Spek` : 'Spek', ok: specs.length > 0 },
+      { label: 'Berat', ok: Boolean(item.weightText || item.weightGrams) },
+      { label: 'Deskripsi', ok: Boolean(item.description && item.description.length > 20) },
+      { label: 'Ulasan', ok: Boolean(item.reviewHighlights) },
+    ];
+    checks.forEach((chk) => {
+      const chip = document.createElement('span');
+      chip.className = `completeness-chip ${chk.ok ? 'ok' : 'miss'}`;
+      chip.textContent = `${chk.ok ? '✓' : '·'} ${chk.label}`;
+      elDetailCompleteness.appendChild(chip);
+    });
+
+    elDetailVariants.replaceChildren();
 
     if (variants.length > 0) {
       const header = document.createElement('div');
@@ -304,25 +323,33 @@
         activeTabId &&
         currentContext &&
         currentContext.pageType === 'search' &&
-        items.some((it) => !it.shopName || !it.variants || it.variants.length === 0);
+        items.some((it) => !it.shopName || !it.variants || it.variants.length === 0 || !it.description);
 
       if (!needsEnrich) {
         resolve(items);
         return;
       }
 
-      setStatus(`Mengambil detail varian & nama toko (${items.length} produk)...`);
-      chrome.tabs.sendMessage(activeTabId, { type: 'DSO_ENRICH_ITEMS', items }, (resp) => {
-        if (chrome.runtime.lastError || !resp || !Array.isArray(resp.items)) {
-          resolve(items);
-          return;
+      const allowBackgroundTab = Boolean(elChkAutoTabEnrich && elChkAutoTabEnrich.checked);
+      setStatus(
+        allowBackgroundTab
+          ? `Mengambil detail penuh & varian (${items.length} produk, termasuk tab latar)...`
+          : `Mengambil detail cepat (${items.length} produk)...`
+      );
+      chrome.tabs.sendMessage(
+        activeTabId,
+        { type: 'DSO_ENRICH_ITEMS', items, allowBackgroundTab },
+        (resp) => {
+          if (chrome.runtime.lastError || !resp || !Array.isArray(resp.items)) {
+            resolve(items);
+            return;
+          }
+          const byUrl = new Map(resp.items.map((it) => [it.productUrl, it]));
+          scannedItems = scannedItems.map((oldItem) => byUrl.get(oldItem.productUrl) || oldItem);
+          renderSearchList();
+          resolve(resp.items);
         }
-        // Sync enriched items back into scannedItems so UI updates
-        const byUrl = new Map(resp.items.map((it) => [it.productUrl, it]));
-        scannedItems = scannedItems.map((oldItem) => byUrl.get(oldItem.productUrl) || oldItem);
-        renderSearchList();
-        resolve(resp.items);
-      });
+      );
     });
   }
 

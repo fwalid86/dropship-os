@@ -5,7 +5,13 @@ import express from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { Type } from '@google/genai';
+import {
+  DEFAULT_GEMINI_TEXT_MODEL,
+  generateContentWithRetry,
+  getGeminiClient,
+  parseGeminiApiError,
+} from './server/ai/geminiClient';
 import { createMarketplaceRouter, getMarketplaceHealthSummary } from './server/marketplace/router';
 import { createMarketingRouter } from './server/marketing/router';
 import { getMarketingHealthSummary } from './server/marketing/adapters';
@@ -54,18 +60,48 @@ app.use(createMarketplaceRouter());
 app.use(createMarketingRouter());
 app.use(createResearchExtensionRouter());
 
-function getGeminiClient(): GoogleGenAI | null {
-  const key = process.env.GEMINI_API_KEY;
-  if (!key || key === 'MY_GEMINI_API_KEY' || key.trim() === '') {
-    return null;
+const TREND_CACHE_TTL_MS = 10 * 60 * 1000;
+const trendDiscoveryCache = new Map<
+  string,
+  {
+    expiresAt: number;
+    payload: {
+      source: 'gemini';
+      markdown: string;
+      groundingSources: Array<{ uri: string; title: string }>;
+      generatedAt: string;
+    };
   }
-  return new GoogleGenAI({
-    apiKey: key,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
+>();
+const trendDiscoveryInFlight = new Map<
+  string,
+  Promise<{
+    source: 'gemini';
+    markdown: string;
+    groundingSources: Array<{ uri: string; title: string }>;
+    generatedAt: string;
+  }>
+>();
+
+function sendGeminiErrorResponse(
+  res: express.Response,
+  contextLabel: string,
+  err: unknown,
+  fallbackMessage: string
+) {
+  const parsed = parseGeminiApiError(err, fallbackMessage);
+  if (parsed.httpStatus >= 500) {
+    console.error(`[Gemini ${contextLabel}] (${parsed.httpStatus} ${parsed.error}): ${parsed.shortReason}`);
+  } else {
+    console.warn(`[Gemini ${contextLabel}] (${parsed.httpStatus} ${parsed.error}): ${parsed.shortReason}`);
+  }
+  if (parsed.retryAfterSeconds) {
+    res.setHeader('Retry-After', String(parsed.retryAfterSeconds));
+  }
+  res.status(parsed.httpStatus).json({
+    error: parsed.error,
+    message: parsed.message,
+    retryAfterSeconds: parsed.retryAfterSeconds,
   });
 }
 
@@ -686,8 +722,8 @@ ${JSON.stringify(businessContext, null, 2)}`;
       ? `${conversationText}\nPengguna: ${message}`
       : message;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateContentWithRetry(ai, {
+      model: DEFAULT_GEMINI_TEXT_MODEL,
       contents: prompt,
       config: {
         systemInstruction,
@@ -736,11 +772,7 @@ ${JSON.stringify(businessContext, null, 2)}`;
       ...parsed,
     });
   } catch (err) {
-    console.error('Gemini chat error:', err);
-    res.status(502).json({
-      error: 'GEMINI_UPSTREAM_ERROR',
-      message: err instanceof Error ? err.message : 'Gagal menghubungi layanan Gemini AI.',
-    });
+    sendGeminiErrorResponse(res, 'chat', err, 'Gagal menghubungi layanan Gemini AI.');
   }
 });
 
@@ -771,8 +803,8 @@ app.post('/api/ai/marketing', async (req, res) => {
           ? 'Deskripsi produk marketplace SEO-friendly dengan poin keunggulan'
           : 'Naskah video pendek (TikTok/Reels 30 detik dengan hook, isi, CTA)';
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateContentWithRetry(ai, {
+      model: DEFAULT_GEMINI_TEXT_MODEL,
       contents: `Buatkan ${modeLabel} dalam Bahasa Indonesia untuk produk dropship berikut:
 Nama Produk: ${productName}
 Kategori: ${category}
@@ -787,11 +819,7 @@ Jangan gunakan klaim palsu atau berlebihan.`,
       content: response.text ?? '',
     });
   } catch (err) {
-    console.error('Gemini marketing error:', err);
-    res.status(502).json({
-      error: 'GEMINI_UPSTREAM_ERROR',
-      message: err instanceof Error ? err.message : 'Gagal menghasilkan konten AI.',
-    });
+    sendGeminiErrorResponse(res, 'marketing', err, 'Gagal menghasilkan konten AI.');
   }
 });
 
@@ -869,8 +897,8 @@ ${JSON.stringify((productsCatalog || []).slice(0, 15), null, 2)}
 RIWAYAT CHAT TERAKHIR:
 ${JSON.stringify((recentMessages || []).slice(-6), null, 2)}`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateContentWithRetry(ai, {
+      model: DEFAULT_GEMINI_TEXT_MODEL,
       contents: `Pengirim (${partyType} - ${partyName}): "${text}"`,
       config: {
         systemInstruction,
@@ -921,11 +949,12 @@ ${JSON.stringify((recentMessages || []).slice(-6), null, 2)}`;
       ...parsed,
     });
   } catch (err) {
-    console.error('Gemini agent-process error:', err);
-    res.status(502).json({
-      error: 'GEMINI_UPSTREAM_ERROR',
-      message: err instanceof Error ? err.message : 'Gagal memproses pesan dengan Gemini AI.',
-    });
+    sendGeminiErrorResponse(
+      res,
+      'agent-process',
+      err,
+      'Gagal memproses pesan dengan Gemini AI.'
+    );
   }
 });
 
@@ -982,8 +1011,8 @@ Estimasi Harga Modal Supplier: Rp ${Number(wholesaleCost || 0).toLocaleString('i
 Berat Estimasi: ${Number(weightGrams || 400)} gram
 Catatan / Keluhan Ulasan Kompetitor: ${competitorReviewNotes || 'Belum ada catatan ulasan khusus.'}`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
+    const response = await generateContentWithRetry(ai, {
+      model: DEFAULT_GEMINI_TEXT_MODEL,
       contents: prompt,
       config: {
         systemInstruction,
@@ -1043,11 +1072,12 @@ Catatan / Keluhan Ulasan Kompetitor: ${competitorReviewNotes || 'Belum ada catat
       ...parsed,
     });
   } catch (err) {
-    console.error('Gemini product research error:', err);
-    res.status(502).json({
-      error: 'GEMINI_UPSTREAM_ERROR',
-      message: err instanceof Error ? err.message : 'Gagal menganalisis produk dengan Gemini AI.',
-    });
+    sendGeminiErrorResponse(
+      res,
+      'research',
+      err,
+      'Gagal menganalisis produk dengan Gemini AI.'
+    );
   }
 });
 
@@ -1074,15 +1104,30 @@ app.post('/api/ai/research-trends', async (req, res) => {
       return;
     }
 
+    const normalizedNiche = niche.trim().toLowerCase();
+    const normalizedMarketplace = (targetMarketplace || 'Shopee & TikTok Shop').trim();
+    const normalizedModal = Number(maxModalIdr || 100000);
+    const normalizedMode = focusMode === 'SUPPLIER_HUBS' ? 'SUPPLIER_HUBS' : 'PRODUCT_TRENDS';
+    const cacheKey = `${normalizedMode}::${normalizedNiche}::${normalizedMarketplace.toLowerCase()}::${normalizedModal}`;
+
+    const cached = trendDiscoveryCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      res.json({
+        ...cached.payload,
+        cached: true,
+      });
+      return;
+    }
+
     const modeText =
-      focusMode === 'SUPPLIER_HUBS'
+      normalizedMode === 'SUPPLIER_HUBS'
         ? 'fokus pencarian sentra produksi lokal, pabrik/konveksi, distributor utama, dan kata kunci pencarian supplier tangan pertama di Indonesia'
         : 'fokus riset ide winning product yang sedang dicari pembeli Indonesia, estimasi harga modal vs jual, dan potensi repeat order';
 
     const prompt = `Lakukan riset pasar e-commerce Indonesia (${modeText}) untuk:
 - Niche / Kategori: ${niche.trim()}
-- Target Kanal: ${targetMarketplace || 'Shopee & TikTok Shop'}
-- Batas Maksimal Modal per Unit: Rp ${Number(maxModalIdr || 100000).toLocaleString('id-ID')}
+- Target Kanal: ${normalizedMarketplace}
+- Batas Maksimal Modal per Unit: Rp ${normalizedModal.toLocaleString('id-ID')}
 
 Berikan jawaban terstruktur dalam Bahasa Indonesia mencakup:
 1. 4-5 rekomendasi ide produk spesifik atau sentra supplier tangan pertama di Indonesia (sebutkan kota sentra seperti Bandung, Jakarta Barat/Tanah Abang, Solo, Surabaya, Tangerang jika relevan).
@@ -1090,43 +1135,57 @@ Berikan jawaban terstruktur dalam Bahasa Indonesia mencakup:
 3. Kata kunci pencarian supplier tangan pertama yang efektif (di Google Maps, direktori pabrik, atau grosir).
 4. Kriteria verifikasi agar tidak tertipu reseller/makelar.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        tools: [{ googleSearch: {} }],
-      },
-    });
+    let task = trendDiscoveryInFlight.get(cacheKey);
+    if (!task) {
+      task = (async () => {
+        const response = await generateContentWithRetry(ai, {
+          model: DEFAULT_GEMINI_TEXT_MODEL,
+          contents: prompt,
+          config: {
+            tools: [{ googleSearch: {} }],
+          },
+        });
 
-    const rawChunks =
-      response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
-    const groundingSources = rawChunks
-      .map((c: { web?: { uri?: string; title?: string } }) =>
-        c?.web?.uri
-          ? {
-              uri: c.web.uri,
-              title: c.web.title || c.web.uri,
-            }
-          : null
-      )
-      .filter((x): x is { uri: string; title: string } => Boolean(x))
-      .slice(0, 8);
+        const rawChunks =
+          response.candidates?.[0]?.groundingMetadata?.groundingChunks || [];
+        const groundingSources = rawChunks
+          .map((c: { web?: { uri?: string; title?: string } }) =>
+            c?.web?.uri
+              ? {
+                  uri: c.web.uri,
+                  title: c.web.title || c.web.uri,
+                }
+              : null
+          )
+          .filter((x): x is { uri: string; title: string } => Boolean(x))
+          .slice(0, 8);
 
-    res.json({
-      source: 'gemini',
-      markdown: response.text ?? '',
-      groundingSources,
-      generatedAt: new Date().toISOString(),
-    });
+        const payload = {
+          source: 'gemini' as const,
+          markdown: response.text ?? '',
+          groundingSources,
+          generatedAt: new Date().toISOString(),
+        };
+        trendDiscoveryCache.set(cacheKey, {
+          expiresAt: Date.now() + TREND_CACHE_TTL_MS,
+          payload,
+        });
+        return payload;
+      })().finally(() => {
+        trendDiscoveryInFlight.delete(cacheKey);
+      });
+      trendDiscoveryInFlight.set(cacheKey, task);
+    }
+
+    const resultPayload = await task;
+    res.json(resultPayload);
   } catch (err) {
-    console.error('Gemini trend discovery error:', err);
-    res.status(502).json({
-      error: 'GEMINI_UPSTREAM_ERROR',
-      message:
-        err instanceof Error
-          ? err.message
-          : 'Gagal mencari tren pasar & referensi supplier dengan Gemini AI.',
-    });
+    sendGeminiErrorResponse(
+      res,
+      'research-trends',
+      err,
+      'Gagal mencari tren pasar & referensi supplier dengan Gemini AI.'
+    );
   }
 });
 

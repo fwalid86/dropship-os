@@ -6,9 +6,11 @@ import {
   CheckCircle2,
   Circle,
   Clock,
+  Database,
   ExternalLink,
   GitBranch,
   GraduationCap,
+  Lightbulb,
   RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
@@ -23,10 +25,12 @@ import {
   calculateBeginnerChecklistProgress,
   calculateDailyScheduleProgress,
   DAILY_DROPSHIP_SCHEDULE_BLOCKS,
+  EXTERNAL_DATA_ACQUISITION_GUIDES,
   getActiveDailyScheduleBlockId,
+  PROVEN_RESEARCH_INSIGHTS,
 } from '../utils/beginnerPlaybook';
 
-type PlaybookSectionFilter = 'ROADMAP' | 'DAILY' | 'RULES';
+type PlaybookSectionFilter = 'ROADMAP' | 'SOURCES' | 'DAILY' | 'RULES';
 
 const ROADMAP_STORAGE_KEY = 'dropship_os_beginner_roadmap_v1';
 
@@ -270,8 +274,9 @@ export function BeginnerPlaybookPage() {
           {(
             [
               ['ROADMAP', '1. Langkah Mulai (11)'],
-              ['DAILY', '2. Jadwal Harian'],
-              ['RULES', '3. 6 Aturan Anti-Rugi'],
+              ['SOURCES', '2. Metode Riset & Sumber'],
+              ['DAILY', '3. Jadwal Harian'],
+              ['RULES', '4. 6 Aturan Anti-Rugi'],
             ] as Array<[PlaybookSectionFilter, string]>
           ).map(([id, label]) => (
             <button
@@ -477,6 +482,19 @@ export function BeginnerPlaybookPage() {
                                   </span>
                                 </div>
 
+                                {(step.id === 'step-02-riset-produk' ||
+                                  step.id === 'step-03-riset-supplier') && (
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => setSectionFilter('SOURCES')}
+                                  >
+                                    <Database className="w-3.5 h-3.5 text-blue-500" />
+                                    <span>Metode Riset &amp; Ambil Data</span>
+                                  </Button>
+                                )}
+
                                 {step.id === 'step-11-po-resi-closing' && (
                                   <Button
                                     type="button"
@@ -502,7 +520,180 @@ export function BeginnerPlaybookPage() {
         </section>
       )}
 
-      {/* TAB 2: ACCORDION DAILY DROPSHIPPING SCHEDULE */}
+      {/* TAB 2: EXTERNAL DATA ACQUISITION GUIDE (PRODUCT & SUPPLIER) */}
+      {sectionFilter === 'SOURCES' && (
+        <section
+          className="space-y-5"
+          aria-label="Panduan Mengambil Data Produk dan Supplier dari Aplikasi Eksternal"
+        >
+          <SectionHeader
+            title="Ilmu Teruji Riset Lapangan &amp; Cara Ambil Data Eksternal"
+            subtitle="Pelajari metode teruji mencari produk winning dan supplier tangan pertama di pasar, lalu pilih cara memasukkannya ke aplikasi."
+            action={
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => handleOpenModule('research')}
+              >
+                <span>Buka Riset Produk &amp; Supplier</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </Button>
+            }
+          />
+
+          {/* Proven Field Research Methodology (General Industry Knowledge) */}
+          <div className="space-y-6">
+            {PROVEN_RESEARCH_INSIGHTS.map((group) => (
+              <div key={group.id} className="space-y-3">
+                <div className="px-1">
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {group.title}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{group.subtitle}</p>
+                </div>
+
+                <div className="space-y-2.5">
+                  {group.methods.map((method, idx) => (
+                    <Accordion
+                      key={method.id}
+                      defaultOpen={idx === 0}
+                      meta={
+                        <span className="font-semibold text-blue-600 dark:text-blue-400">
+                          {method.badge}
+                        </span>
+                      }
+                      title={method.title}
+                    >
+                      <div className="space-y-4">
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                          <div className="lg:col-span-7 space-y-2">
+                            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                              Cara Mencari di Lapangan
+                            </div>
+                            <ol className="space-y-1.5">
+                              {method.howToFind.map((stepText, stepIdx) => (
+                                <li
+                                  key={stepIdx}
+                                  className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
+                                >
+                                  <span className="font-mono text-[11px] font-semibold text-blue-600 dark:text-blue-400 mt-0.5 shrink-0">
+                                    0{stepIdx + 1}.
+                                  </span>
+                                  <span>{stepText}</span>
+                                </li>
+                              ))}
+                            </ol>
+                          </div>
+
+                          <div className="lg:col-span-5 space-y-3">
+                            <div className="space-y-1.5">
+                              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                                Data yang Wajib Dicatat
+                              </div>
+                              <ul className="space-y-1">
+                                {method.whatDataToCollect.map((itemText, itemIdx) => (
+                                  <li
+                                    key={itemIdx}
+                                    className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                                    <span>{itemText}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+
+                            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-start gap-2 text-xs text-amber-700 dark:text-amber-300 leading-relaxed">
+                              <Lightbulb className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+                              <span>
+                                <strong className="font-semibold">Prinsip Kunci:</strong>{' '}
+                                {method.decisionRule}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </Accordion>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* App-specific external data import/automation workflows */}
+          <div className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-6">
+            {EXTERNAL_DATA_ACQUISITION_GUIDES.map((group) => (
+              <div key={group.id} className="space-y-3">
+                <div className="px-1">
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                    {group.title}
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400">{group.subtitle}</p>
+                </div>
+
+                <div className="space-y-2.5">
+                  {group.methods.map((method, idx) => {
+                    const modeTone =
+                      method.mode === 'OTOMATIS'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : method.mode === 'SEMI_OTOMATIS'
+                          ? 'text-blue-600 dark:text-blue-400'
+                          : 'text-amber-600 dark:text-amber-400';
+
+                    return (
+                      <Accordion
+                        key={method.id}
+                        defaultOpen={idx === 0}
+                        meta={
+                          <>
+                            <span className={`font-semibold ${modeTone}`}>{method.modeLabel}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{method.externalSource}</span>
+                          </>
+                        }
+                        title={method.title}
+                        action={
+                          <Button
+                            type="button"
+                            variant={method.mode === 'OTOMATIS' ? 'primary' : 'secondary'}
+                            size="sm"
+                            onClick={() => handleOpenModule(method.targetPage)}
+                          >
+                            <span>{method.actionLabel}</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </Button>
+                        }
+                      >
+                        <div className="space-y-3">
+                          <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                            {method.summary}
+                          </p>
+                          <ol className="space-y-1.5">
+                            {method.steps.map((stepText, stepIdx) => (
+                              <li
+                                key={stepIdx}
+                                className="flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed"
+                              >
+                                <span className="font-mono text-[11px] font-semibold text-blue-600 dark:text-blue-400 mt-0.5 shrink-0">
+                                  0{stepIdx + 1}.
+                                </span>
+                                <span>{stepText}</span>
+                              </li>
+                            ))}
+                          </ol>
+                        </div>
+                      </Accordion>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* TAB 3: ACCORDION DAILY DROPSHIPPING SCHEDULE */}
       {sectionFilter === 'DAILY' && (
         <section className="space-y-3" aria-label="Jadwal Harian Kegiatan Dropshipping">
           <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">

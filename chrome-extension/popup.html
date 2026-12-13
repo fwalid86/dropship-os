@@ -83,6 +83,7 @@
             <span class="price-strike tabular" id="detail-original-price"></span>
           </div>
           <div class="detail-grid" id="detail-grid"></div>
+          <div id="detail-completeness" class="completeness-row"></div>
           <div id="detail-variants" class="detail-extra"></div>
         </div>
         <button id="btn-send-detail" type="button" class="btn-primary btn-full">
@@ -100,6 +101,10 @@
           />
           <button id="btn-select-all" type="button" class="btn-secondary btn-sm">Pilih Semua</button>
         </div>
+        <label class="deep-enrich-toggle">
+          <input id="chk-auto-tab-enrich" type="checkbox" checked />
+          <span>Ambil detail penuh otomatis (buka tab latar jika diblokir anti-bot)</span>
+        </label>
         <div id="search-list" class="search-list"></div>
         <div class="sticky-footer">
           <button id="btn-send-selected" type="button" class="btn-primary btn-full">

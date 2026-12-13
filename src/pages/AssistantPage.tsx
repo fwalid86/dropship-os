@@ -1,11 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Bot, Check, CheckCircle2, Copy, Send, ShieldAlert } from 'lucide-react';
+import { AlertTriangle, Bot, Check, CheckCircle2, Copy, Send, ShieldAlert } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { AiChatMessage } from '../types/domain';
-import {
-  buildAssistantDemoGroundedReply,
-  buildEnrichedAssistantContext,
-} from '../utils/assistantContext';
+import { parseAiJsonResponse } from '../utils/aiApiClient';
+import { buildEnrichedAssistantContext } from '../utils/assistantContext';
 import { calculateDashboardMetrics, calculateUnitEconomics } from '../utils/businessLogic';
 import { formatDateID, formatIDR } from '../utils/formatters';
 import { FormattedAiText } from '../components/common/FormattedAiText';
@@ -22,7 +20,6 @@ const SUGGESTED_QUESTIONS = [
 
 export function AssistantPage() {
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
-  const businesses = useAppStore((s) => s.businesses);
   const orders = useAppStore((s) => s.orders);
   const products = useAppStore((s) => s.products);
   const suppliers = useAppStore((s) => s.suppliers);
@@ -39,10 +36,10 @@ export function AssistantPage() {
 
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [pendingConfirmMsg, setPendingConfirmMsg] = useState<AiChatMessage | null>(null);
 
-  const activeBiz = businesses.find((b) => b.id === activeBusinessId) || businesses[0];
   const bizOrders = useMemo(
     () => orders.filter((o) => o.businessId === activeBusinessId),
     [orders, activeBusinessId]
@@ -113,71 +110,8 @@ export function AssistantPage() {
     [bizProducts]
   );
 
-  const slowestSupplier = useMemo(
-    () => [...bizSuppliers].sort((a, b) => b.avgProcessingHours - a.avgProcessingHours)[0],
-    [bizSuppliers]
-  );
-
-  const buildDemoGroundedReply = (question: string): Omit<AiChatMessage, 'id' | 'timestamp'> => {
-    const q = question.toLowerCase();
-
-    if (q.includes('belum diproses') || (q.includes('supplier') && q.includes('pesanan'))) {
-      const sample = unprocessedOrders.slice(0, 4);
-      return {
-        role: 'assistant',
-        source: 'demo',
-        content: `[Mode Demo Analisis Lokal] Terdapat ${unprocessedOrders.length} pesanan yang belum diproses supplier (${sample.map((o) => o.orderNumber).join(', ') || 'nihil'}). Segera terbitkan Purchase Order di modul Fulfillment agar tidak melewati batas waktu pengiriman marketplace.`,
-        highlights: [
-          `Total antrean belum diproses: ${unprocessedOrders.length} pesanan`,
-          `Nilai pesanan tertunda: ${formatIDR(unprocessedOrders.reduce((s, o) => s + o.totalOrderValue, 0))}`,
-        ],
-      };
-    }
-
-    if (q.includes('terburuk') || q.includes('lambat') || q.includes('performa')) {
-      return {
-        role: 'assistant',
-        source: 'demo',
-        content: `[Mode Demo Analisis Lokal] Supplier dengan waktu pemrosesan terlama saat ini adalah ${slowestSupplier?.name} (${slowestSupplier?.city}) dengan rata-rata ${slowestSupplier?.avgProcessingHours} jam dan ${slowestSupplier?.lateShipmentsCount} kali keterlambatan pengiriman.`,
-        highlights: [
-          `Rata-rata proses: ${slowestSupplier?.avgProcessingHours} jam`,
-          `Rating saat ini: ${slowestSupplier?.rating}/5 · Komplain: ${slowestSupplier?.complaintsCount}`,
-        ],
-        suggestedAction: slowestSupplier
-          ? {
-              type: 'SEND_SUPPLIER_REMINDER',
-              title: `Kirim Pengingat SLA ke ${slowestSupplier.name}`,
-              description: `Catat log pengingat evaluasi waktu pemrosesan ke ${slowestSupplier.name}.`,
-              requiresConfirmation: true,
-              targetId: slowestSupplier.id,
-            }
-          : undefined,
-      };
-    }
-
-    const lowMargin = productMargins[productMargins.length - 1]?.product;
-    const grounded = buildAssistantDemoGroundedReply({
-      question,
-      enriched,
-      metrics,
-      businessName: activeBiz?.name || 'Toko Utama',
-      topProduct: lowMargin
-        ? { id: lowMargin.id, name: lowMargin.name, sellingPrice: lowMargin.sellingPrice }
-        : undefined,
-    });
-
-    return {
-      role: 'assistant',
-      source: 'demo',
-      content: grounded.reply,
-      highlights: grounded.highlights,
-      nextSteps: grounded.nextSteps,
-      suggestedAction: grounded.suggestedAction,
-    };
-  };
-
   const sendQuestion = async (text: string) => {
-    if (!text.trim()) return;
+    if (!text.trim() || loading) return;
     const now = new Date().toISOString();
     const userMsg: AiChatMessage = {
       id: `ai-u-${Date.now()}`,
@@ -187,6 +121,7 @@ export function AssistantPage() {
     };
     appendAiMessage(userMsg);
     setInput('');
+    setChatError(null);
     setLoading(true);
 
     try {
@@ -234,8 +169,13 @@ export function AssistantPage() {
         }),
       });
 
-      if (!res.ok) throw new Error('DEMO_FALLBACK');
-      const data = await res.json();
+      const data = await parseAiJsonResponse<{
+        reply: string;
+        highlights?: string[];
+        nextSteps?: string[];
+        suggestedAction?: AiChatMessage['suggestedAction'];
+      }>(res, 'Gagal menghubungi layanan Asisten Gemini AI.');
+
       appendAiMessage({
         id: `ai-a-${Date.now()}`,
         role: 'assistant',
@@ -249,12 +189,14 @@ export function AssistantPage() {
             : undefined,
         timestamp: new Date().toISOString(),
       });
-    } catch {
-      const demo = buildDemoGroundedReply(text.trim());
-      appendAiMessage({
-        id: `ai-a-${Date.now()}`,
-        ...demo,
-        timestamp: new Date().toISOString(),
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal menghubungi layanan Asisten Gemini AI.';
+      setChatError(msg);
+      pushToast({
+        title: 'Asisten AI Belum Tersedia',
+        description: msg,
+        variant: 'warning',
       });
     } finally {
       setLoading(false);
@@ -457,6 +399,22 @@ export function AssistantPage() {
               </div>
             ))}
           </div>
+
+          {chatError && (
+            <div className="mx-3 mb-2 p-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-xs text-amber-800 dark:text-amber-200 flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                <span>{chatError}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChatError(null)}
+                className="text-[11px] font-medium underline shrink-0 cursor-pointer"
+              >
+                Tutup
+              </button>
+            </div>
+          )}
 
           <form
             onSubmit={(e) => {
