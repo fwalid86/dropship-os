@@ -1,0 +1,821 @@
+Saya sudah memeriksa struktur proyek `test.zip`, termasuk frontend, backend, Chrome Extension, sistem penyimpanan Firebase, modul pesanan, proses fulfillment, riset produk, supplier, marketplace, komunikasi WhatsApp, dan diagram operasional dropshipping.
+
+**Penilaian awal saya: proyek ini sudah memiliki fondasi yang cukup ambisius dan jauh lebih luas daripada aplikasi pencatatan dropship biasa.** Arahnya sudah menyerupai sebuah *Dropship Operations Management System*.
+
+Namun, ada beberapa kelemahan mendasar yang menurut saya perlu diperbaiki sebelum menambah banyak fitur baru.
+
+Masalah terbesarnya bukan kekurangan fitur, melainkan bagaimana seluruh fitur tersebut saling terhubung menjadi satu alur kerja yang konsisten.
+
+# **1. Gambaran kondisi proyek**
+
+# **Dropship OS**
+
+Peta kapabilitas berdasarkan struktur source code
+
+**Order Management**
+
+Order, audit, pembayaran, status
+
+**Product Research**
+
+Riset produk dan kandidat supplier
+
+**Supplier Management**
+
+Supplier, harga, dan PO
+
+**Fulfillment**
+
+Packing, resi, pengiriman
+
+**Communication**
+
+WhatsApp dan Inbox
+
+**Marketplace**
+
+SKU, antrean order, settlement
+
+**Marketing**
+
+Kampanye dan konten
+
+**Finance**
+
+Transaksi dan rekonsiliasi
+
+**Kompleksitas produk**
+
+Tinggi
+
+**Integrasi antar-modul**
+
+Perlu evaluasi
+
+**Kematangan operasional**
+
+Belum bisa dianggap production-ready
+
+Fitur-fitur tersebut terlihat dari `src/pages`, `src/components`, `src/utils`, dan `server` yang tersedia.
+
+Saya juga menemukan bahwa proyek sudah memiliki diagram alur dropshipping lima fase, delapan tahap status pesanan, audit pra-pembayaran, skoring COD, PO supplier, dan penanganan retur.
+
+Ini modal yang bagus. Tetapi diagram alur dan implementasi sistem belum tentu selalu konsisten satu sama lain.
+
+# **2. Kekurangan utama yang saya temukan**
+
+Saya akan mengurutkan berdasarkan dampaknya terhadap operasional, bukan berdasarkan banyaknya file atau kompleksitas coding.
+
+## **A. Alur bisnis belum sepenuhnya menjadi satu sistem terintegrasi**
+
+Prioritas sangat tinggi
+
+Saat ini proyek memiliki banyak modul:
+
+- Research
+- Products
+- Suppliers
+- Orders
+- Payment Validation
+- Fulfillment
+- Finance
+- Inbox
+- Marketing
+- Marketplace
+
+Masalahnya, saya melihat sebagian besar data masih dikelola melalui satu state utama `useAppStore.ts`, yang ukurannya sudah sekitar 294 KB.
+
+Artinya, banyak fungsi bisnis yang berbeda masih bertemu dalam satu pusat pengelolaan data.
+
+Contoh alur ideal:
+
+**Product Research**
+
+Produk ditemukan dan dianalisis
+
+**Supplier Qualification**
+
+Supplier diverifikasi dan dibandingkan
+
+**Product Approval**
+
+Produk disetujui untuk dijual
+
+**Sales & Order Management**
+
+Produk masuk katalog penjualan
+
+**Fulfillment**
+
+Supplier menerima PO dan mengirim barang
+
+**Finance & Analytics**
+
+Pendapatan, biaya, laba, dan evaluasi
+
+Yang perlu diperbaiki adalah hubungan antarproses tersebut.
+
+Misalnya:
+
+- Produk hasil riset seharusnya bisa langsung menjadi kandidat produk.
+- Kandidat supplier harus melewati proses evaluasi sebelum menjadi supplier aktif.
+- Produk yang sudah disetujui otomatis memiliki relasi supplier dan harga modal.
+- Perubahan harga supplier harus memengaruhi kalkulasi margin produk.
+- Produk yang sudah dijual harus terhubung dengan pesanan.
+- Pesanan harus memiliki relasi ke PO supplier.
+- PO harus terhubung dengan pengiriman.
+- Pengiriman harus terhubung dengan penyelesaian transaksi keuangan.
+
+**Rekomendasi:** jadikan setiap modul sebagai bagian dari satu siklus bisnis, bukan sekadar halaman yang memiliki fitur sendiri-sendiri.
+
+## **B. Sistem riset produk belum terlihat sebagai proses pengambilan keputusan yang matang**
+
+Prioritas sangat tinggi
+
+Saya menemukan `ResearchPage.tsx`, `productResearch.ts`, `supplierCandidates`, dan Chrome Extension Scraper.
+
+Ini sudah bagus, tetapi menurut saya riset produk harus memiliki tahapan yang lebih terstruktur.
+
+Saya menyarankan:
+
+| Tahapan               | Kegiatan                            |
+| --------------------- | ----------------------------------- |
+| Discovery             | Menemukan produk potensial          |
+| Market Research       | Menganalisis permintaan pasar       |
+| Competition Analysis  | Menganalisis kompetitor             |
+| Price Research        | Membandingkan harga pasar           |
+| Supplier Research     | Mencari beberapa supplier           |
+| Supplier Verification | Memverifikasi kredibilitas supplier |
+| Product Testing       | Menguji sampel dan kualitas         |
+| Profit Simulation     | Menghitung potensi keuntungan       |
+| Risk Assessment       | Mengukur risiko produk              |
+| Approval              | Menentukan layak atau tidak         |
+| Product Launch        | Memasukkan ke katalog penjualan     |
+
+Yang paling penting: jangan sampai produk masuk katalog hanya karena memiliki harga supplier yang murah.
+
+Harus ada penilaian kelayakan produk.
+
+Contoh sistem penilaian:
+
+**Contoh Product Evaluation Score**
+
+Permintaan pasar
+
+**85/100**
+
+Persaingan
+
+**65/100**
+
+Margin keuntungan
+
+**90/100**
+
+Kualitas supplier
+
+**80/100**
+
+Risiko retur
+
+**70/100**
+
+**Skor kelayakan simulasi**
+
+# **78/100**
+
+Angka ilustrasi, bukan hasil penilaian data proyek.
+
+Dengan begitu, sistem bisa membantu pengguna menentukan produk mana yang layak diuji dan mana yang sebaiknya ditolak.
+
+## **C. Proses supplier perlu ditingkatkan**
+
+Prioritas tinggi
+
+Saat ini sudah ada supplier management dan supplier candidate.
+
+Namun saya menyarankan memisahkan tiga hal:
+
+1. Supplier Discovery — menemukan supplier.
+2. Supplier Verification — menguji kelayakan supplier.
+3. Supplier Performance — mengukur performa supplier setelah digunakan.
+
+Supplier seharusnya tidak hanya memiliki rating manual.
+
+Sistem perlu mengumpulkan metrik aktual:
+
+- Persentase stok sesuai konfirmasi.
+- Kecepatan merespons.
+- Ketepatan waktu pengiriman.
+- Persentase barang cacat.
+- Persentase kesalahan varian.
+- Persentase pesanan gagal diproses.
+- Konsistensi harga.
+- Tingkat keberhasilan retur.
+
+Kemudian sistem bisa menghitung Supplier Reliability Score.
+
+Contohnya, ketika ada dua supplier untuk produk yang sama, sistem tidak hanya membandingkan harga, tetapi juga risiko operasional.
+
+Supplier A lebih murah Rp3.000, tetapi sering terlambat. Supplier B sedikit lebih mahal, tetapi konsisten. Sistem seharusnya bisa merekomendasikan pilihan berdasarkan total biaya dan risiko.
+
+## **D. Status pesanan dan status pembayaran masih perlu dipisahkan lebih tegas**
+
+Prioritas sangat tinggi
+
+Ini salah satu hal yang paling ingin saya perbaiki.
+
+Di `domain.ts`, proyek memiliki:
+
+- `fulfillmentStatus`
+- `paymentStatus`
+- `paymentMethod`
+
+Sudah benar bahwa status pembayaran dan status fulfillment merupakan dua konsep berbeda.
+
+Namun masih ada potensi ketidaksesuaian proses.
+
+Contoh yang saya temukan pada `advanceOrderStatus()`:
+
+Ketika pesanan berubah menjadi `COMPLETED`, sistem otomatis mengubah `paymentStatus` menjadi `PAID`.
+
+Ini berisiko terutama untuk COD.
+
+Barang sudah diterima pembeli belum tentu uang COD sudah benar-benar disetorkan oleh kurir ke rekening penjual.
+
+Saya menyarankan tiga lifecycle independen:
+
+**1. Order Lifecycle**
+
+Proses pesanan
+
+NEW
+
+VERIFICATION
+
+VERIFIED
+
+PROCESSING
+
+SHIPPED
+
+DELIVERED
+
+CLOSED
+
+**2. Payment Lifecycle**
+
+Proses pembayaran
+
+UNPAID
+
+PENDING
+
+PARTIAL
+
+PAID
+
+REFUNDED
+
+**3. Settlement Lifecycle**
+
+Proses pencairan dana
+
+NOT_DUE
+
+IN_TRANSIT
+
+SETTLEMENT_PENDING
+
+SETTLED
+
+DISPUTED
+
+Contoh kasus COD:
+
+1. Order diterima.
+2. Barang dikirim.
+3. Barang diterima pembeli.
+4. Pembeli membayar kurir.
+5. Kurir menyetorkan uang ke penyedia layanan.
+6. Dana diteruskan ke penjual.
+7. Sistem mencocokkan nominal settlement dengan order.
+8. Order keuangan dinyatakan selesai.
+
+Jadi `DELIVERED` tidak otomatis berarti `SETTLED`.
+
+## **E. Sistem keuangan perlu lebih akurat**
+
+Saya melihat sistem sudah memiliki transaksi penjualan, pembayaran supplier, biaya marketplace, iklan, ongkir, dan refund.
+
+Tetapi ada beberapa hal yang perlu diperhatikan.
+
+**Pertama, pengakuan pendapatan.**
+
+Saat ini sebagian transaksi pendapatan dibuat ketika order mencapai `COMPLETED`. Ini perlu disesuaikan dengan metode pembayaran dan model settlement.
+
+**Kedua, biaya supplier.**
+
+Pembayaran supplier harus terhubung dengan PO, bukan sekadar transaksi pengeluaran yang berdiri sendiri.
+
+**Ketiga, refund dan retur.**
+
+Refund harus mendukung nominal penuh maupun parsial.
+
+**Keempat, rekonsiliasi.**
+
+Setiap transaksi sebaiknya dapat ditelusuri hingga sumbernya:
+
+- Order.
+- PO.
+- Shipment.
+- Marketplace settlement.
+- Bank mutation.
+- Refund.
+
+Saya juga menyarankan sistem menggunakan ledger keuangan dengan pencatatan yang tidak sekadar mengubah nilai saldo secara langsung.
+
+## **F. Sistem komunikasi masih berpotensi menjadi pekerjaan manual**
+
+Proyek sudah mempunyai Inbox, WhatsApp adapter, Fonnte, WhatsApp Cloud, dan OpenWA.
+
+Tetapi saya menyarankan pendekatan yang lebih kuat: **event-driven communication**.
+
+Contohnya:
+
+| Kejadian                | Respons otomatis            |
+| ----------------------- | --------------------------- |
+| Order baru              | Buat tugas verifikasi       |
+| Stok belum dikonfirmasi | Ingatkan admin              |
+| Invoice terkirim        | Buat pengingat pembayaran   |
+| Pembayaran valid        | Informasikan kepada pembeli |
+| PO dibuat               | Kirim informasi ke supplier |
+| Supplier terlambat      | Buat alert                  |
+| Resi tersedia           | Kirim resi ke pembeli       |
+| Paket delivered         | Minta konfirmasi penerimaan |
+| COD belum settlement    | Buat tugas rekonsiliasi     |
+
+Sistem komunikasi seharusnya menjadi bagian dari workflow, bukan hanya tempat mengirim dan menerima pesan.
+
+Selain itu, setiap pesan otomatis harus memiliki:
+
+- Trigger.
+- Kondisi pengiriman.
+- Template.
+- Penerima.
+- Status pengiriman.
+- Retry jika gagal.
+- Pencegahan pengiriman ganda.
+
+## **G. Arsitektur penyimpanan perlu diperbaiki**
+
+Saya menemukan beberapa hal yang perlu diperhatikan:
+
+1. `useAppStore.ts` menjadi sangat besar dan menampung banyak tanggung jawab.
+2. Data Firestore disimpan sebagai `payloadJson`, termasuk beberapa kelompok data yang digabungkan dalam bucket.
+3. Proses pemuatan data memiliki batas jumlah dokumen, misalnya 300 order dan 200 produk.
+4. Beberapa kelompok data dibatasi jumlah item yang disinkronkan.
+5. Sinkronisasi memiliki mekanisme revision, tetapi belum terlihat sebagai mekanisme conflict resolution yang lengkap.
+
+Ini berpotensi menimbulkan masalah saat jumlah transaksi bertambah atau beberapa anggota tim bekerja bersamaan.
+
+Contohnya, satu pengguna mengubah status pesanan sementara pengguna lain mengubah catatan pesanan. Jika keduanya melakukan sinkronisasi dari state lama, perubahan salah satu pengguna berpotensi tertimpa.
+
+Saya menyarankan:
+
+- Pecah store menjadi domain store.
+- Gunakan repository per domain.
+- Simpan entitas utama dalam dokumen terpisah.
+- Gunakan pagination.
+- Tambahkan optimistic concurrency control.
+- Gunakan server timestamp.
+- Terapkan audit log yang tidak dapat diubah oleh pengguna biasa.
+
+## **H. Keamanan backend perlu diaudit sebelum digunakan secara nyata**
+
+Ini bukan sekadar perbaikan arsitektur.
+
+Dalam `server.ts`, saya menemukan endpoint komunikasi dan AI yang langsung menerima request melalui Express. Pada bagian middleware yang diperiksa, belum terlihat autentikasi Firebase untuk endpoint tersebut.
+
+Contohnya:
+
+- `/api/communication/send`
+- `/api/ai/chat`
+- `/api/ai/marketing`
+- `/api/ai/research`
+
+Firestore Security Rules tidak otomatis melindungi endpoint Express tersebut.
+
+Jika server dipublikasikan, perlu dipastikan setiap endpoint yang bersifat privat memverifikasi identitas dan hak akses pengguna. Webhook publik harus memiliki verifikasi signature atau mekanisme autentikasi tersendiri.
+
+Saya juga menyarankan rate limiting, validasi payload, pembatasan penggunaan AI, dan isolasi data antar-workspace.
+
+**Jangan mengaktifkan akses publik production sebelum audit ini selesai.**
+
+# **3. Improvement alur bisnis yang paling saya rekomendasikan**
+
+Menurut saya, diagram lima fase yang sekarang sudah bagus sebagai gambaran besar. Saya tidak akan membuangnya.
+
+Namun, saya akan mengembangkannya menjadi **workflow operasional end-to-end dengan sistem gate, approval, dan exception handling**.
+
+Berikut rancangan yang saya usulkan.
+
+## **Fase 1 — Product & Supplier Acquisition**
+
+Tambahan proses baru
+
+1. **Product Discovery**
+
+   Cari produk dari marketplace, media sosial, tren, dan sumber lainnya.
+2. **Market Validation**
+
+   Analisis permintaan, harga kompetitor, tren, dan tingkat persaingan.
+3. **Supplier Discovery**
+
+   Cari beberapa supplier untuk produk yang sama.
+4. **Supplier Verification**
+
+   Periksa identitas, komunikasi, stok, kualitas, harga, dan kebijakan retur.
+5. **Product Testing**
+
+   Jika memungkinkan, lakukan pembelian sampel dan pengujian kualitas.
+6. **Profit & Risk Simulation**
+
+   Simulasikan margin, biaya, retur, COD, dan biaya operasional.
+7. **Product Approval**
+
+   Produk disetujui, ditolak, atau menunggu informasi tambahan.
+
+Output fase ini adalah produk siap jual dengan supplier utama dan supplier cadangan yang sudah dinilai.
+
+## **Fase 2 — Product & Sales Preparation**
+
+Sebelum produk dijual, ada beberapa aktivitas yang perlu dilakukan:
+
+1. Membuat SKU dan variasi produk.
+2. Menentukan harga jual.
+3. Menghitung batas minimal margin.
+4. Menyiapkan foto dan deskripsi.
+5. Menyiapkan listing marketplace.
+6. Menentukan supplier utama.
+7. Menentukan supplier alternatif.
+8. Menetapkan aturan stok dan harga.
+9. Mengaktifkan produk pada kanal penjualan.
+
+**Improvement penting:** setiap produk harus memiliki hubungan dengan supplier, supplier product, variasi, harga modal, dan histori perubahan harga.
+
+Jangan hanya menghubungkan produk dengan satu supplier melalui data statis.
+
+## **Fase 3 — Order Acquisition & Pre-Order Validation**
+
+Ini merupakan pengembangan dari fase pertama yang sudah ada.
+
+**Pesanan masuk**
+
+Marketplace / WhatsApp / Website
+
+**Identifikasi produk dan varian**
+
+**Cek stok supplier**
+
+READY
+
+**Lanjut**
+
+EMPTY
+
+**Alternatif**
+
+**Konfirmasi produk dan harga kepada pembeli**
+
+**Input data penerima dan hitung ongkir**
+
+**Audit order dan margin**
+
+**Buat invoice dan validasi persetujuan pembeli**
+
+Satu perubahan yang saya sarankan adalah menambahkan masa berlaku konfirmasi stok.
+
+Misalnya supplier mengatakan stok tersedia pukul 10.00, tetapi pesanan baru diteruskan beberapa jam kemudian. Sistem harus mengetahui bahwa informasi stok tersebut mungkin sudah kedaluwarsa.
+
+Jadi stok perlu memiliki:
+
+- Waktu pengecekan.
+- Jumlah yang dikonfirmasi.
+- Identitas supplier.
+- Masa berlaku konfirmasi.
+- Status reservasi jika supplier mendukung reservasi.
+
+## **Fase 4 — Payment & Risk Management**
+
+Di sini alur harus bercabang berdasarkan metode pembayaran.
+
+**Prepaid**
+
+1. Invoice dikirim.
+2. Pembeli melakukan pembayaran.
+3. Gateway atau mutasi bank diverifikasi.
+4. Dana dinyatakan valid.
+5. Order mendapat izin untuk diteruskan.
+
+**COD**
+
+1. Skoring risiko pembeli.
+2. Konfirmasi alamat dan kesediaan menerima.
+3. Evaluasi risiko ongkir dan potensi RTS.
+4. Jika diperlukan, minta DP pengaman.
+5. COD disetujui atau ditolak.
+
+Sebaiknya terdapat satu gerbang utama:
+
+**Order Release Gate**
+
+PO tidak boleh diterbitkan sebelum seluruh persyaratan yang relevan terpenuhi.
+
+## **Fase 5 — Supplier Procurement & Fulfillment**
+
+Ini juga perlu sedikit perubahan.
+
+Sekarang sistem sudah memiliki PO, multi-SKU auto-split, supplier processing, dan shipment.
+
+Saya menyarankan alur berikut:
+
+1. Order mendapatkan persetujuan.
+2. Sistem mengelompokkan barang berdasarkan supplier.
+3. Sistem membuat satu PO per supplier.
+4. Supplier menerima PO.
+5. Supplier mengonfirmasi PO.
+6. Supplier mengonfirmasi stok final.
+7. Supplier melakukan picking dan packing.
+8. Supplier melakukan QC.
+9. Supplier menyerahkan barang kepada ekspedisi.
+10. Resi diverifikasi.
+11. Pembeli menerima notifikasi.
+12. Shipment dipantau.
+
+Tambahkan kondisi khusus:
+
+- Supplier menolak PO.
+- Supplier hanya dapat memenuhi sebagian pesanan.
+- Harga berubah setelah PO.
+- Barang cacat saat QC.
+- Supplier tidak merespons.
+- Supplier gagal menyerahkan barang sesuai SLA.
+
+Untuk pesanan multi-supplier, setiap PO harus memiliki lifecycle sendiri. Jangan sampai satu supplier terlambat membuat keseluruhan informasi pengiriman menjadi tidak akurat.
+
+## **Fase 6 — Delivery, Return & Settlement**
+
+Ini harus menjadi proses tersendiri, bukan sekadar status akhir pesanan.
+
+**Barang dikirim**
+
+**Monitoring pengiriman**
+
+**Delivered**
+
+Paket diterima
+
+**Failed / RTS**
+
+Paket bermasalah
+
+**Penyelesaian kasus**
+
+Antar ulang / retur / refund / klaim supplier
+
+**Rekonsiliasi pembayaran dan settlement**
+
+**Financial Closing**
+
+Laba aktual, biaya, dan kewajiban selesai
+
+Saya juga akan memisahkan proses retur menjadi empat jenis:
+
+- Retur karena pembeli.
+- Retur karena kesalahan supplier.
+- Retur karena kerusakan produk.
+- Retur karena kegagalan ekspedisi.
+
+Masing-masing mempunyai alur klaim, bukti, biaya, dan pihak yang bertanggung jawab berbeda.
+
+# **4. Improvement yang belum ada dan menurut saya sangat penting**
+
+Ada beberapa fitur yang menurut saya justru lebih bernilai daripada menambah halaman dashboard baru.
+
+| Improvement           | Manfaat                                          |
+| --------------------- | ------------------------------------------------ |
+| Workflow Engine       | Mengatur proses lintas modul                     |
+| Task Automation       | Membuat pekerjaan otomatis dari kejadian         |
+| SLA Monitoring        | Mengawasi pekerjaan yang terlambat               |
+| Exception Center      | Memusatkan semua masalah operasional             |
+| Approval Center       | Mengatur persetujuan tindakan penting            |
+| Event & Audit Log     | Mengetahui siapa mengubah apa dan kapan          |
+| Supplier Scoring      | Menentukan supplier terbaik berdasarkan performa |
+| Profit Intelligence   | Mengetahui keuntungan aktual per produk          |
+| Stock & Price Watcher | Mendeteksi perubahan stok dan harga supplier     |
+| Reconciliation Center | Mencocokkan pembayaran, PO, dan settlement       |
+
+**Fitur yang paling saya prioritaskan adalah Exception Center.**
+
+Bayangkan dashboard menampilkan:
+
+**Operational Exception Center**
+
+8 masalah
+
+**Stok supplier tidak tersedia**
+
+3 pesanan perlu alternatif supplier
+
+**Pembayaran belum terverifikasi**
+
+2 pesanan menunggu pemeriksaan
+
+**Supplier terlambat memproses PO**
+
+1 PO melewati SLA
+
+**COD belum settlement**
+
+2 pengiriman perlu rekonsiliasi
+
+Ilustrasi tampilan yang saya rekomendasikan, bukan data aktual aplikasi.
+
+Daripada pengguna harus membuka tujuh halaman untuk mengetahui masalah, semua masalah dikumpulkan di satu tempat dan diberikan tindakan penyelesaian.
+
+Ini akan sangat membantu ketika jumlah order sudah mencapai puluhan atau ratusan per hari.
+
+# **5. Rekomendasi perubahan arsitektur**
+
+Saya tidak menyarankan membangun ulang proyek dari nol. Fondasi yang ada masih bisa dipertahankan.
+
+Tetapi saya menyarankan perubahan struktur internal agar pengembangan berikutnya lebih mudah.
+
+## **Struktur arsitektur yang saya inginkan**
+
+\#chatgpt-mermaid-\_r_um\_{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;fill:rgb(237, 237, 237);}@keyframes edge-animation-frame{from{stroke-dashoffset:0;}}@keyframes dash{to{stroke-dashoffset:0;}}#chatgpt-mermaid-\_r_um\_ .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_um\_ .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}#chatgpt-mermaid-\_r_um\_ .error-icon{fill:rgb(48, 48, 48);}#chatgpt-mermaid-\_r_um\_ .error-text{fill:rgb(237, 237, 237);stroke:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_um\_ .edge-thickness-normal{stroke-width:1px;}#chatgpt-mermaid-\_r_um\_ .edge-thickness-thick{stroke-width:3.5px;}#chatgpt-mermaid-\_r_um\_ .edge-pattern-solid{stroke-dasharray:0;}#chatgpt-mermaid-\_r_um\_ .edge-thickness-invisible{stroke-width:0;fill:none;}#chatgpt-mermaid-\_r_um\_ .edge-pattern-dashed{stroke-dasharray:3;}#chatgpt-mermaid-\_r_um\_ .edge-pattern-dotted{stroke-dasharray:2;}#chatgpt-mermaid-\_r_um\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_um\_ .marker.cross{stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_um\_ svg{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:16px;}#chatgpt-mermaid-\_r_um\_ p{margin:0;}#chatgpt-mermaid-\_r_um\_ .label{font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_um\_ .cluster-label text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_um\_ .cluster-label span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_um\_ .cluster-label span p{background-color:transparent;}#chatgpt-mermaid-\_r_um\_ .label text,#chatgpt-mermaid-\_r_um\_ span{fill:rgb(237, 237, 237);color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_um\_ .node rect,#chatgpt-mermaid-\_r_um\_ .node circle,#chatgpt-mermaid-\_r_um\_ .node ellipse,#chatgpt-mermaid-\_r_um\_ .node polygon,#chatgpt-mermaid-\_r_um\_ .node path{fill:rgb(9, 23, 44);stroke:rgb(31, 78, 148);stroke-width:1px;}#chatgpt-mermaid-\_r_um\_ .rough-node .label text,#chatgpt-mermaid-\_r_um\_ .node .label text,#chatgpt-mermaid-\_r_um\_ .image-shape .label,#chatgpt-mermaid-\_r_um\_ .icon-shape .label{text-anchor:middle;}#chatgpt-mermaid-\_r_um\_ .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#chatgpt-mermaid-\_r_um\_ .rough-node .label,#chatgpt-mermaid-\_r_um\_ .node .label,#chatgpt-mermaid-\_r_um\_ .image-shape .label,#chatgpt-mermaid-\_r_um\_ .icon-shape .label{text-align:center;}#chatgpt-mermaid-\_r_um\_ .node.clickable{cursor:pointer;}#chatgpt-mermaid-\_r_um\_ .root .anchor path{fill:rgb(175, 175, 175)!important;stroke-width:0;stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_um\_ .arrowheadPath{fill:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_um\_ .edgePath .path{stroke:rgb(175, 175, 175);stroke-width:1px;}#chatgpt-mermaid-\_r_um\_ .flowchart-link{stroke:rgb(175, 175, 175);fill:none;}#chatgpt-mermaid-\_r_um\_ .edgeLabel{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-\_r_um\_ .edgeLabel p{background-color:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_um\_ .edgeLabel rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_um\_ .labelBkg{background-color:rgba(0, 0, 0, 0.5);}#chatgpt-mermaid-\_r_um\_ .cluster rect{fill:rgb(48, 48, 48);stroke:rgba(255, 255, 255, 0.15);stroke-width:1px;}#chatgpt-mermaid-\_r_um\_ .cluster text{fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_um\_ .cluster span{color:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_um\_ div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";font-size:12px;background:rgb(48, 48, 48);border:1px solid rgba(255, 255, 255, 0.15);border-radius:2px;pointer-events:none;z-index:100;}#chatgpt-mermaid-\_r_um\_ .flowchartTitleText{text-anchor:middle;font-size:18px;fill:rgb(237, 237, 237);}#chatgpt-mermaid-\_r_um\_ rect.text{fill:none;stroke-width:0;}#chatgpt-mermaid-\_r_um\_ .icon-shape,#chatgpt-mermaid-\_r_um\_ .image-shape{background-color:rgb(0, 0, 0);text-align:center;}#chatgpt-mermaid-\_r_um\_ .icon-shape p,#chatgpt-mermaid-\_r_um\_ .image-shape p{background-color:rgb(0, 0, 0);padding:2px;}#chatgpt-mermaid-\_r_um\_ .icon-shape .label rect,#chatgpt-mermaid-\_r_um\_ .image-shape .label rect{opacity:0.5;background-color:rgb(0, 0, 0);fill:rgb(0, 0, 0);}#chatgpt-mermaid-\_r_um\_ .label-icon{display:inline-block;height:1em;overflow:visible;vertical-align:-0.125em;}#chatgpt-mermaid-\_r_um\_ .node .label-icon path{fill:currentColor;stroke:revert;stroke-width:revert;}#chatgpt-mermaid-\_r_um\_ .node .neo-node{stroke:rgb(31, 78, 148);}#chatgpt-mermaid-\_r_um\_ [data-look="neo"].node rect,#chatgpt-mermaid-\_r_um\_ [data-look="neo"].cluster rect,#chatgpt-mermaid-\_r_um\_ [data-look="neo"].node polygon{stroke:url(#chatgpt-mermaid-\_r_um\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_um\_ [data-look="neo"].swimlane.cluster rect{filter:none;}#chatgpt-mermaid-\_r_um\_ [data-look="neo"].node path{stroke:url(#chatgpt-mermaid-\_r_um\_-gradient);stroke-width:1px;}#chatgpt-mermaid-\_r_um\_ [data-look="neo"].node .outer-path{filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_um\_ [data-look="neo"].node .neo-line path{stroke:rgb(31, 78, 148);filter:none;}#chatgpt-mermaid-\_r_um\_ [data-look="neo"].node circle{stroke:url(#chatgpt-mermaid-\_r_um\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_um\_ [data-look="neo"].node circle .state-start{fill:#000000;}#chatgpt-mermaid-\_r_um\_ [data-look="neo"].icon-shape .icon{fill:url(#chatgpt-mermaid-\_r_um\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_um\_ [data-look="neo"].icon-shape .icon-neo path{stroke:url(#chatgpt-mermaid-\_r_um\_-gradient);filter:drop-shadow( 1px 2px 2px rgba(185,185,185,1));}#chatgpt-mermaid-\_r_um\_ .node text{font-size:14px;font-weight:600;letter-spacing:normal;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_um\_ .edgeLabels text{font-size:13px;font-weight:600;letter-spacing:-0.08px;fill:rgb(153, 206, 255);}#chatgpt-mermaid-\_r_um\_ .node tspan[font-weight="normal"],#chatgpt-mermaid-\_r_um\_ .edgeLabels tspan[font-weight="normal"]{font-weight:600;}#chatgpt-mermaid-\_r_um\_ .edgeLabel .label rect{opacity:1;rx:13px;ry:13px;fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-width:1px;}#chatgpt-mermaid-\_r_um\_ .node rect,#chatgpt-mermaid-\_r_um\_ .node circle,#chatgpt-mermaid-\_r_um\_ .node ellipse,#chatgpt-mermaid-\_r_um\_ .node polygon,#chatgpt-mermaid-\_r_um\_ .node path{fill:rgb(0, 40, 77);stroke:rgba(255, 255, 255, 0.1);stroke-width:1px;}#chatgpt-mermaid-\_r_um\_ .node rect{rx:16px;ry:16px;}#chatgpt-mermaid-\_r_um\_ .mermaid-decision .label-container{fill:rgb(0, 14, 26);stroke:rgb(26, 62, 95);stroke-dasharray:2,2;}#chatgpt-mermaid-\_r_um\_ .edgePaths .flowchart-link{stroke:rgb(175, 175, 175);stroke-width:1px;stroke-linecap:round;stroke-linejoin:round;}#chatgpt-mermaid-\_r_um\_ .marker{fill:rgb(175, 175, 175);stroke:rgb(175, 175, 175);}#chatgpt-mermaid-\_r_um\_ :root{--mermaid-font-family:-apple-system-body,ui-sans-serif,-apple-system,system-ui,"Segoe UI",Helvetica,"Apple Color Emoji",Arial,sans-serif,"Segoe UI Emoji","Segoe UI Symbol";}Frontend / DashboardWorkflow EngineEvent & Automation EngineApproval & Permission EngineProduct ResearchSupplier ManagementOrder ManagementFulfillmentFinanceCommunicationMarketingDomain Data / DatabaseAudit & ReportingTask & SLA Manager
+
+Saya akan membagi source code menjadi beberapa domain:
+
+```
+src/
+├── modules/
+│   ├── research/
+│   ├── products/
+│   ├── suppliers/
+│   ├── orders/
+│   ├── procurement/
+│   ├── payments/
+│   ├── fulfillment/
+│   ├── returns/
+│   ├── finance/
+│   ├── communication/
+│   ├── marketing/
+│   └── analytics/
+│
+├── core/
+│   ├── workflow/
+│   ├── events/
+│   ├── automation/
+│   ├── approvals/
+│   ├── permissions/
+│   ├── audit/
+│   ├── notifications/
+│   └── task-manager/
+│
+├── infrastructure/
+│   ├── database/
+│   ├── repositories/
+│   ├── integrations/
+│   └── sync/
+│
+└── shared/
+    ├── components/
+    ├── types/
+    └── utilities/
+```
+
+`useAppStore.ts` nantinya dipecah menjadi store berdasarkan domain. Workflow dan aturan bisnis penting sebaiknya dijalankan serta divalidasi di backend, bukan hanya mengandalkan state frontend.
+
+Saya juga menyarankan migrasi bertahap dari penyimpanan JSON bucket ke struktur data relasional yang mendukung transaksi, relasi, pagination, dan konsistensi data.
+
+# **6. Prioritas pengerjaan**
+
+Jangan mengerjakan semua improvement sekaligus. Ini urutan yang saya sarankan.
+
+**Tahap 1 — Stabilitas fondasi**
+
+P0
+
+Sebelum menambah fitur besar
+
+- Audit keamanan API dan Firestore.
+- Perbaiki autentikasi dan RBAC backend.
+- Audit konsistensi sinkronisasi data.
+- Pecah store utama.
+- Pastikan data tidak hilang akibat batas sinkronisasi.
+- Tambahkan conflict handling dan audit log.
+
+**Tahap 2 — Business Workflow**
+
+P0
+
+- Workflow Engine.
+- Order lifecycle.
+- Payment lifecycle.
+- Settlement lifecycle.
+- Procurement lifecycle.
+- Return lifecycle.
+- Approval gates.
+
+**Tahap 3 — Product & Supplier Intelligence**
+
+P1
+
+- Penyempurnaan riset produk.
+- Supplier qualification.
+- Product scoring.
+- Supplier scoring.
+- Price history dan price monitoring.
+- Profit simulation.
+
+**Tahap 4 — Automation**
+
+P1
+
+- Task automation.
+- SLA monitoring.
+- Exception Center.
+- WhatsApp automation.
+- Automatic follow-up.
+- Retry dan idempotency.
+
+**Tahap 5 — Business Intelligence**
+
+P2
+
+- Profit Intelligence.
+- Supplier performance dashboard.
+- Product performance.
+- COD risk analytics.
+- Business recommendations berbasis AI.
+
+# **7. Penilaian akhir saya**
+
+Ini penilaian kualitatif berdasarkan pemeriksaan statis terhadap source code, bukan hasil pengujian runtime atau audit keamanan menyeluruh.
+
+| Area                  | Penilaian                          |
+| --------------------- | ---------------------------------- |
+| Kelengkapan fitur     | Bagus                              |
+| Cakupan proses bisnis | Bagus                              |
+| Riset produk          | Perlu pendalaman                   |
+| Supplier management   | Perlu pendalaman                   |
+| Order workflow        | Fondasi bagus, perlu penyempurnaan |
+| Finance               | Perlu koreksi lifecycle            |
+| Automation            | Potensial                          |
+| Arsitektur            | Perlu refactoring                  |
+| Keamanan              | Perlu audit                        |
+| Skalabilitas data     | Perlu perbaikan                    |
+
+Ada satu hal yang ingin saya tekankan:
+
+**Jangan menjadikan Dropship OS sebagai aplikasi yang memiliki banyak menu. Jadikan ia sistem yang mengendalikan seluruh kegiatan bisnis dropshipping.**
+
+Pengguna seharusnya tidak perlu berpikir:
+
+- Sekarang saya harus membuka menu apa?
+- Data ini harus dimasukkan ke mana?
+- Siapa yang harus saya hubungi?
+- Pesanan ini sudah boleh diteruskan atau belum?
+- Apa yang harus saya kerjakan selanjutnya?
+
+Sistem seharusnya mampu menjawab pertanyaan tersebut.
+
+## **8. Tiga perubahan strategis terbesar**
+
+Kalau saya yang menjadi arsitek proyek ini, saya akan mengambil tiga keputusan:
+
+1. **Workflow-centric:** semua aktivitas bisnis berjalan berdasarkan workflow dan aturan yang jelas.
+2. **Exception-driven:** dashboard mengutamakan pekerjaan yang membutuhkan tindakan, bukan hanya menampilkan angka.
+3. **Automation-first:** setiap aktivitas berulang harus bisa diotomatisasi dengan kontrol dan persetujuan manusia.
+
+Dengan tiga prinsip tersebut, aplikasi bisa berkembang dari sekadar alat bantu administrasi menjadi asisten operasional bisnis dropshipping.
+
+## **Langkah berikutnya yang saya rekomendasikan**
+
+Saya ingin menyarankan satu pekerjaan sebelum kamu menambahkan fitur baru: membuat dokumen **Dropship OS Architecture & Workflow V2** yang menjadi blueprint perubahan proyek.
+
+Dokumen tersebut sebaiknya berisi:
+
+- Audit modul existing: pertahankan, revisi, gabungkan, atau hapus.
+- Arsitektur baru dan hubungan antar-domain.
+- Workflow lengkap dari product discovery sampai financial closing.
+- State machine setiap lifecycle.
+- Database entity dan relasinya.
+- Trigger, event, automation, dan approval.
+- Role dan permission.
+- Migration plan dari kode existing tanpa merusak fitur yang sudah berjalan.
+- Urutan implementasi per sprint dan acceptance criteria.
+
+Menurut saya, ini jauh lebih aman daripada langsung meminta AI coding agent melakukan refactoring besar-besaran terhadap proyek yang sudah memiliki banyak fitur.
