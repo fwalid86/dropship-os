@@ -135,13 +135,50 @@ service cloud.firestore {
         allow delete: if isSignedIn() && (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid);
       }
 
+      match /approvalRequests/{reqId} {
+        function canResolveApproval() {
+          return isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || get(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)).data.role in ['Owner', 'Finance Officer', 'Operations Lead'];
+        }
+        allow get: if isSignedIn() && (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)));
+        allow list: if isSignedIn() && resource.data.workspaceId == workspaceId && (isAdmin() || resource.data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)));
+        allow create: if isSignedIn() && isValidId(reqId) &&
+          (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))) &&
+          request.resource.data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'businessId', 'entityType', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'businessId', 'entityType', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.id == reqId &&
+          request.resource.data.workspaceId == workspaceId &&
+          request.resource.data.entityType == 'approval' &&
+          request.resource.data.payloadJson is string && request.resource.data.payloadJson.size() <= 450000 &&
+          request.resource.data.updatedAt == request.time;
+        allow update: if isSignedIn() && canResolveApproval() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['businessId', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.payloadJson is string && request.resource.data.payloadJson.size() <= 450000 &&
+          request.resource.data.updatedAt == request.time;
+        allow delete: if false;
+      }
+
+      match /auditLogs/{logId} {
+        allow get: if isSignedIn() && (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)));
+        allow list: if isSignedIn() && resource.data.workspaceId == workspaceId && (isAdmin() || resource.data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)));
+        allow create: if isSignedIn() && isValidId(logId) &&
+          (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))) &&
+          request.resource.data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'businessId', 'entityType', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.keys().hasOnly(['id', 'workspaceId', 'ownerId', 'businessId', 'entityType', 'payloadJson', 'updatedAt']) &&
+          request.resource.data.id == logId &&
+          request.resource.data.workspaceId == workspaceId &&
+          request.resource.data.entityType == 'auditLog' &&
+          request.resource.data.payloadJson is string && request.resource.data.payloadJson.size() <= 450000 &&
+          request.resource.data.updatedAt == request.time;
+        allow update, delete: if false;
+      }
+
       match /{subcol}/{docId} {
-        allow get: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets'] &&
+        allow get: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets', 'productResearches', 'supplierCandidates', 'marketplaceSettlements', 'marketplaceSkuMappings', 'marketplaceOrderQueue', 'outboxQueue'] &&
           (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)));
-        allow list: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets'] &&
+        allow list: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets', 'productResearches', 'supplierCandidates', 'marketplaceSettlements', 'marketplaceSkuMappings', 'marketplaceOrderQueue', 'outboxQueue'] &&
           resource.data.workspaceId == workspaceId &&
           (isAdmin() || resource.data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid)));
-        allow create: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets'] &&
+        allow create: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets', 'productResearches', 'supplierCandidates', 'marketplaceSettlements', 'marketplaceSkuMappings', 'marketplaceOrderQueue', 'outboxQueue'] &&
           isValidId(docId) &&
           (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))) &&
           request.resource.data.keys().hasAll(['id', 'workspaceId', 'ownerId', 'businessId', 'entityType', 'payloadJson', 'updatedAt']) &&
@@ -150,12 +187,12 @@ service cloud.firestore {
           request.resource.data.workspaceId == workspaceId &&
           request.resource.data.payloadJson is string && request.resource.data.payloadJson.size() <= 450000 &&
           request.resource.data.updatedAt == request.time;
-        allow update: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets'] &&
+        allow update: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets', 'productResearches', 'supplierCandidates', 'marketplaceSettlements', 'marketplaceSkuMappings', 'marketplaceOrderQueue', 'outboxQueue'] &&
           (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid || exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid))) &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['businessId', 'payloadJson', 'updatedAt']) &&
           request.resource.data.payloadJson is string && request.resource.data.payloadJson.size() <= 450000 &&
           request.resource.data.updatedAt == request.time;
-        allow delete: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets'] &&
+        allow delete: if isSignedIn() && subcol in ['products', 'suppliers', 'customers', 'purchaseOrders', 'shipments', 'webhooks', 'buckets', 'productResearches', 'supplierCandidates', 'marketplaceSettlements', 'marketplaceSkuMappings', 'marketplaceOrderQueue', 'outboxQueue'] &&
           (isAdmin() || get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid);
       }
     }

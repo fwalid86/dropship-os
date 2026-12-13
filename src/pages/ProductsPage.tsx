@@ -17,6 +17,8 @@ import { Product } from '../types/domain';
 import { calculateUnitEconomics } from '../utils/businessLogic';
 import { productBelongsToHub } from '../utils/hubFilter';
 import { formatDateID, formatIDR, formatPercent } from '../utils/formatters';
+import { evaluateProductMarginStatus } from '../utils/priceAlert';
+import { compareSuppliersForProduct } from '../utils/supplierReliability';
 import { HubSupplierFilter } from '../components/logistics/HubSupplierFilter';
 import { MarketplaceInventorySyncPanel } from '../components/marketplace/MarketplaceInventorySyncPanel';
 import {
@@ -32,6 +34,9 @@ export function ProductsPage() {
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
   const products = useAppStore((s) => s.products);
   const suppliers = useAppStore((s) => s.suppliers);
+  const orders = useAppStore((s) => s.orders);
+  const purchaseOrders = useAppStore((s) => s.purchaseOrders);
+  const shipments = useAppStore((s) => s.shipments);
   const priceHistory = useAppStore((s) => s.priceHistory);
   const selectedHubSupplierId = useAppStore((s) => s.selectedHubSupplierId);
   const setSelectedHubSupplierId = useAppStore((s) => s.setSelectedHubSupplierId);
@@ -596,16 +601,18 @@ export function ProductsPage() {
                         {formatIDR(econ.grossProfitPerUnit)}
                       </td>
                       <td className="py-3 px-3 text-right font-mono tabular-nums">
-                        <div
-                          className={`font-semibold ${
-                            econ.estimatedNetProfitPerUnit <= 0
-                              ? 'text-red-500'
-                              : econ.estimatedNetMarginPercent < 12
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : 'text-blue-600 dark:text-blue-400'
-                          }`}
-                        >
-                          {formatIDR(econ.estimatedNetProfitPerUnit)}
+                        <div className="font-mono">
+                          <span
+                            className={`font-semibold ${
+                              econ.estimatedNetProfitPerUnit <= 0
+                                ? 'text-red-500'
+                                : econ.estimatedNetMarginPercent < 12
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-blue-600 dark:text-blue-400'
+                            }`}
+                          >
+                            {formatIDR(econ.estimatedNetProfitPerUnit)}
+                          </span>
                         </div>
                         <div className="text-[10px] text-slate-400 flex items-center justify-end gap-1">
                           {econ.estimatedNetMarginPercent < 12 && (
@@ -613,6 +620,21 @@ export function ProductsPage() {
                           )}
                           <span>{formatPercent(econ.estimatedNetMarginPercent)}</span>
                         </div>
+                        {(() => {
+                          const mHealth = evaluateProductMarginStatus(p);
+                          if (mHealth.status === 'HEALTHY') return null;
+                          return (
+                            <div
+                              className={`mt-0.5 text-[10px] font-semibold ${
+                                mHealth.status === 'NEGATIVE_MARGIN'
+                                  ? 'text-rose-500'
+                                  : 'text-amber-600 dark:text-amber-400'
+                              }`}
+                            >
+                              {mHealth.status === 'NEGATIVE_MARGIN' ? 'Margin Minus!' : 'Margin Tipis'}
+                            </div>
+                          );
+                        })()}
                       </td>
                       <td className="py-3 px-3 text-right font-mono tabular-nums">
                         <span
@@ -952,32 +974,48 @@ export function ProductsPage() {
             </div>
 
             <div>
-              <h4 className="font-semibold mb-2">Perbandingan Harga Supplier</h4>
+              <h4 className="font-semibold mb-2">Perbandingan Harga &amp; Keandalan Supplier</h4>
               <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800">
-                {detailProduct.supplierLinks.map((link) => {
-                  const sup = suppliers.find((s) => s.id === link.supplierId);
-                  const gross = detailProduct.sellingPrice - link.purchasePrice;
-                  return (
-                    <div key={link.supplierId} className="p-3 flex items-center justify-between">
-                      <div>
-                        <div className="font-semibold">
-                          {sup?.name || link.supplierId}{' '}
-                          {link.isPrimary ? '· Utama' : '· Alternatif'}
-                        </div>
-                        <div className="text-slate-400">
-                          {sup?.city} · Lead time {link.leadTimeHours} jam · Stok{' '}
-                          {link.stockAvailable}
-                        </div>
+                {compareSuppliersForProduct({
+                  product: detailProduct,
+                  suppliers,
+                  purchaseOrders,
+                  shipments,
+                  orders,
+                }).map((row) => (
+                  <div key={row.supplierId} className="p-3 flex flex-wrap items-center justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <div className="font-semibold flex flex-wrap items-center gap-1.5">
+                        <span>
+                          {row.supplierName} {row.isPrimary ? '· Utama' : '· Alternatif'}
+                        </span>
+                        {row.recommendedBadge && (
+                          <span className="px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-600 dark:text-blue-300 text-[10px] font-semibold">
+                            {row.recommendedBadge}
+                          </span>
+                        )}
                       </div>
-                      <div className="text-right font-mono">
-                        <div className="font-semibold">{formatIDR(link.purchasePrice)}</div>
-                        <div className="text-emerald-600 dark:text-emerald-400">
-                          Gross +{formatIDR(gross)}
-                        </div>
+                      <div className="text-slate-400">
+                        {row.city} · Lead time {row.leadTimeHours} jam · Stok {row.stockAvailable} · Andal{' '}
+                        <strong className="text-slate-600 dark:text-slate-200">
+                          Grade {row.reliability.grade} ({row.reliability.score}/100)
+                        </strong>
                       </div>
                     </div>
-                  );
-                })}
+                    <div className="text-right font-mono">
+                      <div className="font-semibold">{formatIDR(row.purchasePrice)}</div>
+                      <div
+                        className={
+                          row.netProfitPerUnit > 0
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-500'
+                        }
+                      >
+                        Est. Net {formatIDR(row.netProfitPerUnit)} ({formatPercent(row.netMarginPercent)})
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
 

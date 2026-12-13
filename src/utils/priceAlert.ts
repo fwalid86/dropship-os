@@ -87,3 +87,49 @@ export function detectSupplierPriceAndMarginChanges(params: {
 
   return detections;
 }
+
+export interface ProductMarginHealthSummary {
+  status: 'HEALTHY' | 'THIN_MARGIN' | 'NEGATIVE_MARGIN';
+  netProfitPerUnit: number;
+  netMarginPercent: number;
+  summary: string;
+}
+
+export function evaluateProductMarginStatus(
+  product: Product,
+  thinMarginThresholdPercent = 12
+): ProductMarginHealthSummary {
+  const primaryCost = product.supplierLinks[0]?.purchasePrice ?? 0;
+  const econ = calculateUnitEconomics({
+    sellingPrice: product.sellingPrice,
+    purchaseCost: primaryCost,
+    marketplaceFeePercent: product.estimatedMarketplaceFeePercent,
+    shippingSubsidy: product.estimatedShippingSubsidy,
+    adCostPerUnit: product.estimatedAdCostPerUnit,
+  });
+
+  if (econ.estimatedNetProfitPerUnit <= 0) {
+    return {
+      status: 'NEGATIVE_MARGIN',
+      netProfitPerUnit: Math.round(econ.estimatedNetProfitPerUnit),
+      netMarginPercent: econ.estimatedNetMarginPercent,
+      summary: `Margin minus Rp ${Math.round(econ.estimatedNetProfitPerUnit).toLocaleString('id-ID')}/unit (${econ.estimatedNetMarginPercent.toFixed(1)}%) — naikkan harga jual atau alihkan supplier.`,
+    };
+  }
+
+  if (econ.estimatedNetMarginPercent < thinMarginThresholdPercent) {
+    return {
+      status: 'THIN_MARGIN',
+      netProfitPerUnit: Math.round(econ.estimatedNetProfitPerUnit),
+      netMarginPercent: econ.estimatedNetMarginPercent,
+      summary: `Margin tipis ${econ.estimatedNetMarginPercent.toFixed(1)}% (Rp ${Math.round(econ.estimatedNetProfitPerUnit).toLocaleString('id-ID')}/unit).`,
+    };
+  }
+
+  return {
+    status: 'HEALTHY',
+    netProfitPerUnit: Math.round(econ.estimatedNetProfitPerUnit),
+    netMarginPercent: econ.estimatedNetMarginPercent,
+    summary: `Margin sehat ${econ.estimatedNetMarginPercent.toFixed(1)}% (Rp ${Math.round(econ.estimatedNetProfitPerUnit).toLocaleString('id-ID')}/unit).`,
+  };
+}

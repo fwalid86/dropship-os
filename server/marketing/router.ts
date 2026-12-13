@@ -20,6 +20,12 @@ import type {
   PublishSocialContentInput,
   SyncedAdCampaignMetric,
 } from './types';
+import {
+  createFirebaseApiAuthMiddleware,
+  isTrustedPreviewRequest,
+  type AuthenticatedRequest,
+} from '../security/authMiddleware';
+import { createRateLimiter } from '../security/rateLimit';
 
 const SESSION_COOKIE_NAME = 'mkt_session_id';
 const OAUTH_NONCE_COOKIE_NAME = 'marketing_oauth_state_nonce';
@@ -94,18 +100,18 @@ function requireTrustedOrigin(
   next: express.NextFunction
 ) {
   const originHeader = req.get('origin');
-  const configuredAppUrl = process.env['APP_URL']?.trim();
+  const authMode = (req as AuthenticatedRequest).authUser?.authMode;
 
   if (!originHeader) {
-    if (configuredAppUrl) {
-      res.status(403).json({
-        ok: false,
-        error: 'MISSING_ORIGIN',
-        message: 'Header Origin wajib disertakan untuk mutasi sesi terautentikasi.',
-      });
+    if (authMode === 'FIREBASE_ID_TOKEN' || isTrustedPreviewRequest(req)) {
+      next();
       return;
     }
-    next();
+    res.status(403).json({
+      ok: false,
+      error: 'MISSING_ORIGIN',
+      message: 'Header Origin wajib disertakan untuk mutasi sesi terautentikasi.',
+    });
     return;
   }
 
@@ -241,6 +247,20 @@ function renderOAuthCallbackHtml(params: {
 
 export function createMarketingRouter(): express.Router {
   const router = express.Router();
+  const apiAuth = createFirebaseApiAuthMiddleware();
+  const apiLimiter = createRateLimiter({
+    keyPrefix: 'marketing',
+    windowMs: 60_000,
+    maxRequests: 60,
+  });
+
+  router.use('/api/marketing', (req, res, next) => {
+    if (req.path === '/stream') {
+      next();
+      return;
+    }
+    apiAuth(req, res, () => apiLimiter(req, res, next));
+  });
 
   // 1. Public Status Projection (NEVER exposes tokens or secrets)
   router.get('/api/marketing/status', (req, res) => {

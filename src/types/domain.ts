@@ -142,6 +142,9 @@ export interface Product {
   estimatedMarketplaceFeePercent: number;
   estimatedShippingSubsidy: number;
   estimatedAdCostPerUnit: number;
+  marginAlertStatus?: 'HEALTHY' | 'THIN_MARGIN' | 'NEGATIVE_MARGIN';
+  marginAlertSummary?: string;
+  lastCostChangeAt?: string;
   status: 'ACTIVE' | 'DRAFT' | 'ARCHIVED';
   createdAt: string;
   updatedAt: string;
@@ -335,6 +338,19 @@ export type CustomerPaymentClaimStatus =
   | 'ADMIN_CONFIRMED'
   | 'ADMIN_REJECTED';
 
+export type SettlementStatus =
+  | 'NOT_DUE'
+  | 'IN_TRANSIT'
+  | 'SETTLEMENT_PENDING'
+  | 'SETTLED'
+  | 'DISPUTED';
+
+export type ReturnReasonCategory =
+  | 'BUYER_CANCEL_RTS'
+  | 'SUPPLIER_ERROR'
+  | 'COURIER_DAMAGE_LOST'
+  | 'PRODUCT_DEFECT';
+
 export interface Order {
   id: string;
   businessId: string;
@@ -353,6 +369,10 @@ export interface Order {
   adCostAttributed: number;
   totalOrderValue: number;
   paymentStatus: PaymentStatus;
+  settlementStatus?: SettlementStatus;
+  settledAt?: string;
+  settlementReference?: string;
+  settledAmount?: number;
   paymentMethod?: OrderPaymentMethod;
   paymentReference?: string;
   downPaymentAmount?: number;
@@ -366,6 +386,7 @@ export interface Order {
   stockCheckStatus?: SupplierStockCheckStatus;
   stockCheckRequestedAt?: string;
   stockCheckRespondedAt?: string;
+  stockConfirmedExpiresAt?: string;
   stockCheckAvailableQty?: number;
   stockCheckSummary?: string;
   rajaongkirCheck?: OrderRajaOngkirCheck;
@@ -374,6 +395,9 @@ export interface Order {
   trackingNumber: string;
   notes: string;
   internalNotes: string;
+  returnReasonCategory?: ReturnReasonCategory;
+  returnClaimAmount?: number;
+  returnEvidenceNote?: string;
   statusHistory: OrderStatusHistory[];
   verificationChecklist?: OrderVerificationChecklist;
   verificationEvidence?: OrderVerificationEvidence;
@@ -386,6 +410,7 @@ export interface Order {
   marketplaceAwbSyncedAt?: string;
   marketplaceAwbSyncStatus?: 'NOT_SYNCED' | 'SYNCED' | 'FAILED';
   marketplaceAwbSyncDetail?: string;
+  updatedAt?: string;
   isDemoData: boolean;
 }
 
@@ -402,21 +427,38 @@ export interface PurchaseOrderItem {
   fulfilledQty: number;
 }
 
+export type PurchaseOrderStatus =
+  | 'DRAFT'
+  | 'SENT_TO_SUPPLIER'
+  | 'CONFIRMED'
+  | 'PROCESSING'
+  | 'PARTIAL'
+  | 'SHIPPED'
+  | 'COMPLETED'
+  | 'REJECTED_BY_SUPPLIER'
+  | 'PRICE_CHANGED'
+  | 'DELAYED';
+
 export interface PurchaseOrder {
   id: string;
   businessId: string;
   poNumber: string;
   supplierId: string;
   supplierName: string;
-  status: 'DRAFT' | 'SENT_TO_SUPPLIER' | 'CONFIRMED' | 'PROCESSING' | 'PARTIAL' | 'SHIPPED' | 'COMPLETED';
+  status: PurchaseOrderStatus;
   items: PurchaseOrderItem[];
   totalExpectedCost: number;
   totalActualCost: number;
   supplierConfirmedAt: string | null;
   instructions: string;
   paymentDueDate: string;
+  slaDueAt?: string;
+  rejectionReason?: string;
+  priceAdjustmentNote?: string;
+  supplierFeedbackAt?: string;
   isPaid: boolean;
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface Shipment {
@@ -934,9 +976,96 @@ export interface DropshipStateData {
   productResearches?: ProductResearchItem[];
   supplierCandidates?: SupplierCandidate[];
   extensionScrapes?: ExtensionScrapeItem[];
+  auditLogs?: AuditLogEntry[];
+  approvalRequests?: ApprovalRequest[];
+  outboxQueue?: OutboxMessageItem[];
 }
 
 export type TeamRole = TeamMember['role'];
+
+export type AuditEntityType =
+  | 'ORDER'
+  | 'PURCHASE_ORDER'
+  | 'TRANSACTION'
+  | 'PRODUCT'
+  | 'SUPPLIER'
+  | 'RESEARCH'
+  | 'APPROVAL'
+  | 'OUTBOX'
+  | 'SYSTEM';
+
+export interface AuditLogEntry {
+  id: string;
+  businessId: string;
+  timestamp: string;
+  actorName: string;
+  actorRole: TeamRole;
+  actionType: string;
+  entityType: AuditEntityType;
+  entityId: string;
+  entityLabel: string;
+  summary: string;
+  beforeValue?: string;
+  afterValue?: string;
+}
+
+export type ApprovalRequestType =
+  | 'REFUND_HIGH_VALUE'
+  | 'COD_HIGH_RISK_RELEASE'
+  | 'LOW_MARGIN_OVERRIDE'
+  | 'HIGH_RISK_RESEARCH_PROMOTE';
+
+export interface ApprovalRequest {
+  id: string;
+  businessId: string;
+  requestType: ApprovalRequestType;
+  entityId: string;
+  entityLabel: string;
+  requestedBy: string;
+  requestedRole: TeamRole;
+  requestedAt: string;
+  reason: string;
+  payload?: Record<string, unknown>;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  resolvedBy?: string;
+  resolvedAt?: string;
+  resolutionNote?: string;
+  updatedAt?: string;
+}
+
+export type OutboxEventType =
+  | 'ORDER_CREATED_WA'
+  | 'PO_CREATED_WA'
+  | 'ORDER_SHIPPED_WA'
+  | 'PAYMENT_REMINDER_WA'
+  | 'STOCK_EXPIRY_ALERT'
+  | 'CUSTOM_WA';
+
+export interface OutboxMessageItem {
+  id: string;
+  businessId: string;
+  idempotencyKey: string;
+  eventType: OutboxEventType;
+  channel: CommunicationChannelId;
+  provider: WhatsAppProviderId;
+  partyType: CommunicationPartyType;
+  partyId: string;
+  partyName: string;
+  recipientPhone: string;
+  message: string;
+  intent: WaIntentCategory;
+  relatedOrderId?: string;
+  relatedPoId?: string;
+  status: 'QUEUED' | 'SENT' | 'FAILED' | 'DEAD_LETTER';
+  attempts: number;
+  maxAttempts: number;
+  nextRetryAt: string;
+  lastAttemptAt?: string;
+  lastError?: string;
+  createdAt: string;
+  sentAt?: string;
+  updatedAt?: string;
+}
 
 export interface CreateOrderLineInput {
   productId: string;
@@ -951,6 +1080,9 @@ export interface RtsResolutionInput {
   returnShippingFee: number;
   damagedCogsLoss: number;
   refundAmount: number;
+  reasonCategory?: ReturnReasonCategory;
+  claimAmount?: number;
+  evidenceRef?: string;
   note?: string;
 }
 
@@ -1290,6 +1422,19 @@ export interface ProductResearchAiAnalysis {
   groundingSources?: Array<{ title: string; uri: string }>;
 }
 
+export type SampleTestVerdict = 'BELUM_DIUJI' | 'LOLOS_UJI' | 'REVISI' | 'DITOLAK';
+
+export interface SampleTestLog {
+  testedAt?: string;
+  testerName?: string;
+  packagingScore: number;
+  photoMatchScore: number;
+  shippingSpeedHours: number;
+  defectFound: boolean;
+  notes: string;
+  verdict: SampleTestVerdict;
+}
+
 export interface ProductResearchItem {
   id: string;
   businessId: string;
@@ -1317,6 +1462,7 @@ export interface ProductResearchItem {
   specifications?: Array<{ label: string; value: string }>;
   competitorReviewNotes: string;
   notes: string;
+  sampleTestLog?: SampleTestLog;
   aiAnalysis?: ProductResearchAiAnalysis;
   promotedProductId?: string;
   createdAt: string;

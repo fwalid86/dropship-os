@@ -19,6 +19,7 @@ import {
 import { useAppStore } from '../stores/useAppStore';
 import { requestConfirm } from '../stores/useConfirmStore';
 import { RajaOngkirServiceRate, WhatsAppProviderId } from '../types/domain';
+import { apiFetch } from '../utils/apiAuthFetch';
 import { DEFAULT_AI_CHAT_AGENT_CONFIG } from '../utils/aiChatAgent';
 import { DEFAULT_COMMUNICATION_CONFIG } from '../utils/communicationTemplates';
 import { formatIDR } from '../utils/formatters';
@@ -507,9 +508,9 @@ export function IntegrationsPage() {
   const loadDiagnostics = async () => {
     try {
       const [commRes, rajaRes, healthRes] = await Promise.all([
-        fetch('/api/communication/status'),
-        fetch('/api/logistics/rajaongkir/status'),
-        fetch('/api/health'),
+        apiFetch('/api/communication/status'),
+        apiFetch('/api/logistics/rajaongkir/status'),
+        apiFetch('/api/health'),
       ]);
       if (commRes.ok) {
         const commJson = (await commRes.json()) as {
@@ -541,7 +542,7 @@ export function IntegrationsPage() {
   const handleTestWa = async (provider: WhatsAppProviderId) => {
     setTestingWa(true);
     try {
-      const res = await fetch('/api/communication/test-connection', {
+      const res = await apiFetch('/api/communication/test-connection', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ provider }),
@@ -567,7 +568,7 @@ export function IntegrationsPage() {
   const handleLoadOpenWaQr = async () => {
     setLoadingQr(true);
     try {
-      const res = await fetch('/api/communication/openwa/qr');
+      const res = await apiFetch('/api/communication/openwa/qr');
       const json = (await res.json()) as {
         ok?: boolean;
         status?: string;
@@ -590,7 +591,7 @@ export function IntegrationsPage() {
     setRegisteringWebhook(true);
     try {
       const targetUrl = `${window.location.origin}/api/webhooks/openwa`;
-      const res = await fetch('/api/communication/openwa/webhook/register', {
+      const res = await apiFetch('/api/communication/openwa/webhook/register', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ webhookUrl: targetUrl }),
@@ -609,7 +610,7 @@ export function IntegrationsPage() {
   const handleTestRajaOngkir = async () => {
     setTestingRaja(true);
     try {
-      const res = await fetch('/api/logistics/rajaongkir/status');
+      const res = await apiFetch('/api/logistics/rajaongkir/status');
       if (res.ok) {
         const json = (await res.json()) as RajaOngkirHealth;
         setRajaStatus(json);
@@ -627,7 +628,7 @@ export function IntegrationsPage() {
   const handleCalculateRajaOngkir = async () => {
     setCalculating(true);
     try {
-      const res = await fetch('/api/logistics/rajaongkir/cost', {
+      const res = await apiFetch('/api/logistics/rajaongkir/cost', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

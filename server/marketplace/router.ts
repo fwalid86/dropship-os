@@ -23,6 +23,12 @@ import type {
   PushAwbInput,
   SyncInventoryItemInput,
 } from './types';
+import {
+  createFirebaseApiAuthMiddleware,
+  isTrustedPreviewRequest,
+  type AuthenticatedRequest,
+} from '../security/authMiddleware';
+import { createRateLimiter } from '../security/rateLimit';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -141,8 +147,17 @@ function requireTrustedOrigin(
   next: express.NextFunction
 ) {
   const originHeader = req.get('origin');
+  const authMode = (req as AuthenticatedRequest).authUser?.authMode;
   if (!originHeader) {
-    next();
+    if (authMode === 'FIREBASE_ID_TOKEN' || isTrustedPreviewRequest(req)) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      ok: false,
+      error: 'MISSING_ORIGIN',
+      message: 'Header Origin atau token terautentikasi wajib disertakan untuk mutasi marketplace.',
+    });
     return;
   }
   const allowedOrigins = new Set<string>([
@@ -264,6 +279,26 @@ function renderOAuthCallbackHtml(params: {
 
 export function createMarketplaceRouter(): express.Router {
   const router = express.Router();
+  const apiAuth = createFirebaseApiAuthMiddleware();
+  const apiLimiter = createRateLimiter({
+    keyPrefix: 'marketplace',
+    windowMs: 60_000,
+    maxRequests: 60,
+  });
+  const webhookLimiter = createRateLimiter({
+    keyPrefix: 'marketplace-webhook',
+    windowMs: 60_000,
+    maxRequests: 120,
+  });
+
+  router.use('/api/marketplace/webhooks', webhookLimiter);
+  router.use('/api/marketplace', (req, res, next) => {
+    if (req.path === '/stream' || req.path.startsWith('/webhooks/')) {
+      next();
+      return;
+    }
+    apiAuth(req, res, () => apiLimiter(req, res, next));
+  });
 
   // 1. Public Status Projection (NEVER returns tokens or secrets)
   router.get('/api/marketplace/status', (req, res) => {

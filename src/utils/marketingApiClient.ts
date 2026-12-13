@@ -5,9 +5,10 @@ import type {
   SocialPublishPlatform,
   SyncedAdCampaignMetric,
 } from '../types/domain';
+import { apiFetch } from './apiAuthFetch';
 
 export async function fetchMarketingStatuses(): Promise<MarketingConnectionSummary[]> {
-  const res = await fetch('/api/marketing/status', { credentials: 'include' });
+  const res = await apiFetch('/api/marketing/status', { credentials: 'include' });
   if (!res.ok) throw new Error('Gagal memuat status integrasi Ads & Sosmed API');
   const json = (await res.json()) as { connections?: MarketingConnectionSummary[] };
   return json.connections || [];
@@ -16,7 +17,7 @@ export async function fetchMarketingStatuses(): Promise<MarketingConnectionSumma
 export async function requestMarketingAuthUrl(
   provider: MarketingApiProviderId
 ): Promise<{ authUrl: string; mode: 'LIVE' | 'SANDBOX'; redirectUri: string }> {
-  const res = await fetch(`/api/marketing/${provider}/auth-url`, {
+  const res = await apiFetch(`/api/marketing/${provider}/auth-url`, {
     credentials: 'include',
   });
   const json = (await res.json()) as {
@@ -41,7 +42,7 @@ export async function requestMarketingAuthUrl(
 export async function disconnectMarketingProvider(
   provider: MarketingApiProviderId
 ): Promise<{ ok: boolean; detail: string }> {
-  const res = await fetch(`/api/marketing/${provider}/disconnect`, {
+  const res = await apiFetch(`/api/marketing/${provider}/disconnect`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -61,7 +62,7 @@ export async function syncMarketingMetricsApi(
   detail: string;
   syncedAt: string;
 }> {
-  const res = await fetch('/api/marketing/metrics/sync', {
+  const res = await apiFetch('/api/marketing/metrics/sync', {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -98,7 +99,7 @@ export async function createRemoteMarketingCampaignApi(params: {
   externalCampaignId: string;
   detail: string;
 }> {
-  const res = await fetch(`/api/marketing/${params.provider}/campaigns`, {
+  const res = await apiFetch(`/api/marketing/${params.provider}/campaigns`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -134,7 +135,7 @@ export async function mutateRemoteMarketingCampaignApi(params: {
   budget: number;
   detail: string;
 }> {
-  const res = await fetch(
+  const res = await apiFetch(
     `/api/marketing/${params.provider}/campaigns/${encodeURIComponent(params.externalCampaignId)}`,
     {
       method: 'PATCH',
@@ -181,7 +182,7 @@ export async function publishSocialContentViaApi(params: {
   permalink?: string;
   detail: string;
 }> {
-  const res = await fetch(`/api/marketing/${params.provider}/content/publish`, {
+  const res = await apiFetch(`/api/marketing/${params.provider}/content/publish`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },

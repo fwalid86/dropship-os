@@ -38,6 +38,11 @@ import {
   formatPoStatusLabel,
 } from './processFlow';
 import {
+  formatSettlementStatusLabel,
+  getStockExpiryRemainingMinutes,
+  isSupplierStockConfirmationExpired,
+} from './settlementLifecycle';
+import {
   calculateOrderWeightGrams,
   evaluateShippingFeeMarginGap,
   findRajaOngkirCity,
@@ -831,9 +836,14 @@ export function getStageOperationalControlSpec(params: {
       const primaryLink = products
         .find((p) => p.id === order.items[0]?.productId)
         ?.supplierLinks.find((l) => l.supplierId === primarySupplierId);
-      const stockStatusLabel =
-        order.stockCheckStatus === 'STOCK_READY'
-          ? 'READY (Konfirmasi Supplier)'
+      const stockExpired = isSupplierStockConfirmationExpired(order);
+      const stockExpiryMinutes = getStockExpiryRemainingMinutes(order);
+      const stockStatusLabel = stockExpired
+        ? 'Konfirmasi Stok Kedaluwarsa (> 4 jam)'
+        : order.stockCheckStatus === 'STOCK_READY'
+          ? stockExpiryMinutes !== null
+            ? `READY (Sisa ${Math.floor(stockExpiryMinutes / 60)}j ${stockExpiryMinutes % 60}m)`
+            : 'READY (Konfirmasi Supplier)'
           : order.stockCheckStatus === 'WAITING_SUPPLIER'
             ? 'Menunggu Balasan WA Supplier'
             : order.stockCheckStatus === 'STOCK_EMPTY'
@@ -857,10 +867,10 @@ export function getStageOperationalControlSpec(params: {
           label: 'Status Kesiapan Stok',
           value: stockStatusLabel,
           tone:
-            stockDone || order.stockCheckStatus === 'STOCK_READY'
-              ? 'good'
-              : order.stockCheckStatus === 'STOCK_EMPTY' || order.stockCheckStatus === 'STOCK_PARTIAL'
-                ? 'danger'
+            stockExpired || order.stockCheckStatus === 'STOCK_EMPTY' || order.stockCheckStatus === 'STOCK_PARTIAL'
+              ? 'danger'
+              : stockDone || order.stockCheckStatus === 'STOCK_READY'
+                ? 'good'
                 : 'warn',
         },
         {
@@ -875,11 +885,13 @@ export function getStageOperationalControlSpec(params: {
         },
       ];
       const stockProcessResult: WizardStepProcessResult = {
-        headline: stockDone
-          ? 'Hasil Verifikasi Stok & Kesiapan Supplier (Terpenuhi)'
-          : stockAudit.autoPassed
-            ? 'Evaluasi Kesiapan Stok Supplier (Siap Disahkan)'
-            : 'Evaluasi Kesiapan Stok Supplier',
+        headline: stockExpired
+          ? 'Konfirmasi Stok Supplier Kedaluwarsa — Wajib Cek Ulang'
+          : stockDone
+            ? 'Hasil Verifikasi Stok & Kesiapan Supplier (Terpenuhi)'
+            : stockAudit.autoPassed
+              ? 'Evaluasi Kesiapan Stok Supplier (Siap Disahkan)'
+              : 'Evaluasi Kesiapan Stok Supplier',
         executedBy: stockProof?.executedBy,
         executedAt: stockProof?.executedAt || order.stockCheckRespondedAt,
         evidenceRef: stockProof?.evidenceRef,
@@ -2426,7 +2438,10 @@ export function getStageOperationalControlSpec(params: {
         delWaCutoff
       );
       const settled =
-        order.paymentStatus === 'PAID' && !order.wizardStepResets?.['step-del-pay'];
+        !order.wizardStepResets?.['step-del-pay'] &&
+        (order.settlementStatus
+          ? order.settlementStatus === 'SETTLED'
+          : order.paymentStatus === 'PAID');
       const buyerWa = delBuyerWa.state === 'REPLIED';
       const allDelDone = settled && buyerWa;
       const delBlockReason = !settled
@@ -2445,10 +2460,14 @@ export function getStageOperationalControlSpec(params: {
           ? 'Hasil Settlement & Rekonsiliasi Dana Pesanan'
           : 'Rincian Tagihan & Settlement Dana Pembeli',
         executedBy: delPayLog?.actor,
-        executedAt: delPayLog?.timestamp,
-        evidenceRef: order.paymentReference,
+        executedAt: order.settledAt || delPayLog?.timestamp,
+        evidenceRef: order.settlementReference || order.paymentReference,
         rows: [
-          { label: 'Metode & Status Dana', value: `${methodLabel} · ${formatPaymentStatusLabel(order.paymentStatus)}`, tone: settled ? 'good' : 'warn' },
+          {
+            label: 'Metode, Bayar & Settlement',
+            value: `${methodLabel} · ${formatPaymentStatusLabel(order.paymentStatus)}${order.settlementStatus ? ` · ${formatSettlementStatusLabel(order.settlementStatus)}` : ''}`,
+            tone: settled ? 'good' : 'warn',
+          },
           { label: 'Total Nilai Tagihan', value: formatIDR(order.totalOrderValue), mono: true },
           {
             label: 'DP / Pembayaran Diterima',
@@ -2627,7 +2646,10 @@ export function getStageOperationalControlSpec(params: {
         cmpRetCutoff
       );
       const paid =
-        order.paymentStatus === 'PAID' && !order.wizardStepResets?.['step-cmp-finance'];
+        !order.wizardStepResets?.['step-cmp-finance'] &&
+        (order.settlementStatus
+          ? order.settlementStatus === 'SETTLED'
+          : order.paymentStatus === 'PAID');
       const retentionSent = cmpRetWa.state === 'REPLIED';
 
       const realizedPoItem = linkedPo?.items.find((i) => i.orderId === order.id);
@@ -2637,15 +2659,15 @@ export function getStageOperationalControlSpec(params: {
       const realizedMarginPct = netRevenue > 0 ? (realizedNetProfit / netRevenue) * 100 : 0;
 
       const cmpFinanceLog = findLatestLog(
-        (l) => l.actionCode.includes('PAYMENT') || l.actionCode.includes('COMPLETED')
+        (l) => l.actionCode.includes('PAYMENT') || l.actionCode.includes('COMPLETED') || l.actionCode.includes('SETTLE')
       );
       const cmpFinanceResult: WizardStepProcessResult = {
         headline: paid
           ? 'Rekonsiliasi Laba Bersih & Pembukuan Final (Tercatat)'
-          : 'Rekonsiliasi Keuangan Transaksi Selesai',
+          : 'Menunggu Settlement Dana COD / Escrow',
         executedBy: cmpFinanceLog?.actor,
-        executedAt: cmpFinanceLog?.timestamp,
-        evidenceRef: order.paymentReference || linkedPo?.poNumber,
+        executedAt: order.settledAt || cmpFinanceLog?.timestamp,
+        evidenceRef: order.settlementReference || order.paymentReference || linkedPo?.poNumber,
         rows: [
           { label: 'Pendapatan Produk Bersih', value: formatIDR(netRevenue), mono: true },
           { label: 'HPP Supplier Realisasi', value: `- ${formatIDR(realizedCogs)}`, mono: true },
@@ -2661,13 +2683,13 @@ export function getStageOperationalControlSpec(params: {
             mono: true,
           },
           {
-            label: 'Status Kas & PO Supplier',
-            value: `${formatPaymentStatusLabel(order.paymentStatus)} · PO ${linkedPo ? (linkedPo.isPaid ? 'Lunas' : 'Tempo/Belum Lunas') : '-'}`,
+            label: 'Status Settlement Kas & PO Supplier',
+            value: `${order.settlementStatus ? formatSettlementStatusLabel(order.settlementStatus) : formatPaymentStatusLabel(order.paymentStatus)} · PO ${linkedPo ? (linkedPo.isPaid ? 'Lunas' : 'Tempo/Belum Lunas') : '-'}`,
             tone: paid && (!linkedPo || linkedPo.isPaid) ? 'good' : 'warn',
           },
         ],
         formulaSummary: `${formatIDR(netRevenue)} (Net) - ${formatIDR(realizedCogs)} (HPP) - ${formatIDR(order.marketplaceFee)} (Komisi) - ${formatIDR(order.adCostAttributed)} (Iklan) = ${realizedNetProfit >= 0 ? '+' : ''}${formatIDR(realizedNetProfit)} (${realizedMarginPct.toFixed(1)}%)`,
-        note: `PO Referensi: ${linkedPo?.poNumber || '-'} · Status Pembukuan: ${paid ? 'Lunas & Diakui' : 'Menunggu Settlement'}`,
+        note: `PO Referensi: ${linkedPo?.poNumber || '-'} · Status Settlement: ${paid ? 'Cair & Diakui' : 'Piutang / Menunggu Pencairan'}`,
       };
 
       const cmpRetLog = findLatestLog(

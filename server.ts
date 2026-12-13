@@ -38,6 +38,8 @@ import {
 import { RAJAONGKIR_CITIES, SupportedCourierCode } from './src/utils/rajaongkir';
 import { parseGosomMapsOutput } from './src/utils/gosomMapsImporter';
 import { normalizeWhatsAppChatFormat } from './src/utils/aiTextFormatter';
+import { createFirebaseApiAuthMiddleware } from './server/security/authMiddleware';
+import { createRateLimiter } from './server/security/rateLimit';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -56,6 +58,45 @@ app.use(
     },
   })
 );
+const apiAuthGuard = createFirebaseApiAuthMiddleware();
+const aiRateLimiter = createRateLimiter({
+  keyPrefix: 'ai',
+  windowMs: 60_000,
+  maxRequests: 25,
+  message: 'Batas permintaan AI tercapai. Tunggu beberapa detik sebelum mencoba lagi.',
+});
+const commRateLimiter = createRateLimiter({
+  keyPrefix: 'comm',
+  windowMs: 60_000,
+  maxRequests: 45,
+});
+const logisticsRateLimiter = createRateLimiter({
+  keyPrefix: 'logistics',
+  windowMs: 60_000,
+  maxRequests: 60,
+});
+const sourcingRateLimiter = createRateLimiter({
+  keyPrefix: 'sourcing',
+  windowMs: 60_000,
+  maxRequests: 40,
+});
+const webhookRateLimiter = createRateLimiter({
+  keyPrefix: 'webhook',
+  windowMs: 60_000,
+  maxRequests: 120,
+});
+
+app.use('/api/ai', apiAuthGuard, aiRateLimiter);
+app.use('/api/logistics', apiAuthGuard, logisticsRateLimiter);
+app.use('/api/sourcing', apiAuthGuard, sourcingRateLimiter);
+app.use('/api/communication/status', apiAuthGuard, commRateLimiter);
+app.use('/api/communication/test-connection', apiAuthGuard, commRateLimiter);
+app.use('/api/communication/send', apiAuthGuard, commRateLimiter);
+app.use('/api/communication/inbound', apiAuthGuard, commRateLimiter);
+app.use('/api/communication/events', apiAuthGuard, commRateLimiter);
+app.use('/api/communication/openwa', apiAuthGuard, commRateLimiter);
+app.use('/api/webhooks', webhookRateLimiter);
+
 app.use(createMarketplaceRouter());
 app.use(createMarketingRouter());
 app.use(createResearchExtensionRouter());
@@ -382,6 +423,14 @@ app.post('/api/communication/send', async (req, res) => {
 });
 
 app.post('/api/webhooks/fonnte', (req, res) => {
+  if (!fonnteAdapter.verifyWebhookSecret(req.headers, req.body)) {
+    res.status(401).json({
+      ok: false,
+      error: 'INVALID_FONNTE_WEBHOOK_SECRET',
+      message: 'Secret webhook Fonnte tidak valid.',
+    });
+    return;
+  }
   const parsed = fonnteAdapter.parseInboundWebhook(req.body);
   if (!parsed) {
     res.status(400).json({ ok: false, message: 'Payload webhook Fonnte tidak lengkap.' });
@@ -628,6 +677,17 @@ app.get('/api/webhooks/whatsapp-cloud', (req, res) => {
 });
 
 app.post('/api/webhooks/whatsapp-cloud', (req, res) => {
+  const rawReq = req as RawBodyRequest;
+  const rawBody = rawReq.rawBody ?? Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+  const signature = req.header('x-hub-signature-256') || req.header('X-Hub-Signature-256');
+  if (!whatsappCloudAdapter.verifyWebhookSignature(rawBody, signature)) {
+    res.status(401).json({
+      ok: false,
+      error: 'INVALID_WABA_SIGNATURE',
+      message: 'Tanda tangan X-Hub-Signature-256 webhook Meta WhatsApp Cloud tidak valid.',
+    });
+    return;
+  }
   const parsed = whatsappCloudAdapter.parseInboundWebhook(req.body);
   if (parsed) {
     recordAndBroadcastWebhook(parsed);

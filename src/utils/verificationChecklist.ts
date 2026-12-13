@@ -12,6 +12,10 @@ import {
 import { detectDuplicateOrder } from './businessLogic';
 import { formatIDR } from './formatters';
 import { evaluateOrderPaymentCodRisk, PAYMENT_METHOD_META } from './paymentCodRisk';
+import {
+  getStockExpiryRemainingMinutes,
+  isSupplierStockConfirmationExpired,
+} from './settlementLifecycle';
 
 export const VERIFICATION_CHECK_KEYS: VerificationCheckKey[] = [
   'duplicate_customer',
@@ -327,8 +331,9 @@ export function evaluateOrderVerificationChecks(params: {
   customer?: Customer;
   suppliers: Supplier[];
   products: Product[];
+  nowMs?: number;
 }): VerificationCheckAudit[] {
-  const { order, allBusinessOrders, customer, suppliers, products } = params;
+  const { order, allBusinessOrders, customer, suppliers, products, nowMs = Date.now() } = params;
   const evidence = order.verificationEvidence || {};
 
   // 1. Payment & COD Risk
@@ -423,7 +428,13 @@ export function evaluateOrderVerificationChecks(params: {
       order.stockCheckSummary ||
         `Stok supplier hanya tersedia ${order.stockCheckAvailableQty ?? 0} unit (kurang dari kebutuhan pesanan).`
     );
+  } else if (isSupplierStockConfirmationExpired(order, nowMs)) {
+    stockPassed = false;
+    stockNotes.push(
+      'Konfirmasi stok supplier sudah kedaluwarsa (> 4 jam). Wajib cek ulang stok via WA sebelum rilis PO.'
+    );
   } else {
+    const remainingMins = getStockExpiryRemainingMinutes(order, nowMs);
     for (const item of order.items) {
       const sup = suppliers.find((s) => s.id === item.supplierId);
       const prod = products.find((p) => p.id === item.productId);
@@ -437,7 +448,9 @@ export function evaluateOrderVerificationChecks(params: {
       } else if (typeof availableStock === 'number' && availableStock < item.quantity) {
         if (hasSupplierWaStockProof) {
           stockNotes.push(
-            `${sup?.name || 'Supplier'} dikonfirmasi READY via WA (${evidence.supplier_stock?.evidenceRef})`
+            `${sup?.name || 'Supplier'} dikonfirmasi READY via WA (${evidence.supplier_stock?.evidenceRef})${
+              remainingMins !== null && remainingMins > 0 ? ` · berlaku ${remainingMins} mnt` : ''
+            }`
           );
         } else {
           stockPassed = false;

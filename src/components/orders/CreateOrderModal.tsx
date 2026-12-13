@@ -26,6 +26,7 @@ import {
   inferCourierCodeFromProvider,
   RAJAONGKIR_CITIES,
 } from '../../utils/rajaongkir';
+import { apiFetch } from '../../utils/apiAuthFetch';
 import { Button, Modal } from '../ui/Primitives';
 
 const orderSchema = z.object({
@@ -219,7 +220,7 @@ export function CreateOrderModal() {
     setCheckingOngkir(true);
     const courierCode = inferCourierCodeFromProvider(watchedProvider || 'JNE Reguler');
     try {
-      const resp = await fetch('/api/logistics/rajaongkir/cost', {
+      const resp = await apiFetch('/api/logistics/rajaongkir/cost', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

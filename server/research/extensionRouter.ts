@@ -9,6 +9,8 @@ import {
   mergeExtensionScrapeQueue,
   parseExtensionScrapeBatch,
 } from '../../src/utils/extensionScraper';
+import { createFirebaseApiAuthMiddleware } from '../security/authMiddleware';
+import { createRateLimiter } from '../security/rateLimit';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -147,6 +149,28 @@ function verifyExtensionToken(rawToken: string, persisted: PersistedPairingRecor
 
 export function createResearchExtensionRouter(): express.Router {
   const router = express.Router();
+  const apiAuth = createFirebaseApiAuthMiddleware();
+  const adminLimiter = createRateLimiter({
+    keyPrefix: 'ext-admin',
+    windowMs: 60_000,
+    maxRequests: 60,
+  });
+  const ingestLimiter = createRateLimiter({
+    keyPrefix: 'ext-ingest',
+    windowMs: 60_000,
+    maxRequests: 60,
+  });
+
+  router.use('/api/research/extension-pairing', (req, res, next) => {
+    if (req.path === '/verify') {
+      ingestLimiter(req, res, next);
+      return;
+    }
+    apiAuth(req, res, () => adminLimiter(req, res, next));
+  });
+  router.use('/api/research/extension-queue', apiAuth, adminLimiter);
+  router.use('/api/research/extension-ingest', ingestLimiter);
+
   let scrapeQueue: ExtensionScrapeItem[] = loadScrapeQueue();
   let pairingRecord: PersistedPairingRecord | null = loadPairingRecord();
   const sseClients = new Set<express.Response>();

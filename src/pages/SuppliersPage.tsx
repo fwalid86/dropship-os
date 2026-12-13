@@ -17,6 +17,7 @@ import { Supplier } from '../types/domain';
 import { extractUniqueHubCities } from '../utils/hubFilter';
 import { formatDateID, formatIDR } from '../utils/formatters';
 import { formatSupplierStatusLabel } from '../utils/processFlow';
+import { evaluateSupplierReliability } from '../utils/supplierReliability';
 import {
   WhatsAppQuickLaunchContext,
   WhatsAppQuickModal,
@@ -35,6 +36,8 @@ export function SuppliersPage() {
   const suppliers = useAppStore((s) => s.suppliers);
   const products = useAppStore((s) => s.products);
   const orders = useAppStore((s) => s.orders);
+  const purchaseOrders = useAppStore((s) => s.purchaseOrders);
+  const shipments = useAppStore((s) => s.shipments);
   const priceHistory = useAppStore((s) => s.priceHistory);
   const selectedSupplierId = useAppStore((s) => s.selectedSupplierId);
   const setSelectedSupplierId = useAppStore((s) => s.setSelectedSupplierId);
@@ -248,7 +251,26 @@ export function SuppliersPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3.5">
+        <div className="grid grid-cols-1 md:grid-cols-5 gap-3.5">
+          {(() => {
+            const rel = evaluateSupplierReliability({
+              supplier: activeSupplier,
+              purchaseOrders,
+              shipments,
+              orders,
+            });
+            return (
+              <Surface className="p-4 border-blue-500/30 bg-blue-500/5">
+                <div className="text-xs text-slate-400">Skor Keandalan (SLA)</div>
+                <div className="text-xl font-bold font-mono mt-1 text-blue-600 dark:text-blue-400">
+                  Grade {rel.grade} · {rel.score}/100
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  {rel.label} · On-Time {rel.onTimeRatePercent}%
+                </div>
+              </Surface>
+            );
+          })()}
           <Surface className="p-4">
             <div className="text-xs text-slate-400">Rating Mitra</div>
             <div className="text-xl font-bold font-mono mt-1">{activeSupplier.rating.toFixed(1)} / 5.0</div>
@@ -435,6 +457,18 @@ export function SuppliersPage() {
             const skuCount = suppliedProds.length;
             const supProdIds = new Set(suppliedProds.map((p) => p.id));
             const supPriceChanges = priceHistory.filter((ph) => supProdIds.has(ph.productId));
+            const reliability = evaluateSupplierReliability({
+              supplier: sup,
+              purchaseOrders,
+              shipments,
+              orders,
+            });
+            const relColor =
+              reliability.grade === 'S' || reliability.grade === 'A'
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : reliability.grade === 'B'
+                  ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                  : 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300';
             return (
               <Surface key={sup.id} className="p-4 flex flex-col justify-between gap-4">
                 <div className="space-y-2.5">
@@ -451,9 +485,14 @@ export function SuppliersPage() {
                         {sup.code} · {formatSupplierStatusLabel(sup.status)}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1 text-xs font-mono font-semibold text-amber-500">
-                      <Star className="w-3.5 h-3.5 fill-current" />
-                      <span>{sup.rating.toFixed(1)}</span>
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      <span className={`px-2 py-0.5 rounded border text-[10px] font-mono font-bold ${relColor}`}>
+                        Grade {reliability.grade} · {reliability.score}/100
+                      </span>
+                      <div className="flex items-center gap-1 text-xs font-mono font-semibold text-amber-500">
+                        <Star className="w-3 h-3 fill-current" />
+                        <span>{sup.rating.toFixed(1)}</span>
+                      </div>
                     </div>
                   </div>
 
@@ -472,6 +511,9 @@ export function SuppliersPage() {
 
                   <div className="text-[11px] text-slate-500">
                     {sup.categories.join(' · ')}
+                  </div>
+                  <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    On-time {reliability.onTimeRatePercent}% · PO Selesai {reliability.poCompletionRatePercent}%
                   </div>
                   {supPriceChanges.length > 0 && (
                     <div className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
@@ -546,23 +588,38 @@ export function SuppliersPage() {
               <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-400">
                 <th className="py-2 pr-3">Supplier</th>
                 <th className="py-2 px-3">Kota</th>
-                <th className="py-2 px-3 text-right">Proses Rata-rata</th>
-                <th className="py-2 px-3 text-right">Telat</th>
+                <th className="py-2 px-3 text-right">Skor Andal</th>
+                <th className="py-2 px-3 text-right">On-Time</th>
+                <th className="py-2 px-3 text-right">Proses</th>
                 <th className="py-2 px-3 text-right">Rating</th>
                 <th className="py-2 pl-3">Termin Bayar</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-              {bizSuppliers.map((s) => (
-                <tr key={s.id}>
-                  <td className="py-2.5 pr-3 font-semibold">{s.name}</td>
-                  <td className="py-2.5 px-3">{s.city}</td>
-                  <td className="py-2.5 px-3 text-right font-mono">{s.avgProcessingHours} jam</td>
-                  <td className="py-2.5 px-3 text-right font-mono">{s.lateShipmentsCount}x</td>
-                  <td className="py-2.5 px-3 text-right font-mono font-semibold">{s.rating.toFixed(1)}</td>
-                  <td className="py-2.5 pl-3 text-slate-500">{s.paymentTerms}</td>
-                </tr>
-              ))}
+              {bizSuppliers
+                .map((s) => ({
+                  supplier: s,
+                  rel: evaluateSupplierReliability({
+                    supplier: s,
+                    purchaseOrders,
+                    shipments,
+                    orders,
+                  }),
+                }))
+                .sort((a, b) => b.rel.score - a.rel.score)
+                .map(({ supplier: s, rel }) => (
+                  <tr key={s.id}>
+                    <td className="py-2.5 pr-3 font-semibold">{s.name}</td>
+                    <td className="py-2.5 px-3">{s.city}</td>
+                    <td className="py-2.5 px-3 text-right font-mono font-bold text-blue-600 dark:text-blue-400">
+                      {rel.grade} · {rel.score}/100
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono">{rel.onTimeRatePercent}%</td>
+                    <td className="py-2.5 px-3 text-right font-mono">{s.avgProcessingHours} jam</td>
+                    <td className="py-2.5 px-3 text-right font-mono font-semibold">{s.rating.toFixed(1)}</td>
+                    <td className="py-2.5 pl-3 text-slate-500">{s.paymentTerms}</td>
+                  </tr>
+                ))}
             </tbody>
           </table>
         </div>

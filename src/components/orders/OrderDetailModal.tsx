@@ -19,10 +19,17 @@ import {
   Order,
   OrderRajaOngkirCheck,
   RajaOngkirServiceRate,
+  ReturnReasonCategory,
   WaybillTrackingResult,
 } from '../../types/domain';
 import { formatDateID, formatIDR, ORDER_STATUS_META } from '../../utils/formatters';
 import { formatPaymentMethodLabel, formatPaymentStatusLabel } from '../../utils/processFlow';
+import {
+  formatReturnReasonCategoryLabel,
+  formatSettlementStatusLabel,
+  getStockExpiryRemainingMinutes,
+  isSupplierStockConfirmationExpired,
+} from '../../utils/settlementLifecycle';
 import {
   calculateOrderWeightGrams,
   computeSandboxRajaOngkirRates,
@@ -40,6 +47,7 @@ import {
   WhatsAppQuickLaunchContext,
   WhatsAppQuickModal,
 } from '../communication/WhatsAppQuickModal';
+import { apiFetch } from '../../utils/apiAuthFetch';
 import { Button, Modal, OrderStatusText } from '../ui/Primitives';
 
 export function OrderInvoicePreviewModal({
@@ -150,6 +158,7 @@ export function OrderDetailModal() {
   const updateOrderRajaOngkirCheck = useAppStore((s) => s.updateOrderRajaOngkirCheck);
   const syncWaybillTracking = useAppStore((s) => s.syncWaybillTracking);
   const recordOrderRtsReturn = useAppStore((s) => s.recordOrderRtsReturn);
+  const settleOrderPayment = useAppStore((s) => s.settleOrderPayment);
   const markOrderMarketplaceAwbSynced = useAppStore((s) => s.markOrderMarketplaceAwbSynced);
   const activeRole = useAppStore((s) => s.activeRole);
   const pushToast = useAppStore((s) => s.pushToast);
@@ -170,9 +179,12 @@ export function OrderDetailModal() {
   const [waybillResult, setWaybillResult] = useState<WaybillTrackingResult | null>(null);
   const [rtsOpen, setRtsOpen] = useState(false);
   const [rtsOutcome, setRtsOutcome] = useState<'FAILED DELIVERY' | 'RETURNED' | 'REFUNDED'>('RETURNED');
+  const [rtsReasonCategory, setRtsReasonCategory] = useState<ReturnReasonCategory>('BUYER_CANCEL_RTS');
   const [rtsReturnShippingFee, setRtsReturnShippingFee] = useState(18000);
   const [rtsDamagedCogsLoss, setRtsDamagedCogsLoss] = useState(0);
   const [rtsRefundAmount, setRtsRefundAmount] = useState(0);
+  const [rtsClaimAmount, setRtsClaimAmount] = useState(0);
+  const [rtsEvidenceNote, setRtsEvidenceNote] = useState('');
   const [rtsNote, setRtsNote] = useState('');
   const [awbPickupMethod, setAwbPickupMethod] = useState<'PICKUP' | 'DROPOFF'>('PICKUP');
   const [pushingAwb, setPushingAwb] = useState(false);
@@ -182,11 +194,14 @@ export function OrderDetailModal() {
     setOngkirRates([]);
     setWaybillResult(null);
     setRtsOpen(false);
+    setRtsReasonCategory('BUYER_CANCEL_RTS');
     setRtsReturnShippingFee(activeOrder?.shippingFeeCharged || 15000);
     setRtsDamagedCogsLoss(0);
     setRtsRefundAmount(
       activeOrder && activeOrder.paymentMethod !== 'COD' ? activeOrder.totalOrderValue : 0
     );
+    setRtsClaimAmount(0);
+    setRtsEvidenceNote('');
     setRtsNote('');
   }, [activeOrder?.id, activeOrder?.internalNotes]);
 
@@ -228,7 +243,7 @@ export function OrderDetailModal() {
     setCheckingOngkir(true);
     const courierCode = inferCourierCodeFromProvider(activeOrder.shippingProvider);
     try {
-      const resp = await fetch('/api/logistics/rajaongkir/cost', {
+      const resp = await apiFetch('/api/logistics/rajaongkir/cost', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -270,7 +285,7 @@ export function OrderDetailModal() {
     setTrackingWaybill(true);
     const courierCode = inferCourierCodeFromProvider(activeOrder.shippingProvider);
     try {
-      const resp = await fetch('/api/logistics/rajaongkir/waybill', {
+      const resp = await apiFetch('/api/logistics/rajaongkir/waybill', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -414,13 +429,58 @@ export function OrderDetailModal() {
                     {formatPaymentMethodLabel(activeOrder.paymentMethod)} ·{' '}
                     {formatPaymentStatusLabel(activeOrder.paymentStatus)}
                   </span>
+                  {activeOrder.settlementStatus && (
+                    <>
+                      <span className="text-slate-400">·</span>
+                      <span
+                        data-testid="detail-settlement-status"
+                        className={`font-semibold ${
+                          activeOrder.settlementStatus === 'SETTLED'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        {formatSettlementStatusLabel(activeOrder.settlementStatus)}
+                      </span>
+                    </>
+                  )}
                 </div>
                 <div className="text-[11px] text-slate-500">
                   Supplier: {primarySupplier?.name || '-'} ({primarySupplier?.city || '-'})
+                  {activeOrder.returnReasonCategory && (
+                    <span className="ml-2 text-rose-600 dark:text-rose-400 font-medium">
+                      · Alasan Retur: {formatReturnReasonCategoryLabel(activeOrder.returnReasonCategory)}
+                    </span>
+                  )}
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                {(activeOrder.settlementStatus === 'SETTLEMENT_PENDING' ||
+                  activeOrder.settlementStatus === 'IN_TRANSIT') && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="detail-settle-payout-btn"
+                    onClick={() =>
+                      requestConfirm({
+                        title: 'Cairkan Settlement Dana Pesanan',
+                        message: `Konfirmasi pencairan dana ${formatIDR(activeOrder.totalOrderValue)} untuk pesanan ${activeOrder.orderNumber} (${formatPaymentMethodLabel(activeOrder.paymentMethod)})?`,
+                        confirmLabel: 'Ya, Cairkan Dana',
+                        onConfirm: () =>
+                          settleOrderPayment(
+                            activeOrder.id,
+                            `STL-${activeOrder.orderNumber.slice(-5)}`,
+                            activeOrder.totalOrderValue,
+                            'Pencairan settlement dikonfirmasi dari Detail Pesanan'
+                          ),
+                      })
+                    }
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>Cairkan Settlement</span>
+                  </Button>
+                )}
                 <Button
                   size="sm"
                   variant="secondary"
@@ -513,46 +573,54 @@ export function OrderDetailModal() {
             )}
 
             {/* Supplier Stock Check Status Banner if active */}
-            {activeOrder.stockCheckStatus && activeOrder.stockCheckStatus !== 'IDLE' && (
-              <div
-                className={`p-3 rounded-lg border flex flex-wrap items-center justify-between gap-2 ${
-                  activeOrder.stockCheckStatus === 'STOCK_READY'
-                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-                    : activeOrder.stockCheckStatus === 'WAITING_SUPPLIER'
-                      ? 'bg-blue-500/10 border-blue-500/30 text-blue-700 dark:text-blue-300'
-                      : 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
-                }`}
-              >
-                <div>
-                  <div className="font-semibold">
-                    Status Cek Stok WhatsApp Supplier:{' '}
-                    {activeOrder.stockCheckStatus === 'WAITING_SUPPLIER'
-                      ? 'Menunggu Balasan Supplier'
+            {activeOrder.stockCheckStatus && activeOrder.stockCheckStatus !== 'IDLE' && (() => {
+              const stockExpired = isSupplierStockConfirmationExpired(activeOrder);
+              const stockMins = getStockExpiryRemainingMinutes(activeOrder);
+              return (
+                <div
+                  className={`p-3 rounded-lg border flex flex-wrap items-center justify-between gap-2 ${
+                    stockExpired
+                      ? 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
                       : activeOrder.stockCheckStatus === 'STOCK_READY'
-                        ? 'Stok Ready Terkonfirmasi'
-                        : activeOrder.stockCheckStatus === 'STOCK_EMPTY'
-                          ? 'Stok Kosong (PO Ditahan)'
-                          : 'Stok Kurang / Parsial'}
-                  </div>
-                  {activeOrder.stockCheckSummary && (
-                    <div className="text-[11px] opacity-90 mt-0.5">
-                      {activeOrder.stockCheckSummary}
-                    </div>
-                  )}
-                </div>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    const id = activeOrder.id;
-                    setSelectedOrderId(null);
-                    setSelectedProgressOrderId(id);
-                  }}
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+                        : activeOrder.stockCheckStatus === 'WAITING_SUPPLIER'
+                          ? 'bg-blue-500/10 border-blue-500/30 text-blue-700 dark:text-blue-300'
+                          : 'bg-rose-500/10 border-rose-500/30 text-rose-700 dark:text-rose-300'
+                  }`}
                 >
-                  <span>Kelola di Wizard</span>
-                </Button>
-              </div>
-            )}
+                  <div>
+                    <div className="font-semibold">
+                      Status Cek Stok WhatsApp Supplier:{' '}
+                      {stockExpired
+                        ? 'Konfirmasi Stok Kedaluwarsa (> 4 Jam — Cek Ulang)'
+                        : activeOrder.stockCheckStatus === 'WAITING_SUPPLIER'
+                          ? 'Menunggu Balasan Supplier'
+                          : activeOrder.stockCheckStatus === 'STOCK_READY'
+                            ? `Stok Ready Terkonfirmasi${stockMins !== null ? ` (Sisa ${Math.floor(stockMins / 60)}j ${stockMins % 60}m)` : ''}`
+                            : activeOrder.stockCheckStatus === 'STOCK_EMPTY'
+                              ? 'Stok Kosong (PO Ditahan)'
+                              : 'Stok Kurang / Parsial'}
+                    </div>
+                    {activeOrder.stockCheckSummary && (
+                      <div className="text-[11px] opacity-90 mt-0.5">
+                        {activeOrder.stockCheckSummary}
+                      </div>
+                    )}
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      const id = activeOrder.id;
+                      setSelectedOrderId(null);
+                      setSelectedProgressOrderId(id);
+                    }}
+                  >
+                    <span>Kelola di Wizard</span>
+                  </Button>
+                </div>
+              );
+            })()}
 
             {/* Customer & Financial Grid */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -894,7 +962,7 @@ export function OrderDetailModal() {
                     </div>
                   </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
                   <div>
                     <label className="block text-[11px] font-medium mb-1">Status Akhir RTS</label>
                     <select
@@ -909,6 +977,22 @@ export function OrderDetailModal() {
                       <option value="FAILED DELIVERY">Gagal Kirim (RTS)</option>
                       <option value="RETURNED">Paket Diretur</option>
                       <option value="REFUNDED">Refund Pembeli</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium mb-1">Jalur Penyebab Retur</label>
+                    <select
+                      value={rtsReasonCategory}
+                      onChange={(e) =>
+                        setRtsReasonCategory(e.target.value as ReturnReasonCategory)
+                      }
+                      data-testid="rts-reason-category-select"
+                      className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                    >
+                      <option value="BUYER_CANCEL_RTS">Pembeli Tolak / Alamat Gagal (RTS)</option>
+                      <option value="SUPPLIER_ERROR">Kesalahan Kirim / Varian Supplier</option>
+                      <option value="COURIER_DAMAGE_LOST">Rusak / Hilang di Ekspedisi</option>
+                      <option value="PRODUCT_DEFECT">Produk Cacat Produksi</option>
                     </select>
                   </div>
                   <div>
@@ -942,6 +1026,34 @@ export function OrderDetailModal() {
                     />
                   </div>
                 </div>
+                {(rtsReasonCategory === 'SUPPLIER_ERROR' ||
+                  rtsReasonCategory === 'COURIER_DAMAGE_LOST' ||
+                  rtsReasonCategory === 'PRODUCT_DEFECT') && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="block text-[11px] font-medium mb-1">
+                        Nilai Klaim ke {rtsReasonCategory === 'COURIER_DAMAGE_LOST' ? 'Ekspedisi' : 'Supplier'} (IDR)
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={rtsClaimAmount}
+                        onChange={(e) => setRtsClaimAmount(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-full px-2.5 py-1.5 rounded-lg font-mono bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium mb-1">Bukti Unboxing / Resi Klaim</label>
+                      <input
+                        type="text"
+                        value={rtsEvidenceNote}
+                        onChange={(e) => setRtsEvidenceNote(e.target.value)}
+                        placeholder="Link video unboxing / nomor tiket klaim kurir..."
+                        className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                      />
+                    </div>
+                  </div>
+                )}
                 <div className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="text"
@@ -957,16 +1069,19 @@ export function OrderDetailModal() {
                     onClick={() => {
                       const payload = {
                         outcome: rtsOutcome,
+                        reasonCategory: rtsReasonCategory,
                         returnShippingFee: rtsReturnShippingFee,
                         damagedCogsLoss: rtsDamagedCogsLoss,
                         refundAmount: rtsRefundAmount,
+                        claimAmount: rtsClaimAmount,
+                        evidenceRef: rtsEvidenceNote,
                         note: rtsNote,
                       };
                       const totalLoss =
                         payload.returnShippingFee + payload.damagedCogsLoss + payload.refundAmount;
                       requestConfirm({
                         title: 'Catat Beban RTS ke Laba Rugi',
-                        message: `Catat beban RTS/retur sebesar ${formatIDR(totalLoss)} dan ubah status pesanan ${activeOrder.orderNumber} ke ${ORDER_STATUS_META[payload.outcome].label}?`,
+                        message: `Catat beban RTS/retur (${formatReturnReasonCategoryLabel(payload.reasonCategory)}) sebesar ${formatIDR(totalLoss)} dan ubah status pesanan ${activeOrder.orderNumber} ke ${ORDER_STATUS_META[payload.outcome].label}?`,
                         confirmLabel: 'Ya, Catat Beban RTS',
                         danger: true,
                         onConfirm: () => {

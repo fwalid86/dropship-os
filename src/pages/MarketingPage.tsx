@@ -16,6 +16,7 @@ import {
 import { useAppStore } from '../stores/useAppStore';
 import { requestConfirm } from '../stores/useConfirmStore';
 import type { Campaign, ContentCalendarItem, SocialPublishPlatform } from '../types/domain';
+import { apiFetch } from '../utils/apiAuthFetch';
 import { parseAiJsonResponse } from '../utils/aiApiClient';
 import { formatDateID, formatIDR, formatPercent } from '../utils/formatters';
 import {
@@ -151,7 +152,7 @@ export function MarketingPage() {
     setGenLoading(true);
     setGenError(null);
     try {
-      const res = await fetch('/api/ai/marketing', {
+      const res = await apiFetch('/api/ai/marketing', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

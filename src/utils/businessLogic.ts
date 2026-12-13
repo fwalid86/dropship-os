@@ -321,9 +321,14 @@ export function calculateDashboardMetrics(
   const averageOrderValue = validOrders.length > 0 ? totalOrderValue / validOrders.length : 0;
   const profitMarginPercent = recognizedRevenue > 0 ? (netProfit / recognizedRevenue) * 100 : 0;
 
-  // Accounts receivable: valid orders where payment is not yet PAID or escrow not settled
+  // Accounts receivable: valid orders where payment is not yet PAID or escrow/COD settlement not settled
   const accountsReceivable = validOrders
-    .filter((o) => o.paymentStatus !== 'PAID')
+    .filter(
+      (o) =>
+        o.paymentStatus !== 'PAID' ||
+        o.settlementStatus === 'SETTLEMENT_PENDING' ||
+        o.settlementStatus === 'IN_TRANSIT'
+    )
     .reduce((sum, o) => sum + o.totalOrderValue, 0);
 
   // Accounts payable: unpaid Purchase Orders

@@ -25,6 +25,7 @@ import {
   sanitizeExternalHttpUrl,
 } from '../../utils/gosomMapsImporter';
 import { Button, Modal } from '../ui/Primitives';
+import { apiFetch } from '../../utils/apiAuthFetch';
 
 interface GosomMapsScraperModalProps {
   open: boolean;
@@ -142,7 +143,7 @@ export function GosomMapsScraperModal({
     setStatusLoading(true);
     setLiveError(null);
     try {
-      const resp = await fetch('/api/sourcing/gmaps-scraper/status');
+      const resp = await apiFetch('/api/sourcing/gmaps-scraper/status');
       const data = (await resp.json()) as ScraperServerStatus;
       setServerStatus(data);
       if (data.configured && data.reachable) {
@@ -161,7 +162,7 @@ export function GosomMapsScraperModal({
     setJobsLoading(true);
     setLiveError(null);
     try {
-      const resp = await fetch('/api/sourcing/gmaps-scraper/jobs');
+      const resp = await apiFetch('/api/sourcing/gmaps-scraper/jobs');
       const data = await resp.json();
       if (!resp.ok) {
         throw new Error(data.message || 'Gagal memuat daftar job scraper.');
@@ -222,7 +223,7 @@ export function GosomMapsScraperModal({
     setLiveError(null);
     setLiveSuccess(null);
     try {
-      const resp = await fetch('/api/sourcing/gmaps-scraper/jobs', {
+      const resp = await apiFetch('/api/sourcing/gmaps-scraper/jobs', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -255,7 +256,7 @@ export function GosomMapsScraperModal({
     setLiveError(null);
     setLiveSuccess(null);
     try {
-      const resp = await fetch(
+      const resp = await apiFetch(
         `/api/sourcing/gmaps-scraper/jobs/${encodeURIComponent(jobId)}?download=1`
       );
       const data = await resp.json();

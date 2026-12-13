@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { AlertTriangle, Bot, Check, CheckCircle2, Copy, Send, ShieldAlert } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { AiChatMessage } from '../types/domain';
+import { apiFetch } from '../utils/apiAuthFetch';
 import { parseAiJsonResponse } from '../utils/aiApiClient';
 import { buildEnrichedAssistantContext } from '../utils/assistantContext';
 import { calculateDashboardMetrics, calculateUnitEconomics } from '../utils/businessLogic';
@@ -159,7 +160,7 @@ export function AssistantPage() {
         })),
       };
 
-      const res = await fetch('/api/ai/chat', {
+      const res = await apiFetch('/api/ai/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

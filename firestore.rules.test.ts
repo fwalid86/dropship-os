@@ -38,6 +38,12 @@ test('Firestore rules enforce Eight Pillars static security invariants', () => {
 
   // Terminal state lock on Orders (no reverting COMPLETED/CANCELLED/REFUNDED back to NEW)
   assert.match(rules, /isTerminalOrderStatus/);
+
+  // Blueprint V2: Immutable append-only auditLogs & approvalRequests RBAC
+  assert.match(rules, /match\s+\/auditLogs\/\{logId\}[\s\S]*allow\s+update,\s*delete:\s*if\s+false;/);
+  assert.match(rules, /match\s+\/approvalRequests\/\{reqId\}[\s\S]*canResolveApproval\(\)/);
+  assert.match(rules, /productResearches/);
+  assert.match(rules, /outboxQueue/);
 });
 
 test('Firestore rules reject Dirty Dozen anti-patterns', () => {

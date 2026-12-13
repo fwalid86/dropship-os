@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { requestConfirm } from '../stores/useConfirmStore';
+import { apiFetch } from '../utils/apiAuthFetch';
 import { parseAiJsonResponse } from '../utils/aiApiClient';
 import {
   ChannelType,
@@ -39,6 +40,7 @@ import {
   ProductResearchItem,
   ProductResearchStage,
   ResearchSupplierQuote,
+  SampleTestVerdict,
   SupplierCandidate,
   SupplierSourcingSource,
   SupplierSourcingStage,
@@ -132,6 +134,7 @@ export function ResearchPage() {
   const extensionScrapes = useAppStore((s) => s.extensionScrapes) || [];
   const addProductResearch = useAppStore((s) => s.addProductResearch);
   const updateProductResearch = useAppStore((s) => s.updateProductResearch);
+  const updateResearchSampleTest = useAppStore((s) => s.updateResearchSampleTest);
   const deleteProductResearch = useAppStore((s) => s.deleteProductResearch);
   const setProductResearchAiAnalysis = useAppStore((s) => s.setProductResearchAiAnalysis);
   const addSupplierCandidate = useAppStore((s) => s.addSupplierCandidate);
@@ -211,6 +214,25 @@ export function ResearchPage() {
   const [quoteShipping, setQuoteShipping] = useState(11000);
   const [quoteLeadHours, setQuoteLeadHours] = useState(18);
   const [quoteNotes, setQuoteNotes] = useState('');
+
+  // Sample Testing Gate form inside detail modal
+  const [samplePackaging, setSamplePackaging] = useState(4);
+  const [samplePhotoMatch, setSamplePhotoMatch] = useState(4);
+  const [sampleSpeedHours, setSampleSpeedHours] = useState(24);
+  const [sampleDefect, setSampleDefect] = useState(false);
+  const [sampleVerdict, setSampleVerdict] = useState<SampleTestVerdict>('LOLOS_UJI');
+  const [sampleNotes, setSampleNotes] = useState('');
+
+  const openResearchDetailModal = (item: ProductResearchItem) => {
+    setDetailResearchId(item.id);
+    const log = item.sampleTestLog;
+    setSamplePackaging(log?.packagingScore ?? 4);
+    setSamplePhotoMatch(log?.photoMatchScore ?? 4);
+    setSampleSpeedHours(log?.shippingSpeedHours ?? 24);
+    setSampleDefect(log?.defectFound ?? false);
+    setSampleVerdict(log?.verdict ?? 'LOLOS_UJI');
+    setSampleNotes(log?.notes ?? '');
+  };
 
   // Supplier Candidate Modal states
   const [supplierModalOpen, setSupplierModalOpen] = useState(false);
@@ -673,7 +695,7 @@ export function ResearchPage() {
     setAiErrorText(null);
     const evalRes = researchEvaluations.get(item.id);
     try {
-      const resp = await fetch('/api/ai/research', {
+      const resp = await apiFetch('/api/ai/research', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -734,7 +756,7 @@ export function ResearchPage() {
     setTrendLoading(true);
     setTrendError(null);
     try {
-      const resp = await fetch('/api/ai/research-trends', {
+      const resp = await apiFetch('/api/ai/research-trends', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1314,6 +1336,22 @@ export function ResearchPage() {
                           </p>
                         )}
 
+                        {item.sampleTestLog && (
+                          <div
+                            className={`text-[11px] font-medium ${
+                              item.sampleTestLog.verdict === 'LOLOS_UJI'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : item.sampleTestLog.verdict === 'DITOLAK'
+                                  ? 'text-rose-500'
+                                  : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            Uji Sample: {item.sampleTestLog.verdict} · Kemasan{' '}
+                            {item.sampleTestLog.packagingScore}/5 · Foto{' '}
+                            {item.sampleTestLog.photoMatchScore}/5
+                          </div>
+                        )}
+
                         {item.aiAnalysis && (
                           <div className="p-2.5 rounded-lg bg-blue-500/5 border border-blue-500/20 text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
                             <div className="font-semibold text-blue-600 dark:text-blue-400 flex items-center gap-1">
@@ -1350,9 +1388,9 @@ export function ResearchPage() {
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => setDetailResearchId(item.id)}
+                          onClick={() => openResearchDetailModal(item)}
                         >
-                          Detail & Bandingkan ({item.supplierQuotes.length})
+                          Detail & Uji Sample ({item.supplierQuotes.length})
                         </Button>
                       </div>
 
@@ -1381,12 +1419,27 @@ export function ResearchPage() {
                             <Button
                               size="sm"
                               onClick={() => {
+                                const needsRiskGate =
+                                  evalRes.verdict === 'RISIKO_TINGGI' ||
+                                  item.sampleTestLog?.verdict === 'DITOLAK';
                                 requestConfirm({
-                                  title: 'Promosikan ke Katalog Produk Aktif?',
-                                  message: `Produk "${item.name}" dengan target harga jual ${formatIDR(item.targetSellingPrice)} akan dibuat di Produk & Harga beserta link supplier terpilih.`,
-                                  confirmLabel: 'Promosikan Sekarang',
+                                  title: needsRiskGate
+                                    ? 'Peringatan Gate Risiko / Sample!'
+                                    : 'Promosikan ke Katalog Produk Aktif?',
+                                  message: needsRiskGate
+                                    ? `Produk "${item.name}" berstatus ${evalRes.verdictLabel}${item.sampleTestLog?.verdict === 'DITOLAK' ? ' & Uji Sample DITOLAK' : ''}. ${perms.canApproveHighRiskActions ? 'Sebagai Owner/Finance Anda dapat memaksa override ke katalog atau menolaknya.' : 'Pengajuan ini akan masuk ke antrean Approval Gate Owner/Finance.'}`
+                                    : `Produk "${item.name}" dengan target harga jual ${formatIDR(item.targetSellingPrice)} akan dibuat di Produk & Harga beserta link supplier terpilih.`,
+                                  confirmLabel: needsRiskGate
+                                    ? perms.canApproveHighRiskActions
+                                      ? 'Override & Promosikan'
+                                      : 'Ajukan Persetujuan'
+                                    : 'Promosikan Sekarang',
+                                  danger: needsRiskGate,
                                   onConfirm: () => {
-                                    promoteResearchToCatalog(item.id);
+                                    promoteResearchToCatalog(item.id, {
+                                      forceHighRiskOverride:
+                                        needsRiskGate && perms.canApproveHighRiskActions,
+                                    });
                                   },
                                 });
                               }}
@@ -2634,6 +2687,122 @@ export function ResearchPage() {
                         </div>
                       </div>
                     )}
+                  </div>
+
+                  {/* Sample Testing Gate Panel */}
+                  <div className="space-y-3 pt-3 border-t border-slate-200 dark:border-slate-800 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          Uji Sample Fisik (Sample Testing Gate)
+                        </h4>
+                        <p className="text-[11px] text-slate-500">
+                          Catat skor kemasan, kesesuaian foto, kecepatan kirim, &amp; cacat fisik sebelum scale ke katalog aktif.
+                        </p>
+                      </div>
+                      {detailResearch.sampleTestLog && (
+                        <span
+                          className={`px-2 py-0.5 rounded font-semibold ${
+                            detailResearch.sampleTestLog.verdict === 'LOLOS_UJI'
+                              ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                              : detailResearch.sampleTestLog.verdict === 'DITOLAK'
+                                ? 'bg-rose-500/10 text-rose-500'
+                                : 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          Status: {detailResearch.sampleTestLog.verdict}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">
+                          Skor Kemasan (1–5)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={5}
+                          value={samplePackaging}
+                          onChange={(e) => setSamplePackaging(Math.min(5, Math.max(1, Number(e.target.value) || 1)))}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">
+                          Kesesuaian Foto (1–5)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={5}
+                          value={samplePhotoMatch}
+                          onChange={(e) => setSamplePhotoMatch(Math.min(5, Math.max(1, Number(e.target.value) || 1)))}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">
+                          Waktu Kirim Sample (jam)
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={sampleSpeedHours}
+                          onChange={(e) => setSampleSpeedHours(Math.max(1, Number(e.target.value) || 1))}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] text-slate-500 mb-1">Keputusan Uji</label>
+                        <select
+                          value={sampleVerdict}
+                          onChange={(e) => setSampleVerdict(e.target.value as SampleTestVerdict)}
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                        >
+                          <option value="BELUM_DIUJI">Belum Diuji</option>
+                          <option value="LOLOS_UJI">Lolos Uji</option>
+                          <option value="REVISI">Perlu Revisi Supplier</option>
+                          <option value="DITOLAK">Ditolak (Tidak Layak)</option>
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                      <label className="inline-flex items-center gap-2 cursor-pointer shrink-0">
+                        <input
+                          type="checkbox"
+                          checked={sampleDefect}
+                          onChange={(e) => setSampleDefect(e.target.checked)}
+                          className="rounded border-slate-300"
+                        />
+                        <span>Ditemukan Cacat Fisik</span>
+                      </label>
+                      <input
+                        type="text"
+                        value={sampleNotes}
+                        onChange={(e) => setSampleNotes(e.target.value)}
+                        placeholder="Catatan uji sample (misal: bubble wrap aman, warna akurat...)"
+                        className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                      />
+                      <Button
+                        size="sm"
+                        disabled={!perms.canEditProductsAndPricing}
+                        onClick={() =>
+                          updateResearchSampleTest(detailResearch.id, {
+                            packagingScore: samplePackaging,
+                            photoMatchScore: samplePhotoMatch,
+                            shippingSpeedHours: sampleSpeedHours,
+                            defectFound: sampleDefect,
+                            verdict: sampleVerdict,
+                            notes: sampleNotes.trim(),
+                          })
+                        }
+                      >
+                        Simpan Uji Sample
+                      </Button>
+                    </div>
                   </div>
                 </>
               );

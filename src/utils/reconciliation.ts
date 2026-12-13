@@ -103,7 +103,10 @@ export function matchBankMutationsToOrders(
     (o) =>
       o.fulfillmentStatus !== 'CANCELLED' &&
       o.fulfillmentStatus !== 'REFUNDED' &&
-      (o.paymentStatus !== 'PAID' || o.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN')
+      (o.paymentStatus !== 'PAID' ||
+        o.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' ||
+        o.settlementStatus === 'SETTLEMENT_PENDING' ||
+        o.settlementStatus === 'IN_TRANSIT')
   );
 
   const usedOrderIds = new Set<string>();

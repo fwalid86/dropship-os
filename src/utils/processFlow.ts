@@ -78,6 +78,12 @@ export function formatPoStatusLabel(status: PurchaseOrder['status']): string {
       return 'Sudah Dikirim';
     case 'COMPLETED':
       return 'Selesai';
+    case 'REJECTED_BY_SUPPLIER':
+      return 'Ditolak Supplier';
+    case 'PRICE_CHANGED':
+      return 'Harga Berubah';
+    case 'DELAYED':
+      return 'Terlambat (Overdue SLA)';
     default:
       return status;
   }

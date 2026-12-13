@@ -95,7 +95,24 @@
         "businessId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "entityType": {
           "type": "string",
-          "enum": ["product", "supplier", "customer", "purchaseOrder", "shipment", "transaction", "webhook", "bucket"]
+          "enum": [
+            "product",
+            "supplier",
+            "customer",
+            "purchaseOrder",
+            "shipment",
+            "transaction",
+            "webhook",
+            "bucket",
+            "productResearch",
+            "supplierCandidate",
+            "marketplaceSettlement",
+            "marketplaceSkuMapping",
+            "marketplaceOrderQueue",
+            "outbox",
+            "approval",
+            "auditLog"
+          ]
         },
         "payloadJson": { "type": "string", "maxLength": 450000 },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -151,6 +168,38 @@
     "/workspaces/{workspaceId}/buckets/{bucketId}": {
       "schema": "CatalogSupplierEntity",
       "description": "Bounded configuration & operational module state buckets (businesses, channels, campaigns, inbox, team, automation)."
+    },
+    "/workspaces/{workspaceId}/productResearches/{researchId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Per-entity product research pipeline records under the workspace."
+    },
+    "/workspaces/{workspaceId}/supplierCandidates/{candidateId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Per-entity supplier sourcing candidates under the workspace."
+    },
+    "/workspaces/{workspaceId}/marketplaceSettlements/{settlementId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Per-entity marketplace escrow/settlement records under the workspace."
+    },
+    "/workspaces/{workspaceId}/marketplaceSkuMappings/{mappingId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Per-entity marketplace SKU mappings under the workspace."
+    },
+    "/workspaces/{workspaceId}/marketplaceOrderQueue/{queueId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Per-entity marketplace order review queue items under the workspace."
+    },
+    "/workspaces/{workspaceId}/outboxQueue/{outboxId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Idempotent outbound WhatsApp/notification outbox queue items under the workspace."
+    },
+    "/workspaces/{workspaceId}/approvalRequests/{reqId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Approval gate requests for high-risk refunds, high-risk COD release, low-margin overrides, or high-risk research promotion."
+    },
+    "/workspaces/{workspaceId}/auditLogs/{logId}": {
+      "schema": "CatalogSupplierEntity",
+      "description": "Immutable append-only operational & financial audit log entries."
     }
   }
 }

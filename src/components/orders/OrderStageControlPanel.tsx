@@ -60,6 +60,11 @@ import {
   evaluateOrderMarginSafety,
   SAFE_NET_MARGIN_PERCENT,
 } from '../../utils/verificationChecklist';
+import {
+  getStockExpiryRemainingMinutes,
+  isSupplierStockConfirmationExpired,
+} from '../../utils/settlementLifecycle';
+import { apiFetch } from '../../utils/apiAuthFetch';
 import { Button } from '../ui/Primitives';
 import { WhatsAppQuickLaunchContext } from '../communication/WhatsAppQuickModal';
 import { StageLifecycleActionBar } from './StageLifecycleActionBar';
@@ -99,6 +104,7 @@ export function OrderStageControlPanel({
   const executeVerificationProcess = useAppStore((s) => s.executeVerificationProcess);
   const updateOrderLogistics = useAppStore((s) => s.updateOrderLogistics);
   const updateOrderPaymentValidation = useAppStore((s) => s.updateOrderPaymentValidation);
+  const settleOrderPayment = useAppStore((s) => s.settleOrderPayment);
   const updatePurchaseOrderStatus = useAppStore((s) => s.updatePurchaseOrderStatus);
   const confirmCustomerPaymentClaim = useAppStore((s) => s.confirmCustomerPaymentClaim);
   const confirmOrderInvoiceSent = useAppStore((s) => s.confirmOrderInvoiceSent);
@@ -303,7 +309,7 @@ export function OrderStageControlPanel({
     setCheckingOngkir(true);
     const courierCode = inferCourierCodeFromProvider(order.shippingProvider);
     try {
-      const resp = await fetch('/api/logistics/rajaongkir/cost', {
+      const resp = await apiFetch('/api/logistics/rajaongkir/cost', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1507,11 +1513,28 @@ export function OrderStageControlPanel({
               </div>
             )}
 
-            {stockStatus === 'STOCK_READY' && step.status === 'done' && (
-              <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-700 dark:text-emerald-300">
-                Konfirmasi READY diterima dari supplier ({order.stockCheckAvailableQty ?? 'stok cukup'} unit). Langkah verifikasi stok sudah terpenuhi.
-              </div>
-            )}
+            {(() => {
+              const stockExpired = isSupplierStockConfirmationExpired(order);
+              const stockRemainingMins = getStockExpiryRemainingMinutes(order);
+              if (stockExpired) {
+                return (
+                  <div className="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-700 dark:text-rose-300">
+                    Konfirmasi stok supplier sudah kedaluwarsa (&gt; 4 jam). Mohon tanya ulang ketersediaan stok supplier via WhatsApp sebelum PO dibuat.
+                  </div>
+                );
+              }
+              if (stockStatus === 'STOCK_READY' && step.status === 'done') {
+                return (
+                  <div className="p-2.5 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-[11px] text-emerald-700 dark:text-emerald-300">
+                    Konfirmasi READY diterima dari supplier ({order.stockCheckAvailableQty ?? 'stok cukup'} unit). Langkah verifikasi stok sudah terpenuhi
+                    {stockRemainingMins !== null
+                      ? ` (berlaku ${Math.floor(stockRemainingMins / 60)}j ${stockRemainingMins % 60}m lagi).`
+                      : '.'}
+                  </div>
+                );
+              }
+              return null;
+            })()}
 
             <div className="flex flex-wrap items-center gap-2">
               {step.status !== 'done' &&
@@ -2264,7 +2287,10 @@ export function OrderStageControlPanel({
       }
 
       case 'SETTLE_PAYMENT': {
-        const needsBuyerSettle = order.paymentStatus !== 'PAID';
+        const needsBuyerSettle =
+          order.settlementStatus
+            ? order.settlementStatus !== 'SETTLED'
+            : order.paymentStatus !== 'PAID';
         const needsPoSettle = Boolean(linkedPo && !linkedPo.isPaid);
         const showInvoiceButton =
           step.ownerStage === 'DELIVERED' || step.ownerStage === 'COMPLETED';
@@ -2280,19 +2306,26 @@ export function OrderStageControlPanel({
                 onClick={() =>
                   requestConfirm({
                     title: 'Tandai Dana Pembeli Lunas (Selesai)',
-                    message: `Tandai pembayaran pesanan ${order.orderNumber} (${formatIDR(order.totalOrderValue)}) telah lunas / settled dan selesaikan bagian ini?`,
-                    confirmLabel: 'Ya, Tandai Lunas',
-                    onConfirm: () =>
+                    message: `Tandai dana pesanan ${order.orderNumber} (${formatIDR(order.totalOrderValue)}) sudah cair/settled ke rekening toko dan catat ke buku kas?`,
+                    confirmLabel: 'Ya, Cairkan & Tandai Lunas',
+                    onConfirm: () => {
+                      settleOrderPayment(
+                        order.id,
+                        order.paymentReference || `STL-${order.orderNumber.slice(-5)}`,
+                        order.totalOrderValue,
+                        'Pelunasan / pencairan settlement dana pesanan dikonfirmasi via Wizard'
+                      );
                       updateOrderPaymentValidation(order.id, {
                         paymentStatus: 'PAID',
                         markPaymentCheckDone: true,
                         note: 'Pelunasan / settlement dana pesanan dikonfirmasi',
-                      }),
+                      });
+                    },
                   })
                 }
               >
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                <span>Tandai Dana Pembeli Lunas (Selesai)</span>
+                <span>Cairkan Settlement &amp; Tandai Lunas</span>
               </Button>
             )}
             {linkedPo && needsPoSettle && (

@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { useAppStore } from '../../stores/useAppStore';
+import { apiFetch } from '../../utils/apiAuthFetch';
 import { parseExtensionScrapeBatch } from '../../utils/extensionScraper';
 
 export function ExtensionBridgeListener() {
@@ -10,7 +11,7 @@ export function ExtensionBridgeListener() {
   useEffect(() => {
     let active = true;
 
-    fetch(`/api/research/extension-queue?businessId=${encodeURIComponent(activeBusinessId)}`)
+    apiFetch(`/api/research/extension-queue?businessId=${encodeURIComponent(activeBusinessId)}`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data || !Array.isArray(data.items) || data.items.length === 0) return;

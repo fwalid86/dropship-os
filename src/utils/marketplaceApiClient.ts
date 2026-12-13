@@ -4,6 +4,7 @@ import type {
   MarketplaceProviderId,
   MarketplaceSettlementRecord,
 } from '../types/domain';
+import { apiFetch } from './apiAuthFetch';
 
 export interface PullOrdersApiResponse {
   ok: boolean;
@@ -56,7 +57,7 @@ export interface FetchSettlementsApiResponse {
 }
 
 export async function fetchMarketplaceStatuses(): Promise<MarketplaceConnectionSummary[]> {
-  const res = await fetch('/api/marketplace/status', { credentials: 'include' });
+  const res = await apiFetch('/api/marketplace/status', { credentials: 'include' });
   if (!res.ok) throw new Error('Gagal memuat status integrasi marketplace');
   const json = (await res.json()) as { connections?: MarketplaceConnectionSummary[] };
   return json.connections || [];
@@ -65,7 +66,7 @@ export async function fetchMarketplaceStatuses(): Promise<MarketplaceConnectionS
 export async function requestMarketplaceAuthUrl(
   provider: MarketplaceProviderId
 ): Promise<{ authUrl: string; mode: 'LIVE' | 'SANDBOX'; callbackUrl: string }> {
-  const res = await fetch(`/api/marketplace/${provider}/auth-url`, {
+  const res = await apiFetch(`/api/marketplace/${provider}/auth-url`, {
     credentials: 'include',
   });
   const json = (await res.json()) as {
@@ -88,7 +89,7 @@ export async function requestMarketplaceAuthUrl(
 export async function connectMarketplaceDirect(
   provider: MarketplaceProviderId
 ): Promise<{ ok: boolean; detail: string; mode?: 'LIVE' | 'SANDBOX' }> {
-  const res = await fetch(`/api/marketplace/${provider}/connect-direct`, {
+  const res = await apiFetch(`/api/marketplace/${provider}/connect-direct`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -108,7 +109,7 @@ export async function connectMarketplaceDirect(
 export async function disconnectMarketplaceProvider(
   provider: MarketplaceProviderId
 ): Promise<{ ok: boolean; detail: string }> {
-  const res = await fetch(`/api/marketplace/${provider}/disconnect`, {
+  const res = await apiFetch(`/api/marketplace/${provider}/disconnect`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -123,7 +124,7 @@ export async function disconnectMarketplaceProvider(
 export async function pullMarketplaceOrders(
   provider: MarketplaceProviderId
 ): Promise<PullOrdersApiResponse> {
-  const res = await fetch(`/api/marketplace/${provider}/orders/pull`, {
+  const res = await apiFetch(`/api/marketplace/${provider}/orders/pull`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -142,7 +143,7 @@ export async function pushMarketplaceAwb(params: {
   courier: string;
   pickupMethod: 'PICKUP' | 'DROPOFF';
 }): Promise<PushAwbApiResponse> {
-  const res = await fetch(`/api/marketplace/${params.provider}/fulfillment/push-awb`, {
+  const res = await apiFetch(`/api/marketplace/${params.provider}/fulfillment/push-awb`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -164,7 +165,7 @@ export async function syncMarketplaceInventory(
   provider: MarketplaceProviderId,
   items: SyncInventoryItemPayload[]
 ): Promise<SyncInventoryApiResponse> {
-  const res = await fetch(`/api/marketplace/${provider}/inventory/sync`, {
+  const res = await apiFetch(`/api/marketplace/${provider}/inventory/sync`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -180,7 +181,7 @@ export async function syncMarketplaceInventory(
 export async function fetchMarketplaceSettlements(
   provider: MarketplaceProviderId
 ): Promise<FetchSettlementsApiResponse> {
-  const res = await fetch(`/api/marketplace/${provider}/finance/settlements`, {
+  const res = await apiFetch(`/api/marketplace/${provider}/finance/settlements`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
@@ -196,7 +197,7 @@ export async function triggerSandboxMarketplaceWebhook(
   provider: MarketplaceProviderId,
   matchedSku: boolean
 ): Promise<{ ok: boolean; externalOrderId?: string; detail?: string }> {
-  const res = await fetch(`/api/marketplace/${provider}/sandbox/trigger-webhook`, {
+  const res = await apiFetch(`/api/marketplace/${provider}/sandbox/trigger-webhook`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': 'application/json' },

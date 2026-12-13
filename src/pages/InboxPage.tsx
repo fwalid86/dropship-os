@@ -36,6 +36,7 @@ import {
 } from '../types/domain';
 import { OrderInvoicePreviewModal } from '../components/orders/OrderDetailModal';
 import { FormattedAiText } from '../components/common/FormattedAiText';
+import { apiFetch } from '../utils/apiAuthFetch';
 import {
   DEFAULT_AI_CHAT_AGENT_CONFIG,
   isConversationAiActive,
@@ -59,6 +60,7 @@ import {
   formatWaIntentLabel,
 } from '../utils/processFlow';
 import { getRolePermissions } from '../utils/rbac';
+import { buildSlaWatchAlerts } from '../utils/outboxEngine';
 import { ForwardMessageModal } from '../components/communication/ForwardMessageModal';
 import { Button, Modal, Surface } from '../components/ui/Primitives';
 
@@ -158,6 +160,10 @@ export function InboxPage() {
   const setActivePage = useAppStore((s) => s.setActivePage);
   const pushToast = useAppStore((s) => s.pushToast);
   const activeRole = useAppStore((s) => s.activeRole);
+  const outboxQueue = useAppStore((s) => s.outboxQueue) || [];
+  const processOutboxQueue = useAppStore((s) => s.processOutboxQueue);
+  const retryOutboxItem = useAppStore((s) => s.retryOutboxItem);
+  const runSlaWatcherSweep = useAppStore((s) => s.runSlaWatcherSweep);
 
   const perms = getRolePermissions(activeRole);
   const activeBiz = businesses.find((b) => b.id === activeBusinessId) || businesses[0];
@@ -198,8 +204,16 @@ export function InboxPage() {
     () => aiAgentLogs.filter((l) => l.businessId === activeBusinessId),
     [aiAgentLogs, activeBusinessId]
   );
+  const bizOutbox = useMemo(
+    () => outboxQueue.filter((item) => item.businessId === activeBusinessId),
+    [outboxQueue, activeBusinessId]
+  );
+  const slaPreviewAlerts = useMemo(
+    () => buildSlaWatchAlerts({ orders: bizOrders, purchaseOrders: bizPos }),
+    [bizOrders, bizPos]
+  );
 
-  const [tab, setTab] = useState<'inbox' | 'ai-logs' | 'logs' | 'gateway'>('inbox');
+  const [tab, setTab] = useState<'inbox' | 'ai-logs' | 'logs' | 'outbox' | 'gateway'>('inbox');
   const [partyFilter, setPartyFilter] = useState<'ALL' | CommunicationPartyType>('ALL');
   const [channelFilter, setChannelFilter] = useState('ALL');
   const [replyText, setReplyText] = useState('');
@@ -277,7 +291,7 @@ export function InboxPage() {
 
   const loadGatewayStatus = async () => {
     try {
-      const resp = await fetch('/api/communication/status');
+      const resp = await apiFetch('/api/communication/status');
       if (resp.ok) {
         const json = (await resp.json()) as GatewayRuntimeStatus;
         setRuntimeStatus(json);
@@ -294,7 +308,7 @@ export function InboxPage() {
   const handleTestConnection = async (providerId: WhatsAppProviderId) => {
     setCheckingConn(true);
     try {
-      const resp = await fetch('/api/communication/test-connection', {
+      const resp = await apiFetch('/api/communication/test-connection', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ provider: providerId }),
@@ -416,7 +430,7 @@ export function InboxPage() {
 
     if (!payload) return;
     try {
-      const resp = await fetch('/api/webhooks/openwa', {
+      const resp = await apiFetch('/api/webhooks/openwa', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -715,6 +729,11 @@ export function InboxPage() {
                 ['inbox', `Kotak Masuk (${bizConvs.length})`, MessageSquare],
                 ['ai-logs', `Log Agen AI (${bizAiLogs.length})`, Bot],
                 ['logs', `Log Kirim (${bizLogs.length})`, Activity],
+                [
+                  'outbox',
+                  `Outbox & SLA (${bizOutbox.filter((o) => o.status !== 'SENT').length + slaPreviewAlerts.length})`,
+                  Clock,
+                ],
                 ['gateway', 'Gateway & Channel', Settings2],
               ] as const
             ).map(([k, label, Icon]) => (
@@ -2170,6 +2189,130 @@ export function InboxPage() {
             </table>
           </div>
         </Surface>
+      )}
+
+      {/* TAB 2B: OUTBOX RETRY QUEUE & SLA WATCHER */}
+      {tab === 'outbox' && (
+        <div className="space-y-4">
+          <Surface className="p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                Antrean Outbox Idempotent &amp; SLA Watcher Engine
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Menjamin pesan WhatsApp gagal terkirim dijadwalkan ulang dengan exponential backoff, dan mendeteksi otomatis pelanggaran SLA stok/PO/klaim bayar.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="secondary" onClick={() => runSlaWatcherSweep()}>
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+                <span>Jalankan SLA Watcher ({slaPreviewAlerts.length})</span>
+              </Button>
+              <Button size="sm" onClick={() => void processOutboxQueue()}>
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Proses Antrean Outbox</span>
+              </Button>
+            </div>
+          </Surface>
+
+          {slaPreviewAlerts.length > 0 && (
+            <Surface className="p-4 space-y-2 border-amber-500/30 bg-amber-500/5 text-xs">
+              <div className="font-semibold text-amber-700 dark:text-amber-300">
+                Peringatan SLA Aktif ({slaPreviewAlerts.length})
+              </div>
+              <div className="space-y-1.5">
+                {slaPreviewAlerts.map((al) => (
+                  <div
+                    key={al.idempotencyKey}
+                    className="p-2.5 rounded-lg bg-white/80 dark:bg-slate-900/80 border border-amber-500/20 flex items-center justify-between gap-2"
+                  >
+                    <div>
+                      <div className="font-semibold">{al.title}</div>
+                      <div className="text-slate-500">{al.message}</div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setActivePage(al.module)}
+                    >
+                      Buka
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </Surface>
+          )}
+
+          <Surface className="overflow-hidden">
+            <div className="p-3.5 border-b border-slate-200 dark:border-slate-800 text-xs font-semibold">
+              Daftar Pesan Outbox ({bizOutbox.length})
+            </div>
+            {bizOutbox.length === 0 ? (
+              <div className="p-6 text-center text-xs text-slate-500">
+                Belum ada pesan yang masuk antrean ulang Outbox. Pesan gagal gateway otomatis masuk ke sini.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 bg-slate-50/70 dark:bg-slate-900/50">
+                      <th className="py-2 px-3">Penerima</th>
+                      <th className="py-2 px-3">Intent &amp; Kanal</th>
+                      <th className="py-2 px-3">Status</th>
+                      <th className="py-2 px-3 text-right">Percobaan</th>
+                      <th className="py-2 px-3">Jadwal Ulang</th>
+                      <th className="py-2 px-3 text-right">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {bizOutbox.map((item) => (
+                      <tr key={item.id}>
+                        <td className="py-2.5 px-3">
+                          <div className="font-semibold">{item.partyName}</div>
+                          <div className="text-[11px] font-mono text-slate-400">{item.recipientPhone}</div>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <div>{formatWaIntentLabel(item.intent)}</div>
+                          <div className="text-[11px] text-slate-500 truncate max-w-xs">{item.message}</div>
+                        </td>
+                        <td className="py-2.5 px-3 font-mono font-semibold">
+                          <span
+                            className={
+                              item.status === 'SENT'
+                                ? 'text-emerald-600'
+                                : item.status === 'DEAD_LETTER'
+                                  ? 'text-rose-500'
+                                  : 'text-amber-600'
+                            }
+                          >
+                            {item.status}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-3 text-right font-mono">
+                          {item.attempts}/{item.maxAttempts}
+                        </td>
+                        <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500">
+                          {formatDateID(item.nextRetryAt, true)}
+                        </td>
+                        <td className="py-2.5 px-3 text-right">
+                          {item.status !== 'SENT' && (
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => void retryOutboxItem(item.id)}
+                            >
+                              Kirim Ulang
+                            </Button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Surface>
+        </div>
       )}
 
       {/* TAB 3: GATEWAY, WA BUSINESS CLOUD READINESS & EXTENSIBLE CHANNELS */}

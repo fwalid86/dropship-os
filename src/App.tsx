@@ -48,6 +48,7 @@ import type {
   WhatsAppProviderId,
 } from './types/domain';
 import { normalizeIndonesianPhone } from './utils/communicationTemplates';
+import { mergeRemoteWorkspaceState } from './utils/firestoreMerge';
 
 function extractPersistedDataSlice(s: DropshipStateData): DropshipStateData {
   return {
@@ -86,6 +87,9 @@ function extractPersistedDataSlice(s: DropshipStateData): DropshipStateData {
     productResearches: s.productResearches,
     supplierCandidates: s.supplierCandidates,
     extensionScrapes: s.extensionScrapes,
+    auditLogs: s.auditLogs,
+    approvalRequests: s.approvalRequests,
+    outboxQueue: s.outboxQueue,
   };
 }
 
@@ -93,13 +97,16 @@ function buildDataSignature(d: DropshipStateData): string {
   return JSON.stringify({
     activeBusinessId: d.activeBusinessId,
     b: d.businesses.length,
-    o: d.orders.map((x) => `${x.id}:${x.fulfillmentStatus}:${x.paymentStatus}:${x.trackingNumber}:${x.statusHistory.length}`),
-    po: d.purchaseOrders.map((x) => `${x.id}:${x.status}:${x.isPaid}`),
+    o: d.orders.map(
+      (x) =>
+        `${x.id}:${x.fulfillmentStatus}:${x.paymentStatus}:${x.settlementStatus || ''}:${x.stockConfirmedExpiresAt || ''}:${x.trackingNumber}:${x.statusHistory.length}:${x.updatedAt || ''}`
+    ),
+    po: d.purchaseOrders.map((x) => `${x.id}:${x.status}:${x.isPaid}:${x.updatedAt || ''}`),
     sh: d.shipments.map((x) => `${x.id}:${x.status}:${x.trackingNumber}`),
-    pr: d.products.map((x) => `${x.id}:${x.updatedAt}:${x.sellingPrice}`),
+    pr: d.products.map((x) => `${x.id}:${x.updatedAt}:${x.sellingPrice}:${x.marginAlertStatus || ''}`),
     sup: d.suppliers.length,
     cust: d.customers.length,
-    tx: d.transactions.length,
+    tx: d.transactions.map((x) => `${x.id}:${x.status}:${x.amount}`),
     conv: d.conversations.map(
       (x) =>
         `${x.id}:${x.messages.length}:${x.unreadCount || 0}:${x.messages
@@ -119,8 +126,13 @@ function buildDataSignature(d: DropshipStateData): string {
     mpQ: (d.marketplaceOrderQueue || []).map((x) => `${x.id}:${x.status}`),
     mpStl: (d.marketplaceSettlements || []).map((x) => `${x.id}:${x.reconciledToFinance ? 1 : 0}`),
     mktLogs: (d.marketingApiLogs || []).length,
-    resP: (d.productResearches || []).map((x) => `${x.id}:${x.stage}:${x.updatedAt}:${x.promotedProductId || ''}`),
+    resP: (d.productResearches || []).map(
+      (x) => `${x.id}:${x.stage}:${x.updatedAt}:${x.promotedProductId || ''}:${x.sampleTestLog?.verdict || ''}`
+    ),
     supC: (d.supplierCandidates || []).map((x) => `${x.id}:${x.stage}:${x.updatedAt}:${x.convertedSupplierId || ''}`),
+    aud: (d.auditLogs || []).length,
+    apr: (d.approvalRequests || []).map((x) => `${x.id}:${x.status}:${x.resolvedAt || ''}`),
+    obx: (d.outboxQueue || []).map((x) => `${x.id}:${x.status}:${x.attempts}`),
   });
 }
 
@@ -471,7 +483,11 @@ export default function App() {
 
         if (cloudData) {
           suppressCloudPushRef.current = true;
-          hydrateFromCloudData(cloudData);
+          const mergedInitial = mergeRemoteWorkspaceState(
+            extractPersistedDataSlice(useAppStore.getState()),
+            cloudData
+          );
+          hydrateFromCloudData(mergedInitial);
           lastPushedSignatureRef.current = buildDataSignature(
             extractPersistedDataSlice(useAppStore.getState())
           );
@@ -501,7 +517,11 @@ export default function App() {
             const remoteData = await loadWorkspaceStateFromFirestore(session.workspaceId);
             if (remoteData && active) {
               suppressCloudPushRef.current = true;
-              hydrateFromCloudData(remoteData);
+              const mergedRemote = mergeRemoteWorkspaceState(
+                extractPersistedDataSlice(useAppStore.getState()),
+                remoteData
+              );
+              hydrateFromCloudData(mergedRemote);
               lastPushedSignatureRef.current = buildDataSignature(
                 extractPersistedDataSlice(useAppStore.getState())
               );

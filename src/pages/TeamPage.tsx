@@ -11,6 +11,7 @@ import {
   formatTeamMemberStatusLabel,
 } from '../utils/processFlow';
 import { Button, Modal, SectionHeader, Surface } from '../components/ui/Primitives';
+import { AuditLogAndApprovalPanel } from '../components/operations/AuditLogAndApprovalPanel';
 
 const ROLES_LIST: TeamRole[] = [
   'Owner',
@@ -189,6 +190,9 @@ export function TeamPage() {
           </table>
         </div>
       </Surface>
+
+      {/* Approval Gates & Immutable Audit Log */}
+      <AuditLogAndApprovalPanel />
 
       {/* Team Members */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">

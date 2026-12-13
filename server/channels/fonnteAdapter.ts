@@ -6,6 +6,7 @@ import {
   SendChannelMessageInput,
   SendChannelMessageResult,
 } from './types';
+import { verifySharedSecretHeader } from '../security/authMiddleware';
 
 export class FonnteGatewayAdapter implements ChannelProviderAdapter {
   readonly channelId = 'whatsapp' as const;
@@ -170,6 +171,35 @@ export class FonnteGatewayAdapter implements ChannelProviderAdapter {
         detail: err instanceof Error ? err.message : 'Gagal cek status device Fonnte.',
       };
     }
+  }
+
+  verifyWebhookSecret(
+    headers: Record<string, string | string[] | undefined>,
+    body?: unknown
+  ): boolean {
+    const expected = process.env.FONNTE_WEBHOOK_SECRET?.trim();
+    if (!expected) return true;
+
+    const getHeader = (key: string) => {
+      const val = headers[key];
+      return Array.isArray(val) ? val[0] : val;
+    };
+    const authHeader = getHeader('authorization');
+    const bearer = authHeader?.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : authHeader;
+    const bodySecret =
+      body && typeof body === 'object'
+        ? String((body as Record<string, unknown>).secret ?? (body as Record<string, unknown>).token ?? '')
+        : '';
+
+    const candidate =
+      getHeader('x-fonnte-secret') ||
+      getHeader('x-webhook-secret') ||
+      bearer ||
+      bodySecret ||
+      '';
+    return verifySharedSecretHeader(candidate, expected);
   }
 
   parseInboundWebhook(payload: unknown): InboundWebhookMessage | null {

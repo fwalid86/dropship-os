@@ -49,6 +49,7 @@ import {
   toJakartaDateKey,
 } from '../utils/dateUtils';
 import { getRolePermissions } from '../utils/rbac';
+import { ExceptionCenterPanel } from '../components/operations/ExceptionCenterPanel';
 import {
   Accordion,
   Button,
@@ -416,6 +417,9 @@ export function OverviewPage() {
           </Button>
         </div>
       </Surface>
+
+      {/* 1b. Operational Exception & Action Center */}
+      <ExceptionCenterPanel />
 
       {/* 2. Compact 4-Step Daily Workflow Strip */}
       <Surface className="p-4 sm:p-5 space-y-3" data-testid="guided-daily-workflow">

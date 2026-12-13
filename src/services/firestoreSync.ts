@@ -2,17 +2,24 @@ import type { User } from 'firebase/auth';
 import {
   collection,
   doc,
+  documentId,
   getDoc,
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
   type Unsubscribe,
+  type WriteBatch,
 } from 'firebase/firestore';
 import type { DropshipStateData, Order, TeamRole } from '../types/domain';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
@@ -23,11 +30,28 @@ function sanitizeDocId(raw: string): string {
   return cleaned || 'doc_default';
 }
 
+function hashPayload(raw: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i++) {
+    hash ^= raw.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${raw.length}:${(hash >>> 0).toString(36)}`;
+}
+
 export interface CloudWorkspaceSession {
   workspaceId: string;
   ownerId: string;
   memberRole: TeamRole;
   syncRevision: number;
+}
+
+const knownDocPaths = new Set<string>();
+const syncedHashByPath = new Map<string, string>();
+
+export function resetFirestoreSyncCache(): void {
+  knownDocPaths.clear();
+  syncedHashByPath.clear();
 }
 
 export async function ensureUserWorkspace(
@@ -82,7 +106,6 @@ export async function ensureUserWorkspace(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      // Ensure owner member doc also exists for team RBAC visibility
       const ownerMemberRef = doc(db, 'workspaces', workspaceId, 'members', user.uid);
       await setDoc(ownerMemberRef, {
         uid: user.uid,
@@ -128,6 +151,57 @@ export async function ensureUserWorkspace(
   };
 }
 
+async function readAllPaginatedCollectionPayloads<T>(
+  workspaceId: string,
+  subcol: string,
+  pageSize = 250
+): Promise<T[]> {
+  const colRef = collection(db, 'workspaces', workspaceId, subcol);
+  const items: T[] = [];
+  let lastDoc: QueryDocumentSnapshot | null = null;
+  let pages = 0;
+
+  while (pages < 40) {
+    pages++;
+    const q: Query = lastDoc
+      ? query(
+          colRef,
+          where('workspaceId', '==', workspaceId),
+          orderBy(documentId()),
+          startAfter(lastDoc),
+          limit(pageSize)
+        )
+      : query(
+          colRef,
+          where('workspaceId', '==', workspaceId),
+          orderBy(documentId()),
+          limit(pageSize)
+        );
+
+    const snap: QuerySnapshot = await getDocs(q);
+    if (snap.empty) break;
+
+    snap.forEach((docSnap: QueryDocumentSnapshot) => {
+      const docPath = `workspaces/${workspaceId}/${subcol}/${docSnap.id}`;
+      knownDocPaths.add(docPath);
+      const d = docSnap.data() as { payloadJson?: string };
+      if (d.payloadJson) {
+        syncedHashByPath.set(docPath, hashPayload(d.payloadJson));
+        try {
+          items.push(JSON.parse(d.payloadJson) as T);
+        } catch {
+          // ignore corrupted payload
+        }
+      }
+    });
+
+    if (snap.docs.length < pageSize) break;
+    lastDoc = snap.docs[snap.docs.length - 1];
+  }
+
+  return items;
+}
+
 export async function loadWorkspaceStateFromFirestore(
   workspaceId: string
 ): Promise<Partial<DropshipStateData> | null> {
@@ -136,44 +210,57 @@ export async function loadWorkspaceStateFromFirestore(
     if (!wsSnap.exists()) return null;
     const wsMeta = wsSnap.data() as { activeBusinessId?: string };
 
-    const readCollectionPayloads = async <T>(subcol: string, maxRows = 250): Promise<T[]> => {
-      const q = query(
-        collection(db, 'workspaces', workspaceId, subcol),
-        where('workspaceId', '==', workspaceId),
-        limit(maxRows)
-      );
-      const snap = await getDocs(q);
-      const items: T[] = [];
-      snap.forEach((docSnap) => {
-        const d = docSnap.data() as { payloadJson?: string };
-        if (d.payloadJson) {
-          try {
-            items.push(JSON.parse(d.payloadJson) as T);
-          } catch {
-            // ignore corrupted entry
-          }
-        }
-      });
-      return items;
+    const safeRead = async <T>(subcol: string): Promise<T[]> => {
+      try {
+        return await readAllPaginatedCollectionPayloads<T>(workspaceId, subcol);
+      } catch {
+        return [];
+      }
     };
 
-    const [orders, products, suppliers, customers, purchaseOrders, shipments, transactions, buckets] =
-      await Promise.all([
-        readCollectionPayloads<Order>('orders', 300),
-        readCollectionPayloads<DropshipStateData['products'][number]>('products', 200),
-        readCollectionPayloads<DropshipStateData['suppliers'][number]>('suppliers', 100),
-        readCollectionPayloads<DropshipStateData['customers'][number]>('customers', 300),
-        readCollectionPayloads<DropshipStateData['purchaseOrders'][number]>('purchaseOrders', 200),
-        readCollectionPayloads<DropshipStateData['shipments'][number]>('shipments', 200),
-        readCollectionPayloads<DropshipStateData['transactions'][number]>('transactions', 300).catch(
-          () => [] as DropshipStateData['transactions']
-        ),
-        readCollectionPayloads<Record<string, unknown>>('buckets', 20),
-      ]);
+    const [
+      orders,
+      products,
+      suppliers,
+      customers,
+      purchaseOrders,
+      shipments,
+      transactions,
+      buckets,
+      productResearches,
+      supplierCandidates,
+      marketplaceSettlements,
+      marketplaceSkuMappings,
+      marketplaceOrderQueue,
+      outboxQueue,
+      approvalRequests,
+      auditLogs,
+    ] = await Promise.all([
+      safeRead<Order>('orders'),
+      safeRead<DropshipStateData['products'][number]>('products'),
+      safeRead<DropshipStateData['suppliers'][number]>('suppliers'),
+      safeRead<DropshipStateData['customers'][number]>('customers'),
+      safeRead<DropshipStateData['purchaseOrders'][number]>('purchaseOrders'),
+      safeRead<DropshipStateData['shipments'][number]>('shipments'),
+      safeRead<DropshipStateData['transactions'][number]>('transactions'),
+      safeRead<Record<string, unknown>>('buckets'),
+      safeRead<NonNullable<DropshipStateData['productResearches']>[number]>('productResearches'),
+      safeRead<NonNullable<DropshipStateData['supplierCandidates']>[number]>('supplierCandidates'),
+      safeRead<NonNullable<DropshipStateData['marketplaceSettlements']>[number]>('marketplaceSettlements'),
+      safeRead<NonNullable<DropshipStateData['marketplaceSkuMappings']>[number]>('marketplaceSkuMappings'),
+      safeRead<NonNullable<DropshipStateData['marketplaceOrderQueue']>[number]>('marketplaceOrderQueue'),
+      safeRead<NonNullable<DropshipStateData['outboxQueue']>[number]>('outboxQueue'),
+      safeRead<NonNullable<DropshipStateData['approvalRequests']>[number]>('approvalRequests'),
+      safeRead<NonNullable<DropshipStateData['auditLogs']>[number]>('auditLogs'),
+    ]);
 
     const merged: Partial<DropshipStateData> = {
       activeBusinessId: wsMeta.activeBusinessId,
     };
+
+    for (const bucket of buckets) {
+      Object.assign(merged, bucket);
+    }
 
     if (orders.length > 0) merged.orders = orders;
     if (products.length > 0) merged.products = products;
@@ -183,19 +270,29 @@ export async function loadWorkspaceStateFromFirestore(
     if (shipments.length > 0) merged.shipments = shipments;
     if (transactions.length > 0) merged.transactions = transactions;
 
-    for (const bucket of buckets) {
-      Object.assign(merged, bucket);
+    // Dedicated V2 subcollections supersede legacy bucket arrays when present
+    if (productResearches.length > 0) merged.productResearches = productResearches;
+    if (supplierCandidates.length > 0) merged.supplierCandidates = supplierCandidates;
+    if (marketplaceSettlements.length > 0) merged.marketplaceSettlements = marketplaceSettlements;
+    if (marketplaceSkuMappings.length > 0) merged.marketplaceSkuMappings = marketplaceSkuMappings;
+    if (marketplaceOrderQueue.length > 0) merged.marketplaceOrderQueue = marketplaceOrderQueue;
+    if (outboxQueue.length > 0) merged.outboxQueue = outboxQueue;
+    if (approvalRequests.length > 0) merged.approvalRequests = approvalRequests;
+    if (auditLogs.length > 0) {
+      merged.auditLogs = [...auditLogs].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
     }
 
     const hasAnyCloudData =
-      orders.length > 0 || products.length > 0 || buckets.length > 0;
+      orders.length > 0 ||
+      products.length > 0 ||
+      buckets.length > 0 ||
+      productResearches.length > 0 ||
+      auditLogs.length > 0;
     return hasAnyCloudData ? merged : null;
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `workspaces/${workspaceId}`);
   }
 }
-
-const knownDocPaths = new Set<string>();
 
 export async function syncWorkspaceStateToFirestore(params: {
   session: CloudWorkspaceSession;
@@ -207,29 +304,52 @@ export async function syncWorkspaceStateToFirestore(params: {
   const perms = getRolePermissions(memberRole);
 
   try {
-    const batch = writeBatch(db);
+    let batch: WriteBatch = writeBatch(db);
     let opCount = 0;
+    let totalCommittedOps = 0;
+
+    const flushBatchIfNeeded = async (force = false) => {
+      if (opCount === 0) return;
+      if (force || opCount >= 380) {
+        await batch.commit();
+        totalCommittedOps += opCount;
+        batch = writeBatch(db);
+        opCount = 0;
+      }
+    };
 
     const stageEntityDoc = async (
       subcol: string,
       rawId: string,
       businessId: string,
       entityType: string,
-      payload: unknown
+      payload: unknown,
+      options: { appendOnly?: boolean } = {}
     ) => {
-      if (opCount >= 420) return;
       const docId = sanitizeDocId(rawId);
-      const path = `workspaces/${workspaceId}/${subcol}/${docId}`;
+      const docPath = `workspaces/${workspaceId}/${subcol}/${docId}`;
       const payloadJson = JSON.stringify(payload);
       if (payloadJson.length > 440000) return;
 
+      const payloadHash = hashPayload(payloadJson);
+      if (syncedHashByPath.get(docPath) === payloadHash) {
+        return; // Dirty-tracking: skip unchanged entities
+      }
+
       const ref = doc(db, 'workspaces', workspaceId, subcol, docId);
-      let exists = knownDocPaths.has(path);
+      let exists = knownDocPaths.has(docPath);
       if (!exists) {
         const snap = await getDoc(ref);
         exists = snap.exists();
-        if (exists) knownDocPaths.add(path);
+        if (exists) knownDocPaths.add(docPath);
       }
+
+      if (exists && options.appendOnly) {
+        syncedHashByPath.set(docPath, payloadHash);
+        return;
+      }
+
+      await flushBatchIfNeeded(false);
 
       if (exists) {
         batch.update(ref, {
@@ -247,25 +367,32 @@ export async function syncWorkspaceStateToFirestore(params: {
           payloadJson,
           updatedAt: serverTimestamp(),
         });
-        knownDocPaths.add(path);
+        knownDocPaths.add(docPath);
       }
+      syncedHashByPath.set(docPath, payloadHash);
       opCount++;
     };
 
     const stageOrderDoc = async (order: Order) => {
-      if (opCount >= 420) return;
       const docId = sanitizeDocId(order.id);
-      const path = `workspaces/${workspaceId}/orders/${docId}`;
+      const docPath = `workspaces/${workspaceId}/orders/${docId}`;
       const payloadJson = JSON.stringify(order);
       if (payloadJson.length > 195000) return;
 
+      const payloadHash = hashPayload(payloadJson);
+      if (syncedHashByPath.get(docPath) === payloadHash) {
+        return;
+      }
+
       const ref = doc(db, 'workspaces', workspaceId, 'orders', docId);
-      let exists = knownDocPaths.has(path);
+      let exists = knownDocPaths.has(docPath);
       if (!exists) {
         const snap = await getDoc(ref);
         exists = snap.exists();
-        if (exists) knownDocPaths.add(path);
+        if (exists) knownDocPaths.add(docPath);
       }
+
+      await flushBatchIfNeeded(false);
 
       if (exists) {
         batch.update(ref, {
@@ -288,44 +415,110 @@ export async function syncWorkspaceStateToFirestore(params: {
           payloadJson,
           updatedAt: serverTimestamp(),
         });
-        knownDocPaths.add(path);
+        knownDocPaths.add(docPath);
       }
+      syncedHashByPath.set(docPath, payloadHash);
       opCount++;
     };
 
     if (perms.canManageFulfillment || perms.canConfirmPaymentClaim) {
-      for (const order of state.orders.slice(0, 120)) {
+      for (const order of state.orders) {
         await stageOrderDoc(order);
       }
-      for (const po of state.purchaseOrders.slice(0, 80)) {
+      for (const po of state.purchaseOrders) {
         await stageEntityDoc('purchaseOrders', po.id, po.businessId, 'purchaseOrder', po);
       }
-      for (const ship of state.shipments.slice(0, 80)) {
+      for (const ship of state.shipments) {
         await stageEntityDoc('shipments', ship.id, ship.businessId, 'shipment', ship);
       }
-      for (const cust of state.customers.slice(0, 80)) {
+      for (const cust of state.customers) {
         await stageEntityDoc('customers', cust.id, cust.businessId, 'customer', cust);
+      }
+      for (const qItem of state.marketplaceOrderQueue || []) {
+        await stageEntityDoc(
+          'marketplaceOrderQueue',
+          qItem.id,
+          qItem.businessId,
+          'marketplaceOrderQueue',
+          qItem
+        );
       }
     }
 
     if (perms.canEditProductsAndPricing) {
-      for (const prod of state.products.slice(0, 60)) {
+      for (const prod of state.products) {
         await stageEntityDoc('products', prod.id, prod.businessId, 'product', prod);
       }
-      for (const sup of state.suppliers.slice(0, 40)) {
+      for (const sup of state.suppliers) {
         await stageEntityDoc('suppliers', sup.id, sup.businessId, 'supplier', sup);
+      }
+      for (const research of state.productResearches || []) {
+        await stageEntityDoc(
+          'productResearches',
+          research.id,
+          research.businessId,
+          'productResearch',
+          research
+        );
+      }
+      for (const cand of state.supplierCandidates || []) {
+        await stageEntityDoc(
+          'supplierCandidates',
+          cand.id,
+          cand.businessId,
+          'supplierCandidate',
+          cand
+        );
+      }
+      for (const skuMap of state.marketplaceSkuMappings || []) {
+        await stageEntityDoc(
+          'marketplaceSkuMappings',
+          skuMap.id,
+          skuMap.businessId,
+          'marketplaceSkuMapping',
+          skuMap
+        );
       }
     }
 
     if (perms.canManageFinanceTransactions) {
-      for (const tx of state.transactions.slice(0, 120)) {
+      for (const tx of state.transactions) {
         await stageEntityDoc('transactions', tx.id, tx.businessId, 'transaction', tx);
       }
+      for (const stl of state.marketplaceSettlements || []) {
+        await stageEntityDoc(
+          'marketplaceSettlements',
+          stl.id,
+          stl.businessId,
+          'marketplaceSettlement',
+          stl
+        );
+      }
+    }
+
+    for (const outbox of state.outboxQueue || []) {
+      await stageEntityDoc('outboxQueue', outbox.id, outbox.businessId, 'outbox', outbox);
+    }
+
+    for (const reqItem of state.approvalRequests || []) {
+      await stageEntityDoc(
+        'approvalRequests',
+        reqItem.id,
+        reqItem.businessId,
+        'approval',
+        reqItem
+      );
+    }
+
+    for (const audit of state.auditLogs || []) {
+      await stageEntityDoc('auditLogs', audit.id, audit.businessId, 'auditLog', audit, {
+        appendOnly: true,
+      });
     }
 
     await stageEntityDoc('buckets', 'core', state.activeBusinessId, 'bucket', {
       businesses: state.businesses,
-      priceHistory: state.priceHistory.slice(0, 150),
+      priceHistory: state.priceHistory,
       channels: state.channels,
       campaigns: state.campaigns,
       contents: state.contents,
@@ -339,35 +532,32 @@ export async function syncWorkspaceStateToFirestore(params: {
     });
 
     await stageEntityDoc('buckets', 'conversations', state.activeBusinessId, 'bucket', {
-      conversations: state.conversations.slice(0, 60),
-      notifications: state.notifications.slice(0, 60),
-      events: state.events.slice(0, 60),
-      aiMessages: state.aiMessages.slice(-25),
+      conversations: state.conversations,
+      notifications: state.notifications.slice(0, 100),
+      events: state.events.slice(0, 100),
+      aiMessages: state.aiMessages.slice(-40),
     });
 
-    await stageEntityDoc('buckets', 'marketplace', state.activeBusinessId, 'bucket', {
-      marketplaceSkuMappings: (state.marketplaceSkuMappings || []).slice(0, 200),
-      marketplaceOrderQueue: (state.marketplaceOrderQueue || []).slice(0, 80),
-      marketplaceSettlements: (state.marketplaceSettlements || []).slice(0, 120),
-      marketplaceSyncLogs: (state.marketplaceSyncLogs || []).slice(0, 80),
-      marketingApiLogs: (state.marketingApiLogs || []).slice(0, 80),
+    await stageEntityDoc('buckets', 'marketplace_logs', state.activeBusinessId, 'bucket', {
+      marketplaceSyncLogs: (state.marketplaceSyncLogs || []).slice(0, 100),
+      marketingApiLogs: (state.marketingApiLogs || []).slice(0, 100),
     });
 
-    await stageEntityDoc('buckets', 'research', state.activeBusinessId, 'bucket', {
-      productResearches: (state.productResearches || []).slice(0, 120),
-      supplierCandidates: (state.supplierCandidates || []).slice(0, 120),
-    });
-
-    const nextRevision = (session.syncRevision || 1) + 1;
-    if (ownerId === params.user.uid) {
-      batch.update(doc(db, 'workspaces', workspaceId), {
-        activeBusinessId: state.activeBusinessId,
-        syncRevision: nextRevision,
-        updatedAt: serverTimestamp(),
-      });
+    let nextRevision = session.syncRevision || 1;
+    if (opCount > 0 || totalCommittedOps > 0) {
+      nextRevision += 1;
+      if (ownerId === params.user.uid) {
+        await flushBatchIfNeeded(false);
+        batch.update(doc(db, 'workspaces', workspaceId), {
+          activeBusinessId: state.activeBusinessId,
+          syncRevision: nextRevision,
+          updatedAt: serverTimestamp(),
+        });
+        opCount++;
+      }
+      await flushBatchIfNeeded(true);
     }
 
-    await batch.commit();
     return nextRevision;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `workspaces/${workspaceId}`);

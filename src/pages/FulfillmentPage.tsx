@@ -24,6 +24,7 @@ import {
 } from '../utils/hubFilter';
 import { formatDateID, formatIDR, ORDER_STATUS_META } from '../utils/formatters';
 import { getOrderPendingSupplierIdsForPo } from '../utils/multiSkuOrder';
+import { apiFetch } from '../utils/apiAuthFetch';
 import { inferCourierCodeFromProvider } from '../utils/rajaongkir';
 import { pushMarketplaceAwb } from '../utils/marketplaceApiClient';
 import {
@@ -36,6 +37,7 @@ import {
   formatShipmentStatusLabel,
   partitionFulfillmentQueue,
 } from '../utils/processFlow';
+import { isPurchaseOrderSlaOverdue } from '../utils/settlementLifecycle';
 import {
   WhatsAppQuickLaunchContext,
   WhatsAppQuickModal,
@@ -58,6 +60,8 @@ export function FulfillmentPage() {
   const setSelectedLabelOrderId = useAppStore((s) => s.setSelectedLabelOrderId);
   const generatePurchaseOrder = useAppStore((s) => s.generatePurchaseOrder);
   const updatePurchaseOrderStatus = useAppStore((s) => s.updatePurchaseOrderStatus);
+  const reportPurchaseOrderException = useAppStore((s) => s.reportPurchaseOrderException);
+  const resolvePurchaseOrderException = useAppStore((s) => s.resolvePurchaseOrderException);
   const markPurchaseOrderPaid = useAppStore((s) => s.markPurchaseOrderPaid);
   const syncWaybillTracking = useAppStore((s) => s.syncWaybillTracking);
   const markOrderMarketplaceAwbSynced = useAppStore((s) => s.markOrderMarketplaceAwbSynced);
@@ -67,6 +71,10 @@ export function FulfillmentPage() {
   const [trackingDraft, setTrackingDraft] = useState('');
   const [courierDraft, setCourierDraft] = useState('SiCepat BEST');
   const [actualCostDraft, setActualCostDraft] = useState<number>(0);
+  const [poExceptionKind, setPoExceptionKind] = useState<
+    'REJECTED_BY_SUPPLIER' | 'PRICE_CHANGED' | 'DELAYED'
+  >('DELAYED');
+  const [poExceptionReason, setPoExceptionReason] = useState('');
   const [waModalCtx, setWaModalCtx] = useState<WhatsAppQuickLaunchContext | null>(null);
   const [trackingLoadingId, setTrackingLoadingId] = useState<string | null>(null);
   const [pushingAwbShipmentId, setPushingAwbShipmentId] = useState<string | null>(null);
@@ -143,8 +151,12 @@ export function FulfillmentPage() {
     () =>
       bizPos.filter(
         (po) =>
-          (po.status === 'SENT_TO_SUPPLIER' || po.status === 'PROCESSING') &&
-          Date.now() - new Date(po.createdAt).getTime() > 24 * 3600_000
+          isPurchaseOrderSlaOverdue(po) ||
+          po.status === 'REJECTED_BY_SUPPLIER' ||
+          po.status === 'PRICE_CHANGED' ||
+          po.status === 'DELAYED' ||
+          ((po.status === 'SENT_TO_SUPPLIER' || po.status === 'PROCESSING') &&
+            Date.now() - new Date(po.createdAt).getTime() > 24 * 3600_000)
       ),
     [bizPos]
   );
@@ -429,34 +441,72 @@ export function FulfillmentPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {bizPos.map((po) => (
-                  <tr key={po.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
-                    <td className="py-2.5 px-4 font-mono font-semibold">{po.poNumber}</td>
-                    <td className="py-2.5 px-3">{po.supplierName}</td>
-                    <td className="py-2.5 px-3">{po.items.length} baris order</td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                      {formatIDR(po.totalActualCost || po.totalExpectedCost)}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <span className={po.isPaid ? 'text-emerald-500 font-medium' : 'text-amber-500'}>
-                        {po.isPaid ? 'Lunas' : `Jatuh Tempo ${formatDateID(po.paymentDueDate)}`}
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-3 font-medium">{formatPoStatusLabel(po.status)}</td>
-                    <td className="py-2.5 px-4 text-right">
-                      <Button
-                        size="sm"
-                        variant="secondary"
-                        onClick={() => {
-                          setSelectedPoId(po.id);
-                          setActualCostDraft(po.totalActualCost || po.totalExpectedCost);
-                        }}
-                      >
-                        Buka Detail PO
-                      </Button>
-                    </td>
-                  </tr>
-                ))}
+                {bizPos.map((po) => {
+                  const slaOverdue = isPurchaseOrderSlaOverdue(po);
+                  const isPoException =
+                    po.status === 'REJECTED_BY_SUPPLIER' ||
+                    po.status === 'PRICE_CHANGED' ||
+                    po.status === 'DELAYED';
+                  return (
+                    <tr key={po.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                      <td className="py-2.5 px-4 font-mono font-semibold">
+                        <div>{po.poNumber}</div>
+                        {(slaOverdue || po.slaDueAt) && (
+                          <div
+                            className={`text-[10px] font-sans ${
+                              slaOverdue ? 'text-rose-500 font-semibold' : 'text-slate-400'
+                            }`}
+                          >
+                            {slaOverdue
+                              ? 'SLA Terlewati!'
+                              : `SLA s/d ${formatDateID(po.slaDueAt!, true)}`}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-3">{po.supplierName}</td>
+                      <td className="py-2.5 px-3">{po.items.length} baris order</td>
+                      <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                        {formatIDR(po.totalActualCost || po.totalExpectedCost)}
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <span className={po.isPaid ? 'text-emerald-500 font-medium' : 'text-amber-500'}>
+                          {po.isPaid ? 'Lunas' : `Jatuh Tempo ${formatDateID(po.paymentDueDate)}`}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-3 font-medium">
+                        <span
+                          className={
+                            isPoException
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : po.status === 'SHIPPED'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : undefined
+                          }
+                        >
+                          {formatPoStatusLabel(po.status)}
+                        </span>
+                        {(po.rejectionReason || po.priceAdjustmentNote) && (
+                          <div className="text-[10px] text-slate-400 truncate max-w-[180px]">
+                            {po.rejectionReason || po.priceAdjustmentNote}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2.5 px-4 text-right">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setSelectedPoId(po.id);
+                            setActualCostDraft(po.totalActualCost || po.totalExpectedCost);
+                            setPoExceptionReason(po.rejectionReason || po.priceAdjustmentNote || '');
+                          }}
+                        >
+                          Buka Detail PO
+                        </Button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -521,7 +571,7 @@ export function FulfillmentPage() {
                                 onConfirm: async () => {
                                   setTrackingLoadingId(sh.id);
                                   try {
-                                    const resp = await fetch('/api/logistics/rajaongkir/waybill', {
+                                    const resp = await apiFetch('/api/logistics/rajaongkir/waybill', {
                                       method: 'POST',
                                       headers: { 'Content-Type': 'application/json' },
                                       body: JSON.stringify({
@@ -830,6 +880,110 @@ export function FulfillmentPage() {
                   <span>Simpan Resi &amp; Tandai Dikirim</span>
                 </Button>
               </div>
+            </div>
+
+            {/* PO Exception Handling (Rejected, Price Changed, Delayed) */}
+            <div className="p-3.5 rounded-lg bg-amber-500/5 border border-amber-500/30 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-semibold text-amber-700 dark:text-amber-300">
+                    Penanganan Eksepsi Supplier &amp; SLA PO
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    {activePo.slaDueAt
+                      ? `Target SLA Supplier: ${formatDateID(activePo.slaDueAt, true)}${isPurchaseOrderSlaOverdue(activePo) ? ' (TERLEWATI)' : ''}`
+                      : 'Catat kendala PO jika supplier menolak, menaikkan harga modal, atau terlambat mengirim.'}
+                  </div>
+                </div>
+                {(activePo.status === 'REJECTED_BY_SUPPLIER' ||
+                  activePo.status === 'PRICE_CHANGED' ||
+                  activePo.status === 'DELAYED') && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    data-testid="resolve-po-exception-btn"
+                    onClick={() =>
+                      requestConfirm({
+                        title: 'Selesaikan Eksepsi PO',
+                        message: `Tandai eksepsi pada PO ${activePo.poNumber} sudah diselesaikan dengan biaya ${formatIDR(actualCostDraft || activePo.totalActualCost)}?`,
+                        confirmLabel: 'Ya, Selesaikan Eksepsi',
+                        onConfirm: () =>
+                          resolvePurchaseOrderException(
+                            activePo.id,
+                            `Eksepsi PO diselesaikan melalui koordinasi supplier (${formatIDR(actualCostDraft || activePo.totalActualCost)})`
+                          ),
+                      })
+                    }
+                  >
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                    <span>Selesaikan Eksepsi &rarr; Dikonfirmasi</span>
+                  </Button>
+                )}
+              </div>
+
+              {(activePo.rejectionReason || activePo.priceAdjustmentNote) && (
+                <div className="p-2 rounded bg-rose-500/10 border border-rose-500/30 text-[11px] text-rose-700 dark:text-rose-300">
+                  Status Eksepsi Aktif: <strong>{formatPoStatusLabel(activePo.status)}</strong> —{' '}
+                  {activePo.rejectionReason || activePo.priceAdjustmentNote}
+                </div>
+              )}
+
+              {activePo.status !== 'SHIPPED' && activePo.status !== 'COMPLETED' && (
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <select
+                    value={poExceptionKind}
+                    onChange={(e) =>
+                      setPoExceptionKind(
+                        e.target.value as 'REJECTED_BY_SUPPLIER' | 'PRICE_CHANGED' | 'DELAYED'
+                      )
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                  >
+                    <option value="DELAYED">Terlambat Diproses Supplier</option>
+                    <option value="PRICE_CHANGED">Perubahan Harga Modal Supplier</option>
+                    <option value="REJECTED_BY_SUPPLIER">Ditolak / Stok Habis Mendadak</option>
+                  </select>
+                  <input
+                    type="text"
+                    value={poExceptionReason}
+                    onChange={(e) => setPoExceptionReason(e.target.value)}
+                    placeholder="Alasan kendala (mis. Harga modal naik Rp 12.000 / kirim mundur besok)..."
+                    className="flex-1 px-3 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                  />
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    data-testid="report-po-exception-btn"
+                    onClick={() => {
+                      const reason =
+                        poExceptionReason.trim() ||
+                        (poExceptionKind === 'PRICE_CHANGED'
+                          ? 'Harga modal supplier berubah'
+                          : poExceptionKind === 'REJECTED_BY_SUPPLIER'
+                            ? 'PO ditolak oleh supplier'
+                            : 'Pengiriman supplier terlambat melewati SLA');
+                      const updatedCost =
+                        poExceptionKind === 'PRICE_CHANGED'
+                          ? actualCostDraft || activePo.totalActualCost
+                          : undefined;
+                      requestConfirm({
+                        title: 'Catat Eksepsi PO Supplier',
+                        message: `Laporkan status "${formatPoStatusLabel(poExceptionKind)}" untuk PO ${activePo.poNumber}?`,
+                        confirmLabel: 'Ya, Catat Eksepsi',
+                        danger: true,
+                        onConfirm: () => {
+                          reportPurchaseOrderException(activePo.id, poExceptionKind, {
+                            reason,
+                            adjustedTotalCost: updatedCost,
+                          });
+                        },
+                      });
+                    }}
+                  >
+                    Laporkan Eksepsi
+                  </Button>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center justify-between text-slate-400">

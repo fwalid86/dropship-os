@@ -15,11 +15,12 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { requestConfirm } from '../stores/useConfirmStore';
-import { Order, OrderStatus } from '../types/domain';
+import { Order, OrderStatus, ReturnReasonCategory } from '../types/domain';
 import { getNextAllowedStatuses } from '../utils/businessLogic';
 import { CsvFormatPreset, parseMarketplaceOrderCsv } from '../utils/csvOrderImport';
 import { filterOrdersByHub, filterPurchaseOrdersByHub } from '../utils/hubFilter';
 import { formatDateID, formatIDR, ORDER_STATUS_META } from '../utils/formatters';
+import { formatReturnReasonCategoryLabel } from '../utils/settlementLifecycle';
 import {
   WhatsAppQuickLaunchContext,
   WhatsAppQuickModal,
@@ -82,9 +83,12 @@ export function OrdersPage() {
   );
   const [rtsOrder, setRtsOrder] = useState<Order | null>(null);
   const [rtsOutcome, setRtsOutcome] = useState<'FAILED DELIVERY' | 'RETURNED' | 'REFUNDED'>('RETURNED');
+  const [rtsReasonCategory, setRtsReasonCategory] = useState<ReturnReasonCategory>('BUYER_CANCEL_RTS');
   const [rtsShippingLoss, setRtsShippingLoss] = useState(18000);
   const [rtsDamagedLoss, setRtsDamagedLoss] = useState(0);
   const [rtsRefundLoss, setRtsRefundLoss] = useState(0);
+  const [rtsClaimAmount, setRtsClaimAmount] = useState(0);
+  const [rtsEvidenceNote, setRtsEvidenceNote] = useState('');
   const [rtsNote, setRtsNote] = useState('');
 
   const bizOrders = useMemo(
@@ -692,11 +696,14 @@ export function OrdersPage() {
                               onClick={() => {
                                 setRtsOrder(o);
                                 setRtsOutcome('RETURNED');
+                                setRtsReasonCategory('BUYER_CANCEL_RTS');
                                 setRtsShippingLoss(o.shippingFeeCharged || 15000);
                                 setRtsDamagedLoss(0);
                                 setRtsRefundLoss(
                                   o.paymentMethod !== 'COD' ? o.totalOrderValue : 0
                                 );
+                                setRtsClaimAmount(0);
+                                setRtsEvidenceNote('');
                                 setRtsNote('');
                               }}
                             >
@@ -864,6 +871,19 @@ export function OrdersPage() {
                 </select>
               </div>
               <div>
+                <label className="block font-medium mb-1">Jalur Penyebab Retur</label>
+                <select
+                  value={rtsReasonCategory}
+                  onChange={(e) => setRtsReasonCategory(e.target.value as ReturnReasonCategory)}
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                >
+                  <option value="BUYER_CANCEL_RTS">Pembeli Tolak / Alamat Gagal (RTS)</option>
+                  <option value="SUPPLIER_ERROR">Kesalahan Kirim / Varian Supplier</option>
+                  <option value="COURIER_DAMAGE_LOST">Rusak / Hilang di Ekspedisi</option>
+                  <option value="PRODUCT_DEFECT">Produk Cacat Produksi</option>
+                </select>
+              </div>
+              <div>
                 <label className="block font-medium mb-1">Beban Ongkir Retur (IDR)</label>
                 <input
                   type="number"
@@ -893,7 +913,35 @@ export function OrdersPage() {
                   className="w-full px-3 py-2 rounded-lg font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                 />
               </div>
+              {(rtsReasonCategory === 'SUPPLIER_ERROR' ||
+                rtsReasonCategory === 'COURIER_DAMAGE_LOST' ||
+                rtsReasonCategory === 'PRODUCT_DEFECT') && (
+                <div>
+                  <label className="block font-medium mb-1">Nilai Klaim Penggantian (IDR)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={rtsClaimAmount}
+                    onChange={(e) => setRtsClaimAmount(Math.max(0, Number(e.target.value) || 0))}
+                    className="w-full px-3 py-2 rounded-lg font-mono bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                  />
+                </div>
+              )}
             </div>
+            {(rtsReasonCategory === 'SUPPLIER_ERROR' ||
+              rtsReasonCategory === 'COURIER_DAMAGE_LOST' ||
+              rtsReasonCategory === 'PRODUCT_DEFECT') && (
+              <div>
+                <label className="block font-medium mb-1">Bukti Unboxing / Resi Klaim</label>
+                <input
+                  type="text"
+                  value={rtsEvidenceNote}
+                  onChange={(e) => setRtsEvidenceNote(e.target.value)}
+                  placeholder="Link video unboxing atau nomor tiket klaim kurir/supplier"
+                  className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+            )}
             <div>
               <label className="block font-medium mb-1">Catatan Retur / Alasan Kurir</label>
               <input
@@ -914,14 +962,17 @@ export function OrdersPage() {
                   const targetOrder = rtsOrder;
                   const payload = {
                     outcome: rtsOutcome,
+                    reasonCategory: rtsReasonCategory,
                     returnShippingFee: rtsShippingLoss,
                     damagedCogsLoss: rtsDamagedLoss,
                     refundAmount: rtsRefundLoss,
+                    claimAmount: rtsClaimAmount,
+                    evidenceRef: rtsEvidenceNote,
                     note: rtsNote,
                   };
                   requestConfirm({
                     title: 'Catat Retur / Beban RTS',
-                    message: `Catat status ${payload.outcome} dan beban kerugian ke Laporan Keuangan untuk pesanan ${targetOrder.orderNumber}?`,
+                    message: `Catat status ${payload.outcome} (${formatReturnReasonCategoryLabel(payload.reasonCategory)}) dan beban kerugian ke Laporan Keuangan untuk pesanan ${targetOrder.orderNumber}?`,
                     confirmLabel: 'Ya, Catat Beban RTS',
                     danger: true,
                     onConfirm: () => {

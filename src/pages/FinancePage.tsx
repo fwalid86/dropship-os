@@ -22,6 +22,10 @@ import {
   formatTxPaymentMethodLabel,
   formatTxSourceLabel,
 } from '../utils/processFlow';
+import {
+  formatReturnReasonCategoryLabel,
+  formatSettlementStatusLabel,
+} from '../utils/settlementLifecycle';
 import { getRolePermissions } from '../utils/rbac';
 import {
   matchBankMutationsToOrders,
@@ -29,6 +33,7 @@ import {
 } from '../utils/reconciliation';
 import { Button, Modal, SectionHeader, Surface } from '../components/ui/Primitives';
 import { MarketplaceSettlementPanel } from '../components/marketplace/MarketplaceSettlementPanel';
+import { AuditLogAndApprovalPanel } from '../components/operations/AuditLogAndApprovalPanel';
 
 const CATEGORY_LABELS: Record<TransactionCategory, string> = {
   PENJUALAN_ORDER: 'Penjualan Order',
@@ -59,6 +64,7 @@ export function FinancePage() {
   const purchaseOrders = useAppStore((s) => s.purchaseOrders);
   const recordTransaction = useAppStore((s) => s.recordTransaction);
   const markPurchaseOrderPaid = useAppStore((s) => s.markPurchaseOrderPaid);
+  const settleOrderPayment = useAppStore((s) => s.settleOrderPayment);
   const reconcileBankMutations = useAppStore((s) => s.reconcileBankMutations);
   const setActivePage = useAppStore((s) => s.setActivePage);
   const setSelectedOrderId = useAppStore((s) => s.setSelectedOrderId);
@@ -66,7 +72,7 @@ export function FinancePage() {
 
   const perms = getRolePermissions(activeRole);
 
-  const [tab, setTab] = useState<'ledger' | 'pnl' | 'ap_ar' | 'reconcile' | 'settlements'>('ledger');
+  const [tab, setTab] = useState<'ledger' | 'pnl' | 'ap_ar' | 'reconcile' | 'settlements' | 'audit'>('ledger');
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'INFLOW' | 'OUTFLOW'>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
@@ -122,9 +128,11 @@ export function FinancePage() {
     () =>
       bizOrders.filter(
         (o) =>
-          o.paymentStatus !== 'PAID' &&
           o.fulfillmentStatus !== 'CANCELLED' &&
-          o.fulfillmentStatus !== 'REFUNDED'
+          o.fulfillmentStatus !== 'REFUNDED' &&
+          (o.paymentStatus !== 'PAID' ||
+            o.settlementStatus === 'SETTLEMENT_PENDING' ||
+            o.settlementStatus === 'IN_TRANSIT')
       ),
     [bizOrders]
   );
@@ -374,6 +382,7 @@ export function FinancePage() {
             ['ap_ar', 'Hutang & Piutang'],
             ['reconcile', 'Rekonsiliasi Mutasi & Escrow'],
             ['settlements', 'Settlement & Biaya Marketplace (API)'],
+            ['audit', 'Audit Log & Approval'],
           ] as const
         ).map(([k, label]) => (
           <button
@@ -441,6 +450,11 @@ export function FinancePage() {
                       <div className="text-[11px] text-slate-400">
                         {t.relatedOrderNumber ? `Order ${t.relatedOrderNumber} · ` : ''}
                         Sumber: {formatTxSourceLabel(t.sourceType)}
+                        {t.status === 'PENDING' && (
+                          <span className="ml-1.5 font-semibold text-amber-600 dark:text-amber-400">
+                            · PENDING (Belum Cair)
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="py-2.5 px-3 text-slate-500">
@@ -448,9 +462,11 @@ export function FinancePage() {
                     </td>
                     <td
                       className={`py-2.5 px-4 text-right font-mono font-semibold tabular-nums ${
-                        t.type === 'INFLOW'
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-slate-700 dark:text-slate-300'
+                        t.status === 'PENDING'
+                          ? 'text-amber-600 dark:text-amber-400'
+                          : t.type === 'INFLOW'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-700 dark:text-slate-300'
                       }`}
                     >
                       {t.type === 'INFLOW' ? '+' : '-'}
@@ -561,6 +577,9 @@ export function FinancePage() {
                         <div className="font-mono font-semibold">{o.orderNumber}</div>
                         <div className="text-[11px] text-slate-400">
                           {o.customerName} · {o.fulfillmentStatus}
+                          {o.returnReasonCategory
+                            ? ` · ${formatReturnReasonCategoryLabel(o.returnReasonCategory)}`
+                            : ''}
                         </div>
                       </div>
                       <Button
@@ -637,10 +656,36 @@ export function FinancePage() {
                       <div className="font-mono font-semibold">{o.orderNumber}</div>
                       <div className="text-slate-400">
                         {o.customerName} · {formatPaymentStatusLabel(o.paymentStatus)}
+                        {o.settlementStatus
+                          ? ` · ${formatSettlementStatusLabel(o.settlementStatus)}`
+                          : ''}
                       </div>
                     </div>
-                    <div className="font-mono font-semibold">
-                      {formatIDR(o.totalOrderValue)}
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-semibold">
+                        {formatIDR(o.totalOrderValue)}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        data-testid={`settle-ar-${o.orderNumber}`}
+                        onClick={() =>
+                          requestConfirm({
+                            title: 'Cairkan Piutang / Settlement Order',
+                            message: `Konfirmasi pencairan dana pesanan ${o.orderNumber} (${o.customerName}) senilai ${formatIDR(o.totalOrderValue)} masuk ke kas toko?`,
+                            confirmLabel: 'Ya, Cairkan Dana',
+                            onConfirm: () =>
+                              settleOrderPayment(
+                                o.id,
+                                `AR-${o.orderNumber.slice(-5)}`,
+                                o.totalOrderValue,
+                                'Pelunasan / pencairan piutang melalui modul Hutang & Piutang'
+                              ),
+                          })
+                        }
+                      >
+                        Cairkan Dana
+                      </Button>
                     </div>
                   </div>
                 ))
@@ -817,6 +862,8 @@ export function FinancePage() {
       )}
 
       {tab === 'settlements' && <MarketplaceSettlementPanel />}
+
+      {tab === 'audit' && <AuditLogAndApprovalPanel />}
 
       <Modal
         open={modalOpen}

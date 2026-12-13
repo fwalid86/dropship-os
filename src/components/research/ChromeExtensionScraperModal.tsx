@@ -10,6 +10,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { Button, Modal } from '../ui/Primitives';
+import { apiFetch } from '../../utils/apiAuthFetch';
 import { EXTENSION_SUPPORTED_MARKETPLACES } from '../../utils/extensionScraper';
 
 interface ChromeExtensionScraperModalProps {
@@ -59,7 +60,7 @@ export function ChromeExtensionScraperModal({
   const fetchPairingStatus = async () => {
     setLoadingPairing(true);
     try {
-      const resp = await fetch('/api/research/extension-pairing');
+      const resp = await apiFetch('/api/research/extension-pairing');
       if (resp.ok) {
         const data = (await resp.json()) as ExtensionPairingMeta;
         setPairing(data);
@@ -98,7 +99,7 @@ export function ChromeExtensionScraperModal({
   const handleRotateToken = async () => {
     setRotatingToken(true);
     try {
-      const resp = await fetch('/api/research/extension-pairing/rotate', {
+      const resp = await apiFetch('/api/research/extension-pairing/rotate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
       });

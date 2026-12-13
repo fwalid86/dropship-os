@@ -5,6 +5,7 @@ export interface RolePermissions {
   label: string;
   description: string;
   canConfirmPaymentClaim: boolean;
+  canApproveHighRiskActions: boolean;
   canViewNetProfit: boolean;
   canManageFinanceTransactions: boolean;
   canReconcileMutations: boolean;
@@ -22,6 +23,7 @@ export const ROLE_PERMISSION_MATRIX: Record<TeamRole, RolePermissions> = {
     label: 'Owner (Akses Penuh)',
     description: 'Kendali penuh: pengesahan transfer, laba bersih P&L, restore cadangan, & manajemen peran tim.',
     canConfirmPaymentClaim: true,
+    canApproveHighRiskActions: true,
     canViewNetProfit: true,
     canManageFinanceTransactions: true,
     canReconcileMutations: true,
@@ -37,6 +39,7 @@ export const ROLE_PERMISSION_MATRIX: Record<TeamRole, RolePermissions> = {
     label: 'Finance Officer',
     description: 'Berwenang mengesahkan mutasi transfer, rekonsiliasi escrow, laporan P&L laba bersih, & beban RTS.',
     canConfirmPaymentClaim: true,
+    canApproveHighRiskActions: true,
     canViewNetProfit: true,
     canManageFinanceTransactions: true,
     canReconcileMutations: true,
@@ -52,6 +55,7 @@ export const ROLE_PERMISSION_MATRIX: Record<TeamRole, RolePermissions> = {
     label: 'Operations Lead',
     description: 'Mengelola katalog, supplier, PO otomatis, resi & pelacakan, serta penanganan retur logistik.',
     canConfirmPaymentClaim: false,
+    canApproveHighRiskActions: false,
     canViewNetProfit: false,
     canManageFinanceTransactions: false,
     canReconcileMutations: false,
@@ -67,6 +71,7 @@ export const ROLE_PERMISSION_MATRIX: Record<TeamRole, RolePermissions> = {
     label: 'CS & Order Admin',
     description: 'Input pesanan, follow-up COD, kotak masuk WA & klaim transfer (tidak dapat mengesahkan mutasi final).',
     canConfirmPaymentClaim: false,
+    canApproveHighRiskActions: false,
     canViewNetProfit: false,
     canManageFinanceTransactions: false,
     canReconcileMutations: false,
@@ -82,6 +87,7 @@ export const ROLE_PERMISSION_MATRIX: Record<TeamRole, RolePermissions> = {
     label: 'Marketing Specialist',
     description: 'Mengelola kampanye iklan, kalender konten, kanal jualan, dan copywriting AI.',
     canConfirmPaymentClaim: false,
+    canApproveHighRiskActions: false,
     canViewNetProfit: false,
     canManageFinanceTransactions: false,
     canReconcileMutations: false,

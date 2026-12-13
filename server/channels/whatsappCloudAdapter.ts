@@ -6,6 +6,7 @@ import {
   SendChannelMessageInput,
   SendChannelMessageResult,
 } from './types';
+import { verifyHmacSha256Signature } from '../security/authMiddleware';
 
 export class WhatsAppCloudApiAdapter implements ChannelProviderAdapter {
   readonly channelId = 'whatsapp' as const;
@@ -178,6 +179,17 @@ export class WhatsAppCloudApiAdapter implements ChannelProviderAdapter {
       return { ok: true, challenge };
     }
     return { ok: false };
+  }
+
+  verifyWebhookSignature(rawBody: Buffer, signatureHeader?: string): boolean {
+    const secret =
+      process.env.WA_CLOUD_APP_SECRET?.trim() || process.env.META_APP_SECRET?.trim();
+    return verifyHmacSha256Signature({
+      rawBody,
+      signatureHeader,
+      secret,
+      prefix: 'sha256=',
+    });
   }
 
   parseInboundWebhook(payload: unknown): InboundWebhookMessage | null {

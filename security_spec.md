@@ -27,10 +27,19 @@
   - Read/List: `Owner`, `Finance Officer`, `Operations Lead`.
   - Create/Update: `Owner` or `Finance Officer` ONLY (`canManageFinance(workspaceId)`).
   - Delete: `Owner` only.
-- `/workspaces/{workspaceId}/{products|suppliers|customers|purchaseOrders|shipments|webhooks|buckets}/{docId}`:
+- `/workspaces/{workspaceId}/{products|suppliers|customers|purchaseOrders|shipments|webhooks|buckets|productResearches|supplierCandidates|marketplaceSettlements|marketplaceSkuMappings|marketplaceOrderQueue|outboxQueue}/{docId}`:
   - Read/List: `isWorkspaceMember(workspaceId) && resource.data.workspaceId == workspaceId`.
-  - Create/Update: `Owner` or authorized operational roles (`Operations Lead`, `CS & Order Admin`, `Marketing Specialist` for buckets/campaigns, `Finance Officer` for buckets).
+  - Create/Update: `Owner` or authorized operational roles (`Operations Lead`, `CS & Order Admin`, `Marketing Specialist` for buckets/campaigns, `Finance Officer` for buckets/settlements).
   - Delete: `Owner` or `Operations Lead` (Owner only for `buckets`).
+- `/workspaces/{workspaceId}/approvalRequests/{reqId}`:
+  - Read/List: `isWorkspaceMember(workspaceId) && resource.data.workspaceId == workspaceId`.
+  - Create: Any workspace member.
+  - Update (Resolve): `Owner`, `Finance Officer`, or `Operations Lead` ONLY.
+  - Delete: Denied (`false`).
+- `/workspaces/{workspaceId}/auditLogs/{logId}`:
+  - Read/List: `isWorkspaceMember(workspaceId) && resource.data.workspaceId == workspaceId`.
+  - Create: Authenticated workspace member (`request.resource.data.entityType == 'auditLog'`, `updatedAt == request.time`).
+  - Update/Delete: **Strictly denied (`false`)** — append-only immutable audit trail.
 
 ## 3. Data Validation & DoS Bounds
 - `isValidId(id)` enforces `1..128` chars matching `^[a-zA-Z0-9._-]+$`.
