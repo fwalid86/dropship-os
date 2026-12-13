@@ -1,19 +1,27 @@
 import 'dotenv/config';
 import fs from 'fs';
+import cookieParser from 'cookie-parser';
 import express from 'express';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
 import {
+  createMarketplaceRouter,
+  getMarketplaceHealthSummary,
+} from './server/marketplace/router';
+import {
   channelRegistry,
   fonnteAdapter,
+  openWaAdapter,
   whatsappCloudAdapter,
 } from './server/channels/channelRegistry';
+import { fromOpenWaChatId, toOpenWaChatId } from './server/channels/openWaAdapter';
 import type {
   BackendChannelId,
   BackendProviderId,
   InboundWebhookMessage,
+  RealtimeChatEvent,
 } from './server/channels/types';
 import {
   getRajaOngkirStatus,
@@ -26,9 +34,21 @@ import { RAJAONGKIR_CITIES, SupportedCourierCode } from './src/utils/rajaongkir'
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+type RawBodyRequest = express.Request & { rawBody?: Buffer };
+
 const PORT = 3000;
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.set('trust proxy', 1);
+app.use(cookieParser());
+app.use(
+  express.json({
+    limit: '1mb',
+    verify: (req, _res, buf) => {
+      (req as RawBodyRequest).rawBody = buf;
+    },
+  })
+);
+app.use(createMarketplaceRouter());
 
 function getGeminiClient(): GoogleGenAI | null {
   const key = process.env.GEMINI_API_KEY;
@@ -47,6 +67,7 @@ function getGeminiClient(): GoogleGenAI | null {
 
 const WEBHOOK_DATA_DIR = path.resolve(__dirname, 'server', 'data');
 const WEBHOOK_STORE_PATH = path.join(WEBHOOK_DATA_DIR, 'webhooks.json');
+const REALTIME_EVENTS_STORE_PATH = path.join(WEBHOOK_DATA_DIR, 'realtime-events.json');
 
 function loadPersistedWebhooks(): InboundWebhookMessage[] {
   try {
@@ -68,15 +89,36 @@ function savePersistedWebhooks(items: InboundWebhookMessage[]) {
   }
 }
 
+function loadPersistedRealtimeEvents(): RealtimeChatEvent[] {
+  try {
+    if (!fs.existsSync(REALTIME_EVENTS_STORE_PATH)) return [];
+    const raw = fs.readFileSync(REALTIME_EVENTS_STORE_PATH, 'utf-8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.slice(0, 250) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePersistedRealtimeEvents(items: RealtimeChatEvent[]) {
+  try {
+    fs.mkdirSync(WEBHOOK_DATA_DIR, { recursive: true });
+    fs.writeFileSync(
+      REALTIME_EVENTS_STORE_PATH,
+      JSON.stringify(items.slice(0, 250), null, 2),
+      'utf-8'
+    );
+  } catch (err) {
+    console.warn('Gagal menulis realtime-events.json:', err);
+  }
+}
+
 const inboundWebhookBuffer: InboundWebhookMessage[] = loadPersistedWebhooks();
+const realtimeEventBuffer: RealtimeChatEvent[] = loadPersistedRealtimeEvents();
 const sseClients = new Set<express.Response>();
 
-function recordAndBroadcastWebhook(msg: InboundWebhookMessage) {
-  inboundWebhookBuffer.unshift(msg);
-  if (inboundWebhookBuffer.length > 200) inboundWebhookBuffer.length = 200;
-  savePersistedWebhooks(inboundWebhookBuffer);
-
-  const payload = `event: inbound\ndata: ${JSON.stringify(msg)}\n\n`;
+function broadcastSseEvent(eventName: string, data: unknown) {
+  const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const client of sseClients) {
     try {
       client.write(payload);
@@ -86,14 +128,44 @@ function recordAndBroadcastWebhook(msg: InboundWebhookMessage) {
   }
 }
 
+function recordAndBroadcastWebhook(msg: InboundWebhookMessage) {
+  if (!inboundWebhookBuffer.some((item) => item.id === msg.id)) {
+    inboundWebhookBuffer.unshift(msg);
+    if (inboundWebhookBuffer.length > 200) inboundWebhookBuffer.length = 200;
+    savePersistedWebhooks(inboundWebhookBuffer);
+  }
+  broadcastSseEvent('inbound', msg);
+}
+
+function recordAndBroadcastRealtimeEvent(ev: RealtimeChatEvent) {
+  if (ev.type === 'inbound') {
+    recordAndBroadcastWebhook(ev.message);
+    return;
+  }
+
+  // Persist durable chat mutations (ack, delete, edit, reaction, session status) for reconnect sync
+  if (ev.type !== 'presence') {
+    if (!realtimeEventBuffer.some((item) => item.eventId === ev.eventId)) {
+      realtimeEventBuffer.unshift(ev);
+      if (realtimeEventBuffer.length > 250) realtimeEventBuffer.length = 250;
+      savePersistedRealtimeEvents(realtimeEventBuffer);
+    }
+  }
+
+  broadcastSseEvent(ev.type, ev);
+}
+
 app.get('/api/health', (_req, res) => {
   const ai = getGeminiClient();
   res.json({
     ok: true,
     aiConfigured: Boolean(ai),
     fonnteConfigured: fonnteAdapter.isConfigured(),
+    openwaConfigured: openWaAdapter.isConfigured(),
+    openwaRealtimeConnected: openWaAdapter.isRealtimeBridgeConnected(),
     whatsappCloudConfigured: whatsappCloudAdapter.isConfigured(),
     rajaongkirConfigured: isRajaOngkirConfigured(),
+    marketplaces: getMarketplaceHealthSummary(),
     timezone: 'Asia/Jakarta',
   });
 });
@@ -162,21 +234,32 @@ app.post('/api/logistics/rajaongkir/waybill', async (req, res) => {
 });
 
 app.get('/api/communication/status', async (_req, res) => {
-  const [fonnteHealth, wabaHealth] = await Promise.all([
+  const [fonnteHealth, openwaHealth, wabaHealth] = await Promise.all([
     fonnteAdapter.checkHealth(),
+    openWaAdapter.checkHealth(),
     whatsappCloudAdapter.checkHealth(),
   ]);
   res.json({
     adapters: channelRegistry.listAdapters(),
     health: {
       fonnte: fonnteHealth,
+      openwa: openwaHealth,
       whatsapp_cloud_api: wabaHealth,
     },
     webhookEndpoints: {
       fonnte: '/api/webhooks/fonnte',
+      openwa: '/api/webhooks/openwa',
       whatsappCloud: '/api/webhooks/whatsapp-cloud',
     },
+    realtimeStreamEndpoint: '/api/communication/stream',
+    openwaSession: {
+      sessionId: openWaAdapter.getSessionId(),
+      configured: openWaAdapter.isConfigured(),
+      realtimeConnected: openWaAdapter.isRealtimeBridgeConnected(),
+      ...openWaAdapter.getCachedSessionStatus(),
+    },
     recentInboundCount: inboundWebhookBuffer.length,
+    recentRealtimeEventCount: realtimeEventBuffer.length,
   });
 });
 
@@ -266,6 +349,231 @@ app.post('/api/webhooks/fonnte', (req, res) => {
   res.json({ ok: true, received: parsed });
 });
 
+app.post('/api/webhooks/openwa', (req, res) => {
+  const rawReq = req as RawBodyRequest;
+  const rawBody = rawReq.rawBody ?? Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+  const signature = req.header('x-openwa-signature') || req.header('X-OpenWA-Signature');
+
+  if (!openWaAdapter.verifyWebhookSignature(rawBody, signature)) {
+    res.status(401).json({
+      ok: false,
+      error: 'INVALID_OPENWA_SIGNATURE',
+      message: 'Tanda tangan HMAC-SHA256 webhook OpenWA tidak valid.',
+    });
+    return;
+  }
+
+  const parsedEvent = openWaAdapter.parseWebhookEvent(req.body);
+  if (!parsedEvent) {
+    res.status(400).json({
+      ok: false,
+      error: 'UNSUPPORTED_OPENWA_EVENT',
+      message: 'Payload webhook OpenWA tidak dikenali atau data tidak lengkap.',
+    });
+    return;
+  }
+
+  recordAndBroadcastRealtimeEvent(parsedEvent);
+  res.json({ ok: true, event: parsedEvent });
+});
+
+app.get('/api/communication/openwa/session', async (_req, res) => {
+  const info = await openWaAdapter.getSessionStatus();
+  res.json(info);
+});
+
+app.get('/api/communication/openwa/qr', async (_req, res) => {
+  const qr = await openWaAdapter.getSessionQr();
+  res.status(qr.ok ? 200 : 200).json(qr);
+});
+
+app.post('/api/communication/openwa/webhook/register', async (req, res) => {
+  const { webhookUrl, events } = (req.body || {}) as {
+    webhookUrl?: string;
+    events?: string[];
+  };
+  if (!webhookUrl || typeof webhookUrl !== 'string') {
+    res.status(400).json({ ok: false, message: 'URL webhook wajib diisi.' });
+    return;
+  }
+  const result = await openWaAdapter.registerWebhook(
+    webhookUrl.trim(),
+    Array.isArray(events) ? events.filter((e): e is string => typeof e === 'string') : undefined
+  );
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/communication/openwa/read', async (req, res) => {
+  const { phone, chatId, messageIds } = (req.body || {}) as {
+    phone?: string;
+    chatId?: string;
+    messageIds?: string[];
+  };
+  const resolvedChatId = chatId || toOpenWaChatId(phone || '');
+  if (!resolvedChatId) {
+    res.status(400).json({ ok: false, message: 'Nomor telepon atau chatId wajib diisi.' });
+    return;
+  }
+  const cleanIds = Array.isArray(messageIds)
+    ? messageIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0).slice(0, 50)
+    : [];
+
+  const result = await openWaAdapter.markChatRead({
+    phone,
+    chatId: resolvedChatId,
+    messageIds: cleanIds,
+  });
+
+  if (result.ok) {
+    const now = new Date().toISOString();
+    const resolvedPhone = fromOpenWaChatId(resolvedChatId);
+    for (const msgId of cleanIds) {
+      recordAndBroadcastRealtimeEvent({
+        type: 'message_ack',
+        eventId: `owa-read-${msgId}-${Date.now()}`,
+        provider: 'openwa',
+        sessionId: openWaAdapter.getSessionId(),
+        gatewayMessageId: msgId,
+        chatId: resolvedChatId,
+        phone: resolvedPhone,
+        status: 'READ',
+        ackCode: 3,
+        timestamp: now,
+      });
+    }
+  }
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/communication/openwa/edit', async (req, res) => {
+  const { phone, chatId, messageId, text } = (req.body || {}) as {
+    phone?: string;
+    chatId?: string;
+    messageId?: string;
+    text?: string;
+  };
+  if (!messageId || typeof messageId !== 'string' || !text || typeof text !== 'string' || !text.trim()) {
+    res.status(400).json({ ok: false, message: 'messageId dan teks baru wajib diisi.' });
+    return;
+  }
+  const resolvedChatId = chatId || toOpenWaChatId(phone || '');
+  const result = await openWaAdapter.editMessage({
+    phone,
+    chatId: resolvedChatId,
+    messageId: messageId.trim(),
+    text: text.trim(),
+  });
+
+  if (result.ok) {
+    recordAndBroadcastRealtimeEvent({
+      type: 'message_edited',
+      eventId: `owa-edit-${messageId}-${Date.now()}`,
+      provider: 'openwa',
+      sessionId: openWaAdapter.getSessionId(),
+      gatewayMessageId: messageId.trim(),
+      chatId: resolvedChatId || undefined,
+      phone: fromOpenWaChatId(resolvedChatId || phone || ''),
+      newText: text.trim(),
+      timestamp: new Date().toISOString(),
+    });
+  }
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/communication/openwa/delete', async (req, res) => {
+  const { phone, chatId, messageId, forEveryone = true } = (req.body || {}) as {
+    phone?: string;
+    chatId?: string;
+    messageId?: string;
+    forEveryone?: boolean;
+  };
+  if (!messageId || typeof messageId !== 'string') {
+    res.status(400).json({ ok: false, message: 'messageId wajib diisi.' });
+    return;
+  }
+  const resolvedChatId = chatId || toOpenWaChatId(phone || '');
+  const result = await openWaAdapter.deleteMessage({
+    phone,
+    chatId: resolvedChatId,
+    messageId: messageId.trim(),
+    forEveryone: Boolean(forEveryone),
+  });
+
+  if (result.ok) {
+    recordAndBroadcastRealtimeEvent({
+      type: 'message_deleted',
+      eventId: `owa-del-${messageId}-${Date.now()}`,
+      provider: 'openwa',
+      sessionId: openWaAdapter.getSessionId(),
+      gatewayMessageId: messageId.trim(),
+      chatId: resolvedChatId || undefined,
+      phone: fromOpenWaChatId(resolvedChatId || phone || ''),
+      deletedBy: 'AGENT',
+      forEveryone: Boolean(forEveryone),
+      timestamp: new Date().toISOString(),
+    });
+  }
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/communication/openwa/react', async (req, res) => {
+  const { phone, chatId, messageId, reaction } = (req.body || {}) as {
+    phone?: string;
+    chatId?: string;
+    messageId?: string;
+    reaction?: string;
+  };
+  if (!messageId || typeof messageId !== 'string' || typeof reaction !== 'string') {
+    res.status(400).json({ ok: false, message: 'messageId dan reaction wajib diisi.' });
+    return;
+  }
+  const resolvedChatId = chatId || toOpenWaChatId(phone || '');
+  const cleanReaction = reaction.trim().slice(0, 8);
+  const result = await openWaAdapter.reactMessage({
+    phone,
+    chatId: resolvedChatId,
+    messageId: messageId.trim(),
+    reaction: cleanReaction,
+  });
+
+  if (result.ok) {
+    recordAndBroadcastRealtimeEvent({
+      type: 'message_reaction',
+      eventId: `owa-react-${messageId}-${Date.now()}`,
+      provider: 'openwa',
+      sessionId: openWaAdapter.getSessionId(),
+      gatewayMessageId: messageId.trim(),
+      chatId: resolvedChatId || undefined,
+      phone: fromOpenWaChatId(resolvedChatId || phone || ''),
+      emoji: cleanReaction,
+      sender: 'AGENT',
+      timestamp: new Date().toISOString(),
+    });
+  }
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+app.post('/api/communication/openwa/typing', async (req, res) => {
+  const { phone, chatId, state = 'composing' } = (req.body || {}) as {
+    phone?: string;
+    chatId?: string;
+    state?: 'composing' | 'paused' | 'recording';
+  };
+  const allowedStates = ['composing', 'paused', 'recording'] as const;
+  const safeState = allowedStates.includes(state) ? state : 'composing';
+  const resolvedChatId = chatId || toOpenWaChatId(phone || '');
+  if (!resolvedChatId) {
+    res.status(400).json({ ok: false, message: 'Nomor telepon atau chatId wajib diisi.' });
+    return;
+  }
+  const result = await openWaAdapter.sendTyping({
+    phone,
+    chatId: resolvedChatId,
+    state: safeState,
+  });
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
 app.get('/api/webhooks/whatsapp-cloud', (req, res) => {
   const check = whatsappCloudAdapter.verifyWebhookChallenge(
     req.query as Record<string, unknown>
@@ -289,13 +597,24 @@ app.get('/api/communication/inbound', (_req, res) => {
   res.json({ items: inboundWebhookBuffer });
 });
 
+app.get('/api/communication/events', (_req, res) => {
+  res.json({ items: realtimeEventBuffer });
+});
+
 app.get('/api/communication/stream', (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
   res.flushHeaders?.();
 
-  res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, buffered: inboundWebhookBuffer.length })}\n\n`);
+  res.write(
+    `event: connected\ndata: ${JSON.stringify({
+      ok: true,
+      buffered: inboundWebhookBuffer.length,
+      realtimeBuffered: realtimeEventBuffer.length,
+      openwaRealtimeConnected: openWaAdapter.isRealtimeBridgeConnected(),
+    })}\n\n`
+  );
   sseClients.add(res);
 
   const heartbeat = setInterval(() => {
@@ -627,6 +946,11 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Dropship OS server listening on http://0.0.0.0:${PORT}`);
+    if (openWaAdapter.isConfigured()) {
+      openWaAdapter.startRealtimeSocketBridge((ev) => {
+        recordAndBroadcastRealtimeEvent(ev);
+      });
+    }
   });
 }
 

@@ -28,6 +28,7 @@ import {
   parseBankAndEscrowStatement,
 } from '../utils/reconciliation';
 import { Button, Modal, SectionHeader, Surface } from '../components/ui/Primitives';
+import { MarketplaceSettlementPanel } from '../components/marketplace/MarketplaceSettlementPanel';
 
 const CATEGORY_LABELS: Record<TransactionCategory, string> = {
   PENJUALAN_ORDER: 'Penjualan Order',
@@ -65,7 +66,7 @@ export function FinancePage() {
 
   const perms = getRolePermissions(activeRole);
 
-  const [tab, setTab] = useState<'ledger' | 'pnl' | 'ap_ar' | 'reconcile'>('ledger');
+  const [tab, setTab] = useState<'ledger' | 'pnl' | 'ap_ar' | 'reconcile' | 'settlements'>('ledger');
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | 'INFLOW' | 'OUTFLOW'>('ALL');
   const [modalOpen, setModalOpen] = useState(false);
@@ -372,6 +373,7 @@ export function FinancePage() {
             ['pnl', 'Laporan Laba Rugi & Beban RTS'],
             ['ap_ar', 'Hutang & Piutang'],
             ['reconcile', 'Rekonsiliasi Mutasi & Escrow'],
+            ['settlements', 'Settlement & Biaya Marketplace (API)'],
           ] as const
         ).map(([k, label]) => (
           <button
@@ -813,6 +815,8 @@ export function FinancePage() {
           </Surface>
         </div>
       )}
+
+      {tab === 'settlements' && <MarketplaceSettlementPanel />}
 
       <Modal
         open={modalOpen}

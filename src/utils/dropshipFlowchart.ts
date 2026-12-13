@@ -26,6 +26,7 @@ export type DropshipFlowNodeId =
   | 'stock_alternative'
   | 'collect_order_data'
   | 'order_audit_5pt'
+  | 'send_invoice'
   | 'pay_prepaid_auto'
   | 'pay_manual_transfer'
   | 'pay_cod_scoring'
@@ -82,15 +83,15 @@ export const DROPSHIP_FLOW_PHASES: DropshipFlowPhaseSpec[] = [
   },
   {
     id: 'DATA_VERIFIKASI',
-    title: 'Fase 2 · Order & Audit Pra-Bayar',
-    subtitle: 'Data kirim, ongkir & audit 4 poin',
+    title: 'Fase 2 · Order, Audit & Invoice',
+    subtitle: 'Data kirim, audit 4 poin & kirim invoice WA',
     colStart: 1,
     colSpan: 1,
   },
   {
     id: 'VALIDASI_BAYAR',
-    title: 'Fase 3 · Invoice & Cek Bayar/COD',
-    subtitle: 'Kirim invoice WA, mutasi & skoring COD',
+    title: 'Fase 3 · Validasi Pembayaran & COD',
+    subtitle: 'Gateway otomatis, mutasi bank & skoring COD',
     colStart: 2,
     colSpan: 1,
   },
@@ -223,73 +224,95 @@ export const DROPSHIP_FLOW_NODES: DropshipFlowNodeSpec[] = [
     ],
   },
   {
+    id: 'send_invoice',
+    stepCode: '05',
+    phase: 'DATA_VERIFIKASI',
+    branch: 'main',
+    col: 1,
+    row: 2,
+    shortTitle: 'Kirim Invoice ke Pembeli',
+    title: 'Kirim Invoice Resmi & Instruksi Pembayaran (WA)',
+    workflowStageRef: 'Tahap 1/8 · Langkah 5 (Invoice)',
+    actorRole: 'CS & Order Admin',
+    sla: 'Maks 15 menit',
+    targetPage: 'orders',
+    ctaLabel: 'Kirim Invoice Pesanan',
+    inputTrigger: '4/4 audit pra-bayar (stok, alamat/ongkir, duplikat, margin) lulus dan pesanan siap ditagihkan.',
+    gateOutput: 'Invoice resmi beserta rincian item, ongkir, total (+ kode unik untuk transfer bank) atau nominal tunai COD terkirim ke pembeli.',
+    sopSteps: [
+      'Kirim ringkasan Invoice resmi berisi daftar produk, ongkir, dan total tagihan ke WhatsApp pembeli.',
+      'Untuk Transfer Bank manual, sertakan nominal + kode unik transfer dan rekening tujuan toko agar rekonsiliasi akurat.',
+      'Untuk COD, sampaikan nominal tunai yang wajib disiapkan pembeli saat kurir tiba sebelum masuk tahap validasi risiko COD.',
+    ],
+  },
+  {
     id: 'pay_prepaid_auto',
-    stepCode: '5A',
+    stepCode: '6A',
     phase: 'VALIDASI_BAYAR',
     branch: 'prepaid',
     col: 2,
     row: 0,
-    shortTitle: 'Invoice & Prepaid Otomatis',
-    title: 'Kirim Invoice WA & Validasi Prepaid Otomatis (VA/QRIS)',
-    workflowStageRef: 'Tahap 1/8 · Langkah 5 (Gateway)',
+    shortTitle: 'Validasi Prepaid Otomatis',
+    title: 'Validasi Pembayaran Prepaid Otomatis (VA/QRIS)',
+    workflowStageRef: 'Tahap 1/8 · Langkah 6 (Gateway)',
     actorRole: 'CS / Sistem Otomatis',
     sla: 'Real-time',
     targetPage: 'payment-validation',
     ctaLabel: 'Buka Cek Bayar & COD',
-    inputTrigger: '4 poin pra-bayar lulus dan pembeli memilih Virtual Account, QRIS / E-Wallet, atau Escrow Marketplace.',
-    gateOutput: 'Invoice terkirim, PaymentStatus = PAID terkonfirmasi otomatis, dan order siap lanjut ke Tahap 2/8.',
+    inputTrigger: 'Invoice telah dikirim dan pembeli membayar melalui Virtual Account, QRIS / E-Wallet, atau Escrow Marketplace.',
+    gateOutput: 'PaymentStatus = PAID terkonfirmasi otomatis dari gateway/escrow dan order siap lanjut ke Tahap 2/8.',
     sopSteps: [
-      'Kirim ringkasan Invoice & instruksi pembayaran melalui WhatsApp jika tagihan belum terbayar.',
-      'Verifikasi notifikasi pelunasan otomatis dari payment gateway atau webhook marketplace, lalu luluskan Tahap 1/8 ke VERIFIED.',
+      'Pantau notifikasi pelunasan otomatis dari payment gateway atau webhook marketplace untuk pesanan terkait.',
+      'Jika belum terbayar, kirim pengingat bukti bayar via WhatsApp; setelah dana terverifikasi lunas, luluskan ke Tahap 2/8 (VERIFIED).',
     ],
   },
   {
     id: 'pay_manual_transfer',
-    stepCode: '5B',
+    stepCode: '6B',
     phase: 'VALIDASI_BAYAR',
     branch: 'prepaid',
     col: 2,
     row: 1,
-    shortTitle: 'Invoice & Transfer Manual',
-    title: 'Kirim Invoice WA & Cocokkan Mutasi Transfer Bank',
-    workflowStageRef: 'Tahap 1/8 · Langkah 5 (Transfer)',
+    shortTitle: 'Cek Mutasi Transfer Manual',
+    title: 'Cocokkan Mutasi Transfer Bank & Bukti Bayar',
+    workflowStageRef: 'Tahap 1/8 · Langkah 6 (Transfer)',
     actorRole: 'CS / Finance Officer',
     sla: 'Maks 2 jam',
     targetPage: 'payment-validation',
     ctaLabel: 'Rekonsiliasi Mutasi Bank',
-    inputTrigger: '4 poin pra-bayar lulus dan pembeli memilih Transfer Bank manual.',
-    gateOutput: 'Invoice + kode unik terkirim ke WA dan dana terkonfirmasi masuk mutasi rekening (BCA/Mandiri/BRI).',
+    inputTrigger: 'Invoice + kode unik telah dikirim dan pembeli melakukan Transfer Bank manual.',
+    gateOutput: 'Dana terkonfirmasi masuk mutasi rekening (BCA/Mandiri/BRI) sesuai nominal + kode unik.',
     sopSteps: [
-      'Kirim Invoice resmi beserta nominal total + kode unik dan rekening tujuan toko ke WhatsApp pembeli.',
       'Jika pembeli mengirim foto struk transfer di WA, tandai sebagai Klaim Menunggu Verifikasi Admin.',
-      'Cocokkan nominal dan referensi pada mutasi rekening asli sebelum meluluskan order ke Tahap 2/8 (VERIFIED).',
+      'Cocokkan nominal + kode unik serta referensi pada mutasi rekening asli sebelum mengesahkan lunas.',
+      'Setelah mutasi cocok, luluskan order ke Tahap 2/8 (VERIFIED) agar PO supplier dapat diterbitkan.',
     ],
   },
   {
     id: 'pay_cod_scoring',
-    stepCode: '5C',
+    stepCode: '6C',
     phase: 'VALIDASI_BAYAR',
     branch: 'cod',
     col: 2,
     row: 2,
-    shortTitle: 'Invoice & Skoring COD',
-    title: 'Kirim Invoice COD, Skoring Risiko & Konfirmasi Ulang WA',
-    workflowStageRef: 'Tahap 1/8 · Langkah 5 (COD)',
+    shortTitle: 'Skoring & Konfirmasi COD',
+    title: 'Skoring Risiko COD & Konfirmasi Ulang WA',
+    workflowStageRef: 'Tahap 1/8 · Langkah 6 (COD)',
     actorRole: 'CS / Finance Officer',
     sla: 'Maks 3 jam',
     targetPage: 'payment-validation',
     ctaLabel: 'Cek Skor Risiko COD',
-    inputTrigger: '4 poin pra-bayar lulus dan pesanan menggunakan metode COD (Bayar di Tempat).',
-    gateOutput: 'Invoice COD terkirim; Risiko Rendah auto-lolos; Sedang wajib konfirmasi WA; Tinggi wajib DP / ubah Prepaid.',
+    inputTrigger: 'Invoice COD telah dikirim dan pesanan menggunakan metode COD (Bayar di Tempat).',
+    gateOutput: 'Risiko Rendah siap disetujui; Sedang wajib balasan konfirmasi WA SIAP TERIMA; Tinggi wajib DP / ubah Prepaid.',
     sopSteps: [
-      'Kirim ringkasan Invoice total yang wajib dibayar tunai ke kurir melalui WhatsApp pembeli.',
       'Evaluasi skor risiko COD dari kelengkapan alamat, riwayat retur/komplain, nilai order, dan duplikasi.',
+      'Untuk risiko sedang, kirim Konfirmasi COD via WA dan tunggu balasan konfirmasi kesediaan membayar tunai dari pembeli.',
       'Untuk risiko tinggi, wajibkan DP pengaman ongkir atau alihkan ke Transfer/QRIS sebelum meluluskan ke Tahap 2/8.',
     ],
   },
   {
     id: 'hold_or_cancel',
-    stepCode: '5X',
+    stepCode: '6X',
     phase: 'VALIDASI_BAYAR',
     branch: 'exception',
     col: 2,
@@ -310,7 +333,7 @@ export const DROPSHIP_FLOW_NODES: DropshipFlowNodeSpec[] = [
   },
   {
     id: 'issue_po_supplier',
-    stepCode: '06',
+    stepCode: '07',
     phase: 'PO_SUPPLIER',
     branch: 'main',
     col: 3,
@@ -322,7 +345,7 @@ export const DROPSHIP_FLOW_NODES: DropshipFlowNodeSpec[] = [
     sla: 'Maks 2 jam',
     targetPage: 'fulfillment',
     ctaLabel: 'Buka Menu PO Supplier',
-    inputTrigger: 'Order lulus 5/5 audit dan berada di Tahap 2/8 (VERIFIED) atau Tahap 3/8 (WAITING FOR SUPPLIER).',
+    inputTrigger: 'Order lulus audit, invoice terkirim, pembayaran/COD tervalidasi, dan berada di Tahap 2/8 (VERIFIED) atau Tahap 3/8 (WAITING FOR SUPPLIER).',
     gateOutput: 'Pembeli dikabari, PO white-label diterbitkan per supplier, rincian PO dikirim ke WA, dan supplier mengonfirmasi antrean packing.',
     sopSteps: [
       'Tahap 2/8 (VERIFIED): Kabari pembeli via WA bahwa pesanan lolos audit, lalu terbitkan PO white-label per supplier (otomatis terpecah jika multi-SKU).',
@@ -332,7 +355,7 @@ export const DROPSHIP_FLOW_NODES: DropshipFlowNodeSpec[] = [
   },
   {
     id: 'supplier_packing',
-    stepCode: '07',
+    stepCode: '08',
     phase: 'PO_SUPPLIER',
     branch: 'main',
     col: 3,
@@ -353,7 +376,7 @@ export const DROPSHIP_FLOW_NODES: DropshipFlowNodeSpec[] = [
   },
   {
     id: 'tracking_and_ship',
-    stepCode: '08',
+    stepCode: '09',
     phase: 'KIRIM_CLOSING',
     branch: 'main',
     col: 4,
@@ -374,7 +397,7 @@ export const DROPSHIP_FLOW_NODES: DropshipFlowNodeSpec[] = [
   },
   {
     id: 'in_transit_tracking',
-    stepCode: '09',
+    stepCode: '10',
     phase: 'KIRIM_CLOSING',
     branch: 'main',
     col: 4,
@@ -395,7 +418,7 @@ export const DROPSHIP_FLOW_NODES: DropshipFlowNodeSpec[] = [
   },
   {
     id: 'rts_dispute_handling',
-    stepCode: '9X',
+    stepCode: '10X',
     phase: 'KIRIM_CLOSING',
     branch: 'exception',
     col: 4,
@@ -416,7 +439,7 @@ export const DROPSHIP_FLOW_NODES: DropshipFlowNodeSpec[] = [
   },
   {
     id: 'delivered_settlement',
-    stepCode: '10',
+    stepCode: '11',
     phase: 'KIRIM_CLOSING',
     branch: 'closing',
     col: 5,
@@ -437,7 +460,7 @@ export const DROPSHIP_FLOW_NODES: DropshipFlowNodeSpec[] = [
   },
   {
     id: 'closing_completed',
-    stepCode: '11',
+    stepCode: '12',
     phase: 'KIRIM_CLOSING',
     branch: 'closing',
     col: 5,
@@ -464,9 +487,10 @@ export const DROPSHIP_FLOW_EDGES: DropshipFlowEdgeSpec[] = [
   { from: 'supplier_stock_check', to: 'collect_order_data', branch: 'main', label: 'Ready' },
   { from: 'stock_alternative', to: 'collect_order_data', branch: 'main', label: 'Alternatif' },
   { from: 'collect_order_data', to: 'order_audit_5pt', branch: 'main', label: 'Order Baru' },
-  { from: 'order_audit_5pt', to: 'pay_prepaid_auto', branch: 'prepaid', label: 'VA / QRIS' },
-  { from: 'order_audit_5pt', to: 'pay_manual_transfer', branch: 'prepaid', label: 'Transfer' },
-  { from: 'order_audit_5pt', to: 'pay_cod_scoring', branch: 'cod', label: 'COD' },
+  { from: 'order_audit_5pt', to: 'send_invoice', branch: 'main', label: 'Lolos Audit' },
+  { from: 'send_invoice', to: 'pay_prepaid_auto', branch: 'prepaid', label: 'VA / QRIS' },
+  { from: 'send_invoice', to: 'pay_manual_transfer', branch: 'prepaid', label: 'Transfer' },
+  { from: 'send_invoice', to: 'pay_cod_scoring', branch: 'cod', label: 'COD' },
   { from: 'pay_manual_transfer', to: 'hold_or_cancel', branch: 'exception', label: 'Invalid' },
   { from: 'pay_cod_scoring', to: 'hold_or_cancel', branch: 'exception', label: 'Ditolak' },
   { from: 'pay_prepaid_auto', to: 'issue_po_supplier', branch: 'prepaid', label: 'Lunas' },
@@ -496,7 +520,11 @@ export function isNodeInFilterMode(
     return node.phase === 'WA_PRA_ORDER' || node.id === 'collect_order_data';
   }
   if (mode === 'PAYMENT_COD') {
-    return node.id === 'order_audit_5pt' || node.phase === 'VALIDASI_BAYAR';
+    return (
+      node.id === 'order_audit_5pt' ||
+      node.id === 'send_invoice' ||
+      node.phase === 'VALIDASI_BAYAR'
+    );
   }
   if (mode === 'PO_SHIPPING') {
     return (
@@ -552,6 +580,25 @@ function hasPrePaymentAuditComplete(order: Order): boolean {
   );
 }
 
+function hasInvoiceSentForOrder(order: Order): boolean {
+  const resetCutoff =
+    order.wizardStepResets?.['step-ver-invoice'] ||
+    order.stageResetTimestamps?.VERIFICATION ||
+    order.stageResetTimestamps?.NEW ||
+    '';
+  return (order.operationalLogs || []).some((log) => {
+    if (
+      log.actionCode !== 'WA_KIRIM_INVOICE' &&
+      log.actionCode !== 'INVOICE_SENT_CONFIRMED' &&
+      log.actionCode !== 'STEP_RERUN_WA_BUYER_INVOICE'
+    ) {
+      return false;
+    }
+    if (!resetCutoff) return true;
+    return log.timestamp >= resetCutoff;
+  });
+}
+
 export function classifyOrderFlowNode(
   order: Order,
   _purchaseOrders: PurchaseOrder[]
@@ -577,7 +624,7 @@ export function classifyOrderFlowNode(
     return 'issue_po_supplier';
   }
 
-  // Tahap 1/8 (NEW atau VERIFICATION): pastikan 4 audit pra-bayar selesai lebih dulu sebelum validasi bayar/COD
+  // Tahap 1/8 (NEW atau VERIFICATION): pastikan 4 audit pra-bayar selesai lebih dulu sebelum kirim invoice & validasi bayar/COD
   if (!hasPrePaymentAuditComplete(order)) {
     return 'order_audit_5pt';
   }
@@ -585,6 +632,20 @@ export function classifyOrderFlowNode(
   const payVerified = Boolean(
     order.verificationChecklist?.payment || order.verificationEvidence?.payment?.verified
   );
+  const invoiceSent = hasInvoiceSentForOrder(order);
+  const invoiceResetActive = Boolean(
+    order.wizardStepResets?.['step-ver-invoice'] ||
+      order.stageResetTimestamps?.VERIFICATION ||
+      order.stageResetTimestamps?.NEW
+  );
+
+  // Tahap 1/8 Langkah 5: Kirim Invoice terpisah sebelum masuk validasi pembayaran / risiko COD
+  if (
+    !invoiceSent &&
+    (invoiceResetActive || (!payVerified && order.paymentStatus !== 'PAID' && !order.codVerifiedAt))
+  ) {
+    return 'send_invoice';
+  }
 
   if (order.paymentMethod === 'COD') {
     return order.codVerifiedAt || payVerified ? 'order_audit_5pt' : 'pay_cod_scoring';
@@ -615,28 +676,39 @@ export function buildOrderTracePath(
   if (current === 'order_audit_5pt') {
     return [...prefix];
   }
+  if (current === 'send_invoice') {
+    return [...prefix, 'send_invoice'];
+  }
   if (
     current === 'pay_prepaid_auto' ||
     current === 'pay_manual_transfer' ||
     current === 'pay_cod_scoring'
   ) {
-    return [...prefix, current];
+    return [...prefix, 'send_invoice', current];
   }
   if (current === 'hold_or_cancel') {
-    return [...prefix, payNode, 'hold_or_cancel'];
+    return [...prefix, 'send_invoice', payNode, 'hold_or_cancel'];
   }
   if (current === 'issue_po_supplier') {
-    return [...prefix, payNode, 'issue_po_supplier'];
+    return [...prefix, 'send_invoice', payNode, 'issue_po_supplier'];
   }
   if (current === 'supplier_packing') {
-    return [...prefix, payNode, 'issue_po_supplier', 'supplier_packing'];
+    return [...prefix, 'send_invoice', payNode, 'issue_po_supplier', 'supplier_packing'];
   }
   if (current === 'tracking_and_ship') {
-    return [...prefix, payNode, 'issue_po_supplier', 'supplier_packing', 'tracking_and_ship'];
+    return [
+      ...prefix,
+      'send_invoice',
+      payNode,
+      'issue_po_supplier',
+      'supplier_packing',
+      'tracking_and_ship',
+    ];
   }
   if (current === 'in_transit_tracking') {
     return [
       ...prefix,
+      'send_invoice',
       payNode,
       'issue_po_supplier',
       'supplier_packing',
@@ -647,6 +719,7 @@ export function buildOrderTracePath(
   if (current === 'rts_dispute_handling') {
     return [
       ...prefix,
+      'send_invoice',
       payNode,
       'issue_po_supplier',
       'supplier_packing',
@@ -658,6 +731,7 @@ export function buildOrderTracePath(
   if (current === 'delivered_settlement') {
     return [
       ...prefix,
+      'send_invoice',
       payNode,
       'issue_po_supplier',
       'supplier_packing',
@@ -668,6 +742,7 @@ export function buildOrderTracePath(
   }
   return [
     ...prefix,
+    'send_invoice',
     payNode,
     'issue_po_supplier',
     'supplier_packing',
@@ -746,6 +821,7 @@ export function computeFlowchartLiveCounts(params: {
 
   const validationStageCount =
     nodeCountMap.order_audit_5pt +
+    nodeCountMap.send_invoice +
     nodeCountMap.pay_prepaid_auto +
     nodeCountMap.pay_manual_transfer +
     nodeCountMap.pay_cod_scoring;
@@ -782,12 +858,13 @@ export const FLOWCHART_SCENARIOS: Record<
   PREPAID_CLOSING: {
     label: 'Simulasi Normal (Transfer/QRIS → Closing)',
     description:
-      'Chat WA masuk → cek stok ready → input alamat & ongkir → audit 4 poin pra-bayar → kirim invoice & cek mutasi → terbit & konfirmasi PO → QC kemas → input resi → settlement & invoice lunas → closing laba bersih.',
+      'Chat WA masuk → cek stok ready → input alamat & ongkir → audit 4 poin pra-bayar → kirim invoice WA → cocokkan mutasi transfer → terbit & konfirmasi PO → QC kemas → input resi → settlement & invoice lunas → closing laba bersih.',
     path: [
       'wa_inbound',
       'supplier_stock_check',
       'collect_order_data',
       'order_audit_5pt',
+      'send_invoice',
       'pay_manual_transfer',
       'issue_po_supplier',
       'supplier_packing',
@@ -801,12 +878,13 @@ export const FLOWCHART_SCENARIOS: Record<
   COD_CLOSING: {
     label: 'Simulasi Jalur COD → Closing',
     description:
-      'Chat WA masuk → cek stok ready → audit 4 poin pra-bayar → invoice COD, skoring risiko & konfirmasi WA → terbit & konfirmasi PO → kurir antar & tagih tunai → dana cair & lunasi PO → closing laba bersih.',
+      'Chat WA masuk → cek stok ready → audit 4 poin pra-bayar → kirim invoice COD (WA) → skoring risiko & konfirmasi WA → terbit & konfirmasi PO → kurir antar & tagih tunai → dana cair & lunasi PO → closing laba bersih.',
     path: [
       'wa_inbound',
       'supplier_stock_check',
       'collect_order_data',
       'order_audit_5pt',
+      'send_invoice',
       'pay_cod_scoring',
       'issue_po_supplier',
       'supplier_packing',
@@ -833,6 +911,7 @@ export const FLOWCHART_SCENARIOS: Record<
       'supplier_stock_check',
       'collect_order_data',
       'order_audit_5pt',
+      'send_invoice',
       'pay_cod_scoring',
       'issue_po_supplier',
       'supplier_packing',

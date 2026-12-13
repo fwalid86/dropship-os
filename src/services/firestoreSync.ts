@@ -345,6 +345,13 @@ export async function syncWorkspaceStateToFirestore(params: {
       aiMessages: state.aiMessages.slice(-25),
     });
 
+    await stageEntityDoc('buckets', 'marketplace', state.activeBusinessId, 'bucket', {
+      marketplaceSkuMappings: (state.marketplaceSkuMappings || []).slice(0, 200),
+      marketplaceOrderQueue: (state.marketplaceOrderQueue || []).slice(0, 80),
+      marketplaceSettlements: (state.marketplaceSettlements || []).slice(0, 120),
+      marketplaceSyncLogs: (state.marketplaceSyncLogs || []).slice(0, 80),
+    });
+
     const nextRevision = (session.syncRevision || 1) + 1;
     if (ownerId === params.user.uid) {
       batch.update(doc(db, 'workspaces', workspaceId), {

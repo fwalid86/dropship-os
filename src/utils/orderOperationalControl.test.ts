@@ -139,14 +139,15 @@ test('legacy NEW status normalizes seamlessly to VERIFICATION as the first pipel
   assert.equal(spec.stage, 'VERIFICATION');
   assert.equal(spec.primaryNextStatus, 'VERIFIED');
   assert.equal(spec.canAdvancePrimary, false);
-  assert.equal(spec.workflowSteps.length, 6);
+  assert.equal(spec.workflowSteps.length, 7);
   assert.equal(spec.workflowSteps[0].controlType, 'AUDIT_SUPPLIER_STOCK');
-  assert.equal(spec.workflowSteps[4].controlType, 'VERIFY_PAYMENT_OR_COD');
-  assert.equal(spec.workflowSteps[5].controlType, 'ADVANCE_STAGE');
-  assert.equal(spec.workflowSteps[5].status, 'blocked');
+  assert.equal(spec.workflowSteps[4].controlType, 'WA_BUYER_INVOICE');
+  assert.equal(spec.workflowSteps[5].controlType, 'VERIFY_PAYMENT_OR_COD');
+  assert.equal(spec.workflowSteps[6].controlType, 'ADVANCE_STAGE');
+  assert.equal(spec.workflowSteps[6].status, 'blocked');
 });
 
-test('VERIFICATION stage blocks advance until 5/5 checklist is complete and exposes embedded step controls', () => {
+test('VERIFICATION stage blocks advance until audit, invoice, and payment are complete and exposes separated invoice & payment controls', () => {
   const order = makeOrder({ fulfillmentStatus: 'VERIFICATION' });
   const spec = getStageOperationalControlSpec({
     order,
@@ -157,7 +158,7 @@ test('VERIFICATION stage blocks advance until 5/5 checklist is complete and expo
   });
   assert.equal(spec.canAdvancePrimary, false);
   assert.ok(spec.blockReason);
-  assert.equal(spec.workflowSteps.length, 6);
+  assert.equal(spec.workflowSteps.length, 7);
   assert.deepEqual(
     spec.workflowSteps.map((s) => s.controlType),
     [
@@ -165,12 +166,147 @@ test('VERIFICATION stage blocks advance until 5/5 checklist is complete and expo
       'AUDIT_ADDRESS_COURIER',
       'AUDIT_DUPLICATE_CUSTOMER',
       'AUDIT_MARGIN',
+      'WA_BUYER_INVOICE',
       'VERIFY_PAYMENT_OR_COD',
       'ADVANCE_STAGE',
     ]
   );
-  assert.equal(spec.workflowSteps[5].status, 'blocked');
+  assert.equal(spec.workflowSteps[6].status, 'blocked');
   assert.ok(spec.waActions.some((a) => a.partyType === 'SUPPLIER' && a.intent === 'TANYA_STOK'));
+});
+
+test('VERIFICATION separates Kirim Invoice (Step 5) from Validasi Pembayaran/COD (Step 6) with locking and reset support', () => {
+  const auditedPrePayOrder = makeOrder({
+    fulfillmentStatus: 'VERIFICATION',
+    paymentStatus: 'UNPAID',
+    paymentMethod: 'TRANSFER_BANK',
+    verificationChecklist: {
+      supplier_stock: true,
+      address_courier: true,
+      duplicate_customer: true,
+      margin: true,
+      payment: false,
+    },
+    verificationEvidence: {
+      supplier_stock: {
+        key: 'supplier_stock',
+        verified: true,
+        method: 'WA_SUPPLIER_STOCK',
+        executedBy: 'Admin',
+        executedAt: '2026-12-12T09:01:00.000Z',
+        evidenceRef: 'STK-01',
+        summary: 'Ready',
+      },
+      address_courier: {
+        key: 'address_courier',
+        verified: true,
+        method: 'ADDRESS_COURIER_AUDIT',
+        executedBy: 'Admin',
+        executedAt: '2026-12-12T09:02:00.000Z',
+        evidenceRef: 'ADR-01',
+        summary: 'Lengkap',
+      },
+      duplicate_customer: {
+        key: 'duplicate_customer',
+        verified: true,
+        method: 'DUPLICATE_CUSTOMER_AUDIT',
+        executedBy: 'Admin',
+        executedAt: '2026-12-12T09:03:00.000Z',
+        evidenceRef: 'DUP-01',
+        summary: 'Aman',
+      },
+      margin: {
+        key: 'margin',
+        verified: true,
+        method: 'MARGIN_AUDIT',
+        executedBy: 'Admin',
+        executedAt: '2026-12-12T09:04:00.000Z',
+        evidenceRef: 'MRG-01',
+        summary: 'Positif',
+      },
+    },
+  });
+
+  // Before invoice sent: Step 5 (invoice) is unlocked & pending, Step 6 (payment) is locked
+  const specBeforeInvoice = getStageOperationalControlSpec({
+    order: auditedPrePayOrder,
+    allBusinessOrders: [auditedPrePayOrder],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+  });
+  assert.equal(specBeforeInvoice.workflowSteps[4].id, 'step-ver-invoice');
+  assert.equal(specBeforeInvoice.workflowSteps[4].status, 'pending');
+  assert.equal(specBeforeInvoice.workflowSteps[5].id, 'step-ver-payment');
+  assert.equal(specBeforeInvoice.workflowSteps[5].status, 'pending');
+  assert.equal(isWizardStepLocked(specBeforeInvoice.workflowSteps, 4), false);
+  assert.equal(isWizardStepLocked(specBeforeInvoice.workflowSteps, 5), true);
+
+  // After sending invoice via WA: Step 5 becomes done and Step 6 unlocks, without marking payment done
+  const afterInvoiceOrder = makeOrder({
+    ...auditedPrePayOrder,
+    operationalLogs: [
+      {
+        id: 'op-inv-1',
+        stage: 'VERIFICATION',
+        actionCode: 'WA_KIRIM_INVOICE',
+        label: 'Kirim Invoice WA',
+        actor: 'Admin',
+        timestamp: '2026-12-12T09:10:00.000Z',
+        detail: 'Invoice dikirim ke pembeli',
+        targetParty: 'CUSTOMER',
+      },
+    ],
+  });
+  const specAfterInvoice = getStageOperationalControlSpec({
+    order: afterInvoiceOrder,
+    allBusinessOrders: [afterInvoiceOrder],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+  });
+  assert.equal(specAfterInvoice.workflowSteps[4].status, 'done');
+  assert.equal(specAfterInvoice.workflowSteps[4].waExchange?.state, 'WAITING_REPLY');
+  assert.equal(specAfterInvoice.workflowSteps[5].status, 'pending');
+  assert.equal(specAfterInvoice.workflowSteps[5].waExchange?.state, 'NOT_SENT');
+  assert.equal(isWizardStepLocked(specAfterInvoice.workflowSteps, 5), false);
+  assert.equal(isWizardStepLocked(specAfterInvoice.workflowSteps, 6), true);
+
+  // Resetting step-ver-invoice reverts Step 5 to pending and re-locks Step 6 & Step 7 even if payment was verified
+  const resetInvoiceOrder = makeOrder({
+    ...afterInvoiceOrder,
+    paymentStatus: 'PAID',
+    verificationChecklist: {
+      ...auditedPrePayOrder.verificationChecklist!,
+      payment: true,
+    },
+    verificationEvidence: {
+      ...auditedPrePayOrder.verificationEvidence,
+      payment: {
+        key: 'payment',
+        verified: true,
+        method: 'AUTO_GATEWAY',
+        executedBy: 'Admin',
+        executedAt: '2026-12-12T09:15:00.000Z',
+        evidenceRef: 'MUT-001',
+        summary: 'Lunas',
+      },
+    },
+    wizardStepResets: {
+      'step-ver-invoice': '2026-12-12T09:20:00.000Z',
+    },
+  });
+  const specResetInvoice = getStageOperationalControlSpec({
+    order: resetInvoiceOrder,
+    allBusinessOrders: [resetInvoiceOrder],
+    suppliers: [supplier],
+    products: [product],
+    purchaseOrders: [],
+  });
+  assert.equal(specResetInvoice.workflowSteps[4].status, 'pending');
+  assert.equal(specResetInvoice.canAdvancePrimary, false);
+  assert.equal(isWizardStepLocked(specResetInvoice.workflowSteps, 5), true);
+  assert.equal(isWizardStepLocked(specResetInvoice.workflowSteps, 6), true);
 });
 
 test('VERIFICATION stage handles Prepaid pending, COD Medium, and COD High payment evaluations', () => {
@@ -860,9 +996,9 @@ test('buildWizardStageSummary summarizes completed steps, operational snapshot, 
   assert.equal(verSummary.nextStageLabel, 'Terverifikasi');
   assert.equal(verSummary.nextStageOwnerRole, 'Admin');
   assert.equal(verSummary.readyToAdvance, true);
-  assert.equal(verSummary.completedStepsCount, 5);
-  assert.equal(verSummary.totalActionStepsCount, 5);
-  assert.equal(verSummary.stepSummaries.length, 5);
+  assert.equal(verSummary.completedStepsCount, 6);
+  assert.equal(verSummary.totalActionStepsCount, 6);
+  assert.equal(verSummary.stepSummaries.length, 6);
   assert.ok(verSummary.stepSummaries.every((s) => s.status === 'done'));
   assert.equal(verSummary.previousStageResults.length, 0);
   assert.ok(

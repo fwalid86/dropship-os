@@ -17,8 +17,6 @@ import {
 import { useAppStore } from '../../stores/useAppStore';
 import { requestConfirm } from '../../stores/useConfirmStore';
 import {
-  CommunicationPartyType,
-  ConversationMessage,
   Customer,
   Order,
   OrderRajaOngkirCheck,
@@ -48,7 +46,6 @@ import {
   WizardStepProcessResult,
   WizardStepWaExchangeState,
 } from '../../utils/orderOperationalControl';
-import { normalizeIndonesianPhone } from '../../utils/communicationTemplates';
 import { getDeterministicUniqueCode } from '../../utils/paymentValidationAutomation';
 import {
   calculateOrderWeightGrams,
@@ -99,6 +96,7 @@ export function OrderStageControlPanel({
   const updateOrderPaymentValidation = useAppStore((s) => s.updateOrderPaymentValidation);
   const updatePurchaseOrderStatus = useAppStore((s) => s.updatePurchaseOrderStatus);
   const confirmCustomerPaymentClaim = useAppStore((s) => s.confirmCustomerPaymentClaim);
+  const confirmOrderInvoiceSent = useAppStore((s) => s.confirmOrderInvoiceSent);
   const markPurchaseOrderPaid = useAppStore((s) => s.markPurchaseOrderPaid);
   const switchOrderSupplier = useAppStore((s) => s.switchOrderSupplier);
   const updateOrderRajaOngkirCheck = useAppStore((s) => s.updateOrderRajaOngkirCheck);
@@ -106,7 +104,6 @@ export function OrderStageControlPanel({
   const resetWizardStep = useAppStore((s) => s.resetWizardStep);
   const cancelOrderStage = useAppStore((s) => s.cancelOrderStage);
   const conversations = useAppStore((s) => s.conversations);
-  const player = useAppStore((s) => s.player);
 
   const [addressDraft, setAddressDraft] = useState(order.shippingAddress || '');
   const [courierDraft, setCourierDraft] = useState(order.shippingProvider || 'JNE Reguler');
@@ -433,167 +430,43 @@ export function OrderStageControlPanel({
     </div>
   );
 
-  const getPartyWaThread = (partyType: CommunicationPartyType): {
-    partyName: string;
-    partyPhone: string;
-    messages: ConversationMessage[];
-  } => {
-    const partyName =
-      partyType === 'SUPPLIER'
-        ? supplier?.name || 'Supplier'
-        : customer?.name || order.customerName;
-    const partyPhone =
-      partyType === 'SUPPLIER'
-        ? supplier?.whatsapp || supplier?.phone || ''
-        : customer?.whatsapp || customer?.phone || '';
-    const targetPhone = normalizeIndonesianPhone(partyPhone);
-    const conv = conversations.find((c) => {
-      if (c.businessId !== order.businessId || c.channel !== 'WhatsApp') return false;
-      if ((c.partyType || 'CUSTOMER') !== partyType) return false;
-      if (partyType === 'CUSTOMER') {
-        if (c.customerId && c.customerId === order.customerId) return true;
-      } else if (c.supplierId && primarySupplierId && c.supplierId === primarySupplierId) {
-        return true;
-      }
-      return Boolean(targetPhone && normalizeIndonesianPhone(c.phone || '') === targetPhone);
-    });
-    const messages = conv
-      ? conv.messages
-          .filter(
-            (m) =>
-              (m.sender === 'AGENT' || m.sender === partyType) &&
-              (!m.relatedOrderNumber || m.relatedOrderNumber === order.orderNumber)
-          )
-          .slice(-6)
-      : [];
-    return { partyName, partyPhone, messages };
-  };
-
-  const renderSingleWaChatBox = (
+  const renderOpenChatButton = (
     exchange: WizardStepWaExchangeState,
-    canInteract: boolean
+    requiresReply = true
   ) => {
-    const { partyName, partyPhone, messages } = getPartyWaThread(exchange.partyType);
     const partyRoleLabel = exchange.partyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli';
     const isWaiting = exchange.state === 'WAITING_REPLY';
-    const isReplied = exchange.state === 'REPLIED';
+    const isBlockingWait = isWaiting && requiresReply;
 
     return (
-      <div
+      <Button
         key={`${exchange.partyType}-${exchange.expectedIntent}`}
-        data-testid={`step-wa-chat-${exchange.partyType}`}
-        className="p-3 rounded-lg bg-slate-50/90 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 space-y-2.5"
+        size="sm"
+        variant={isBlockingWait ? 'primary' : 'secondary'}
+        data-testid={`open-step-chat-${exchange.partyType}`}
+        disabled={exchange.partyType === 'SUPPLIER' && !supplier}
+        onClick={() => handleQuickWaTrigger(exchange.partyType, exchange.expectedIntent)}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-slate-200/70 dark:border-slate-800">
-          <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-900 dark:text-slate-100">
-            <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-            <span>
-              Chat Khusus: {player.ownerName} (Admin) &harr; {partyName} ({partyRoleLabel})
-            </span>
-          </div>
-          <span
-            className={`text-[10px] font-mono font-semibold ${
-              isReplied
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : isWaiting
-                  ? 'text-amber-600 dark:text-amber-400'
-                  : 'text-slate-500 dark:text-slate-400'
-            }`}
-          >
-            {isReplied
-              ? 'Balasan Konfirmasi Diterima'
-              : isWaiting
-                ? 'Menunggu Balasan Konfirmasi'
-                : 'Belum Dikirim WA'}
-          </span>
-        </div>
-
-        {isWaiting && (
-          <div
-            data-testid="step-wa-waiting-notice"
-            className="p-2 rounded-md bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-700 dark:text-amber-300"
-          >
-            Pesan WA terkirim pada {formatDateID(exchange.outboundAt || '', true)}. Langkah ini{' '}
-            <strong>wajib menunggu balasan konfirmasi {partyRoleLabel.toLowerCase()}</strong> sebelum dapat lanjut ke langkah berikutnya.
-          </div>
-        )}
-
-        <div className="rounded-md bg-white dark:bg-slate-950 border border-slate-200/70 dark:border-slate-800 p-2.5 space-y-1.5 max-h-48 overflow-y-auto">
-          {messages.length === 0 ? (
-            <div className="text-[11px] text-slate-500 dark:text-slate-400 py-2 text-center">
-              Belum ada percakapan WhatsApp antara Admin dan {partyName} ({partyPhone || 'No WA belum diisi'}) untuk pesanan ini.
-            </div>
-          ) : (
-            messages.map((msg) => {
-              const isAgent = msg.sender === 'AGENT';
-              return (
-                <div
-                  key={msg.id}
-                  className={`flex ${isAgent ? 'justify-end' : 'justify-start'}`}
-                >
-                  <div
-                    className={`max-w-[85%] rounded-lg px-2.5 py-1.5 border text-[11px] space-y-0.5 ${
-                      isAgent
-                        ? 'bg-blue-600 text-white border-blue-700'
-                        : 'bg-slate-50 dark:bg-slate-900 text-slate-800 dark:text-slate-100 border-slate-200 dark:border-slate-800'
-                    }`}
-                  >
-                    <div
-                      className={`text-[10px] font-semibold ${
-                        isAgent ? 'text-blue-100' : 'text-slate-500 dark:text-slate-400'
-                      }`}
-                    >
-                      {isAgent
-                        ? msg.handledByAi
-                          ? 'Agen AI (Admin)'
-                          : msg.senderName || 'Admin'
-                        : `${msg.senderName || partyName} (${partyRoleLabel})`}
-                      <span className="font-mono font-normal ml-1.5 opacity-80">
-                        {formatDateID(msg.timestamp, true)}
-                      </span>
-                    </div>
-                    <div className="whitespace-pre-wrap leading-snug">{msg.text}</div>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
-            Kontak {partyRoleLabel}: {partyPhone || 'Belum terdata'}
-          </span>
-          {canInteract && (
-            <Button
-              size="sm"
-              variant={isWaiting ? 'primary' : 'ghost'}
-              data-testid={`open-step-chat-${exchange.partyType}`}
-              disabled={exchange.partyType === 'SUPPLIER' && !supplier}
-              onClick={() =>
-                handleQuickWaTrigger(exchange.partyType, exchange.expectedIntent)
-              }
-            >
-              <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                {isWaiting
-                  ? `Buka Chat & Terima Balasan ${partyRoleLabel}`
-                  : `Buka Chat Khusus ${partyRoleLabel} (WA)`}
-              </span>
-            </Button>
-          )}
-        </div>
-      </div>
+        <MessageCircle
+          className={`w-3.5 h-3.5 shrink-0 ${isBlockingWait ? '' : 'text-emerald-500'}`}
+        />
+        <span>
+          {isBlockingWait
+            ? `Buka Chat & Terima Balasan ${partyRoleLabel} (WA)`
+            : `Buka Chat ${partyRoleLabel} (WA)`}
+        </span>
+      </Button>
     );
   };
 
   const renderStepWaChatPanel = (step: PhaseWorkflowStep) => {
     if (!step.waExchange && !step.secondaryWaExchange) return null;
-    const canInteract = isStepInteractive(step);
+    if (!isStepInteractive(step)) return null;
+    const requiresReply = step.controlType !== 'WA_BUYER_INVOICE';
     return (
-      <div data-testid="step-wa-chat-panel" className="space-y-2.5">
-        {step.waExchange && renderSingleWaChatBox(step.waExchange, canInteract)}
-        {step.secondaryWaExchange && renderSingleWaChatBox(step.secondaryWaExchange, canInteract)}
+      <div data-testid="step-wa-chat-panel" className="flex flex-wrap items-center gap-2">
+        {step.waExchange && renderOpenChatButton(step.waExchange, requiresReply)}
+        {step.secondaryWaExchange && renderOpenChatButton(step.secondaryWaExchange, true)}
       </div>
     );
   };
@@ -825,16 +698,55 @@ export function OrderStageControlPanel({
       }
 
       case 'WA_BUYER_INVOICE': {
+        const isStepDone = step.status === 'done';
+        const invoiceButtonLabel = isStepDone
+          ? 'Kirim Ulang Invoice (WA)'
+          : payEval.paymentPath === 'MANUAL_TRANSFER'
+            ? 'Kirim Invoice + Kode Unik (WA)'
+            : payEval.paymentPath === 'COD'
+              ? 'Kirim Invoice COD (WA)'
+              : 'Kirim Invoice via WA';
+
         return (
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              size="sm"
-              variant={step.status === 'done' ? 'ghost' : 'secondary'}
-              onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
-            >
-              <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-              <span>{step.status === 'done' ? 'Kirim Ulang Invoice (WA)' : 'Kirim Invoice via WA'}</span>
-            </Button>
+          <div className="space-y-2 pt-1">
+            <div className="text-[11px] font-mono text-blue-600 dark:text-blue-400">
+              {payEval.paymentPath === 'MANUAL_TRANSFER'
+                ? `Nominal + Kode Unik Wajib: ${formatIDR(order.totalOrderValue + uniqueCode)} (kode ${uniqueCode})`
+                : payEval.paymentPath === 'COD'
+                  ? `Total Tagihan Tunai COD: ${formatIDR(order.totalOrderValue)}`
+                  : `Total Tagihan Invoice (${order.paymentMethod || 'Prepaid'}): ${formatIDR(order.totalOrderValue)}`}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant={isStepDone ? 'ghost' : 'secondary'}
+                onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
+              >
+                <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>{invoiceButtonLabel}</span>
+              </Button>
+              {!isStepDone && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    requestConfirm({
+                      title: 'Tandai Invoice Terkirim',
+                      message: `Tandai invoice pesanan ${order.orderNumber} (${formatIDR(order.totalOrderValue)}) sudah dikirim ke pembeli (melalui kanal marketplace atau chat manual) agar dapat lanjut ke langkah Validasi Pembayaran?`,
+                      confirmLabel: 'Ya, Tandai Terkirim',
+                      onConfirm: () =>
+                        confirmOrderInvoiceSent(
+                          order.id,
+                          `Invoice tagihan ${order.orderNumber} (${order.channelType}) dikonfirmasi sudah dikirim ke pembeli.`
+                        ),
+                    })
+                  }
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Tandai Invoice Terkirim (Kanal/Manual)</span>
+                </Button>
+              )}
+            </div>
           </div>
         );
       }
@@ -958,14 +870,6 @@ export function OrderStageControlPanel({
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
-                >
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>Kirim Invoice COD (WA)</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
                   onClick={() => handleQuickWaTrigger('CUSTOMER', 'KONFIRMASI_COD')}
                 >
                   <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
@@ -996,14 +900,6 @@ export function OrderStageControlPanel({
                   >
                     <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                     <span>Konfirmasi COD (WA)</span>
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
-                  >
-                    <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                    <span>Kirim Invoice COD (WA)</span>
                   </Button>
                   {!isStepDone && (
                     <Button
@@ -1040,7 +936,7 @@ export function OrderStageControlPanel({
                 </div>
                 {!isStepDone && !isBuyerWaReplied && (
                   <div className="text-[11px] text-amber-600 dark:text-amber-400">
-                    Kirim WA Konfirmasi COD terlebih dahulu dan tunggu balasan konfirmasi &ldquo;SIAP TERIMA&rdquo; dari pembeli di chat di atas sebelum menandai langkah ini selesai.
+                    Kirim WA Konfirmasi COD terlebih dahulu dan tunggu balasan konfirmasi &ldquo;SIAP TERIMA&rdquo; dari pembeli melalui chat WhatsApp sebelum menandai langkah ini selesai.
                   </div>
                 )}
               </div>
@@ -1073,14 +969,6 @@ export function OrderStageControlPanel({
                 >
                   <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                   <span>Minta DP via WA</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
-                >
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>Kirim Invoice (WA)</span>
                 </Button>
                 {!isStepDone && (
                   <>
@@ -1139,32 +1027,23 @@ export function OrderStageControlPanel({
 
         if (payEval.paymentPath === 'MANUAL_TRANSFER') {
           if (order.paymentStatus === 'PAID' && payAudit?.autoPassed) {
+            if (isStepDone) return null;
             return (
               <div className="flex flex-wrap items-center gap-2">
-                {!isStepDone && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() =>
-                      requestConfirm({
-                        title: 'Sahkan Bukti & Tandai Selesai',
-                        message: `Sahkan bukti transfer bank untuk pesanan ${order.orderNumber} dan tandai langkah pembayaran SELESAI?`,
-                        confirmLabel: 'Ya, Tandai Selesai',
-                        onConfirm: () => executeVerificationProcess(order.id, 'payment'),
-                      })
-                    }
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                    <span>Sahkan Bukti &amp; Tandai Selesai</span>
-                  </Button>
-                )}
                 <Button
                   size="sm"
-                  variant="ghost"
-                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
+                  variant="secondary"
+                  onClick={() =>
+                    requestConfirm({
+                      title: 'Sahkan Bukti & Tandai Selesai',
+                      message: `Sahkan bukti transfer bank untuk pesanan ${order.orderNumber} dan tandai langkah pembayaran SELESAI?`,
+                      confirmLabel: 'Ya, Tandai Selesai',
+                      onConfirm: () => executeVerificationProcess(order.id, 'payment'),
+                    })
+                  }
                 >
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>Kirim Invoice + Kode Unik (WA)</span>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                  <span>Sahkan Bukti &amp; Tandai Selesai</span>
                 </Button>
               </div>
             );
@@ -1215,14 +1094,6 @@ export function OrderStageControlPanel({
                 <Button
                   size="sm"
                   variant="ghost"
-                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
-                >
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>Kirim Invoice + Kode Unik (WA)</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
                   onClick={() => handleQuickWaTrigger('CUSTOMER', 'MINTA_BUKTI_BAYAR')}
                 >
                   <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
@@ -1233,80 +1104,63 @@ export function OrderStageControlPanel({
           );
         }
 
+        if (order.paymentStatus === 'PAID' && payAudit?.autoPassed) {
+          if (isStepDone) return null;
+          return (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  requestConfirm({
+                    title: 'Sahkan Gateway & Tandai Selesai',
+                    message: `Sahkan verifikasi pembayaran gateway untuk pesanan ${order.orderNumber} dan tandai langkah pembayaran SELESAI?`,
+                    confirmLabel: 'Ya, Tandai Selesai',
+                    onConfirm: () => executeVerificationProcess(order.id, 'payment'),
+                  })
+                }
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>Sahkan Gateway &amp; Tandai Selesai</span>
+              </Button>
+            </div>
+          );
+        }
+
         return (
           <div className="flex flex-wrap items-center gap-2">
-            {order.paymentStatus === 'PAID' && payAudit?.autoPassed ? (
-              <>
-                {!isStepDone && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() =>
-                      requestConfirm({
-                        title: 'Sahkan Gateway & Tandai Selesai',
-                        message: `Sahkan verifikasi pembayaran gateway untuk pesanan ${order.orderNumber} dan tandai langkah pembayaran SELESAI?`,
-                        confirmLabel: 'Ya, Tandai Selesai',
-                        onConfirm: () => executeVerificationProcess(order.id, 'payment'),
-                      })
-                    }
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                    <span>Sahkan Gateway &amp; Tandai Selesai</span>
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
-                >
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>Kirim Invoice (WA)</span>
-                </Button>
-              </>
-            ) : (
-              <>
-                {!isStepDone && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() =>
-                      requestConfirm({
-                        title: 'Konfirmasi Lunas & Tandai Selesai',
-                        message: `Konfirmasi dana pembayaran gateway/escrow untuk pesanan ${order.orderNumber} sudah diterima lunas dan tandai langkah SELESAI?`,
-                        confirmLabel: 'Ya, Lunas & Selesai',
-                        onConfirm: () =>
-                          updateOrderPaymentValidation(order.id, {
-                            paymentStatus: 'PAID',
-                            paymentReference:
-                              order.paymentReference || `GW-${order.orderNumber.slice(-4)}`,
-                            markPaymentCheckDone: true,
-                            note: 'Pembayaran gateway / escrow dikonfirmasi lunas',
-                          }),
-                      })
-                    }
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                    <span>Konfirmasi Lunas &amp; Tandai Selesai</span>
-                  </Button>
-                )}
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'KIRIM_INVOICE')}
-                >
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>Kirim Invoice (WA)</span>
-                </Button>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => handleQuickWaTrigger('CUSTOMER', 'MINTA_BUKTI_BAYAR')}
-                >
-                  <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>Minta Bukti Bayar (WA)</span>
-                </Button>
-              </>
+            {!isStepDone && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() =>
+                  requestConfirm({
+                    title: 'Konfirmasi Lunas & Tandai Selesai',
+                    message: `Konfirmasi dana pembayaran gateway/escrow untuk pesanan ${order.orderNumber} sudah diterima lunas dan tandai langkah SELESAI?`,
+                    confirmLabel: 'Ya, Lunas & Selesai',
+                    onConfirm: () =>
+                      updateOrderPaymentValidation(order.id, {
+                        paymentStatus: 'PAID',
+                        paymentReference:
+                          order.paymentReference || `GW-${order.orderNumber.slice(-4)}`,
+                        markPaymentCheckDone: true,
+                        note: 'Pembayaran gateway / escrow dikonfirmasi lunas',
+                      }),
+                  })
+                }
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                <span>Konfirmasi Lunas &amp; Tandai Selesai</span>
+              </Button>
             )}
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => handleQuickWaTrigger('CUSTOMER', 'MINTA_BUKTI_BAYAR')}
+            >
+              <MessageCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              <span>Minta Bukti Bayar (WA)</span>
+            </Button>
           </div>
         );
       }

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Settings2, Store } from 'lucide-react';
+import { ExternalLink, Plug, Settings2, Store } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { requestConfirm } from '../stores/useConfirmStore';
 import { SalesChannel } from '../types/domain';
@@ -13,7 +13,8 @@ export function ChannelsPage() {
   const orders = useAppStore((s) => s.orders);
   const products = useAppStore((s) => s.products);
   const updateChannel = useAppStore((s) => s.updateChannel);
-  const pushToast = useAppStore((s) => s.pushToast);
+  const marketplaceConnections = useAppStore((s) => s.marketplaceConnections);
+  const setActivePage = useAppStore((s) => s.setActivePage);
 
   const [editing, setEditing] = useState<SalesChannel | null>(null);
   const [storeName, setStoreName] = useState('');
@@ -67,13 +68,20 @@ export function ChannelsPage() {
 
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-xl font-bold text-slate-900 dark:text-white">
-          Kanal Penjualan &amp; Toko Terhubung
-        </h1>
-        <p className="text-xs text-slate-500 dark:text-slate-400">
-          Kelola toko marketplace, potongan komisi platform, dan status sambungan akun.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+            Kanal Penjualan &amp; Toko Terhubung
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Kelola toko marketplace, potongan komisi platform, dan status sambungan Open API (Shopee, TikTok Shop, Tokopedia, Lazada, Blibli).
+          </p>
+        </div>
+        <Button size="sm" onClick={() => setActivePage('integrations')}>
+          <Plug className="w-3.5 h-3.5" />
+          <span>Hub Open API 5 Marketplace</span>
+          <ExternalLink className="w-3 h-3" />
+        </Button>
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -83,9 +91,15 @@ export function ChannelsPage() {
             .filter((o) => o.fulfillmentStatus !== 'CANCELLED')
             .reduce((s, o) => s + o.subtotal - o.discount, 0);
 
-          const statusText = formatChannelConnectionLabel(ch.connectionStatus);
-          const statusColor =
-            ch.connectionStatus === 'DEMO_CONNECTED'
+          const matchedApiConn = marketplaceConnections.find(
+            (c) => c.channelType === ch.type && c.connected
+          );
+          const statusText = matchedApiConn
+            ? `Open API ${matchedApiConn.mode} Aktif`
+            : formatChannelConnectionLabel(ch.connectionStatus);
+          const statusColor = matchedApiConn
+            ? 'text-emerald-600 dark:text-emerald-400'
+            : ch.connectionStatus === 'DEMO_CONNECTED'
               ? 'text-blue-600 dark:text-blue-400'
               : 'text-amber-600 dark:text-amber-400';
 
@@ -135,16 +149,9 @@ export function ChannelsPage() {
                   <Button
                     size="sm"
                     variant="ghost"
-                    onClick={() =>
-                      pushToast({
-                        title: `Koneksi ${ch.type} Siap Dikonfigurasi`,
-                        description:
-                          'Masukkan kredensial resmi kanal penjualan saat toko siap terhubung otomatis.',
-                        variant: 'info',
-                      })
-                    }
+                    onClick={() => setActivePage('integrations')}
                   >
-                    Cek Koneksi
+                    Kelola Open API
                   </Button>
                   <Button size="sm" variant="secondary" onClick={() => openEdit(ch)}>
                     <Settings2 className="w-3.5 h-3.5" />

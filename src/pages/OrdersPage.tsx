@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckSquare,
   Download,
   FileUp,
@@ -26,6 +27,7 @@ import {
 import { HubSupplierFilter } from '../components/logistics/HubSupplierFilter';
 import { OrderInvoicePreviewModal } from '../components/orders/OrderDetailModal';
 import { OrderProgress2D } from '../components/orders/OrderProgress2D';
+import { MarketplaceSkuQueuePanel } from '../components/marketplace/MarketplaceSkuQueuePanel';
 import {
   Button,
   EmptyState,
@@ -61,10 +63,11 @@ export function OrdersPage() {
   const selectedHubSupplierId = useAppStore((s) => s.selectedHubSupplierId);
   const setSelectedHubSupplierId = useAppStore((s) => s.setSelectedHubSupplierId);
   const generatePurchaseOrder = useAppStore((s) => s.generatePurchaseOrder);
+  const marketplaceOrderQueue = useAppStore((s) => s.marketplaceOrderQueue) || [];
   const setActivePage = useAppStore((s) => s.setActivePage);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [viewMode, setViewMode] = useState<'progress2d' | 'table'>('table');
+  const [viewMode, setViewMode] = useState<'progress2d' | 'table' | 'sku_queue'>('table');
   const [progressSelectedId, setProgressSelectedId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<OrderGroupFilterId>('ALL');
@@ -87,6 +90,13 @@ export function OrdersPage() {
   const bizOrders = useMemo(
     () => orders.filter((o) => o.businessId === activeBusinessId),
     [orders, activeBusinessId]
+  );
+  const pendingSkuQueueCount = useMemo(
+    () =>
+      marketplaceOrderQueue.filter(
+        (q) => q.businessId === activeBusinessId && q.status === 'PENDING_REVIEW'
+      ).length,
+    [marketplaceOrderQueue, activeBusinessId]
   );
   const bizSuppliers = useMemo(
     () => suppliers.filter((s) => s.businessId === activeBusinessId),
@@ -363,6 +373,27 @@ export function OrdersPage() {
             </button>
             <button
               type="button"
+              onClick={() => setViewMode('sku_queue')}
+              data-testid="orders-tab-sku-queue"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer transition-colors ${
+                viewMode === 'sku_queue'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <AlertTriangle
+                className={`w-3.5 h-3.5 ${
+                  viewMode === 'sku_queue'
+                    ? 'text-white'
+                    : pendingSkuQueueCount > 0
+                      ? 'text-amber-500'
+                      : 'text-slate-400'
+                }`}
+              />
+              <span>Review SKU ({pendingSkuQueueCount})</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setViewMode('progress2d')}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap cursor-pointer transition-colors ${
                 viewMode === 'progress2d'
@@ -393,7 +424,9 @@ export function OrdersPage() {
         </div>
       </div>
 
-      {viewMode === 'progress2d' ? (
+      {viewMode === 'sku_queue' ? (
+        <MarketplaceSkuQueuePanel />
+      ) : viewMode === 'progress2d' ? (
         <div className="space-y-3">
           <Surface className="p-3 flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -454,6 +487,7 @@ export function OrdersPage() {
                 <option value="Tokopedia">Tokopedia</option>
                 <option value="TikTok Shop">TikTok Shop</option>
                 <option value="Lazada">Lazada</option>
+                <option value="Blibli">Blibli</option>
                 <option value="Website">Website</option>
                 <option value="WhatsApp">WhatsApp</option>
                 <option value="Manual Sales">Manual Sales</option>
@@ -558,6 +592,11 @@ export function OrdersPage() {
                         <div className="text-[11px] text-slate-400 font-mono">
                           {formatDateID(o.orderDate)} <span className="2xl:hidden">· {o.channelType}</span>
                         </div>
+                        {o.externalOrderId && (
+                          <div className="text-[10px] font-mono text-slate-500 truncate max-w-[130px]">
+                            API #{o.externalOrderId}
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 px-2 max-w-[140px]">
                         <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
@@ -609,6 +648,11 @@ export function OrdersPage() {
                         <div className="font-mono text-[11px] text-slate-400 truncate">
                           {o.trackingNumber || '-'}
                         </div>
+                        {o.marketplaceAwbSyncStatus === 'SYNCED' && (
+                          <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
+                            AWB API OK
+                          </div>
+                        )}
                       </td>
                       <td className="py-2.5 px-2 text-right whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">

@@ -10,6 +10,7 @@ import {
   Radar,
   RefreshCw,
   RotateCcw,
+  Send,
   Truck,
 } from 'lucide-react';
 import { useAppStore } from '../../stores/useAppStore';
@@ -30,6 +31,11 @@ import {
   inferCourierCodeFromProvider,
 } from '../../utils/rajaongkir';
 import { getRolePermissions } from '../../utils/rbac';
+import { pushMarketplaceAwb } from '../../utils/marketplaceApiClient';
+import {
+  inferMarketplaceProviderFromOrder,
+  MARKETPLACE_PROVIDER_META,
+} from '../../utils/marketplaceSync';
 import {
   WhatsAppQuickLaunchContext,
   WhatsAppQuickModal,
@@ -144,6 +150,7 @@ export function OrderDetailModal() {
   const updateOrderRajaOngkirCheck = useAppStore((s) => s.updateOrderRajaOngkirCheck);
   const syncWaybillTracking = useAppStore((s) => s.syncWaybillTracking);
   const recordOrderRtsReturn = useAppStore((s) => s.recordOrderRtsReturn);
+  const markOrderMarketplaceAwbSynced = useAppStore((s) => s.markOrderMarketplaceAwbSynced);
   const activeRole = useAppStore((s) => s.activeRole);
   const pushToast = useAppStore((s) => s.pushToast);
 
@@ -167,6 +174,8 @@ export function OrderDetailModal() {
   const [rtsDamagedCogsLoss, setRtsDamagedCogsLoss] = useState(0);
   const [rtsRefundAmount, setRtsRefundAmount] = useState(0);
   const [rtsNote, setRtsNote] = useState('');
+  const [awbPickupMethod, setAwbPickupMethod] = useState<'PICKUP' | 'DROPOFF'>('PICKUP');
+  const [pushingAwb, setPushingAwb] = useState(false);
 
   useEffect(() => {
     setNoteDraft(activeOrder?.internalNotes || '');
@@ -281,6 +290,53 @@ export function OrderDetailModal() {
       pushToast({ title: 'Koneksi pelacakan resi gagal', variant: 'error' });
     } finally {
       setTrackingWaybill(false);
+    }
+  };
+
+  const inferredMpProvider = activeOrder
+    ? inferMarketplaceProviderFromOrder(activeOrder)
+    : null;
+
+  const handlePushAwbToMarketplace = async () => {
+    if (!activeOrder || !activeOrder.trackingNumber || !inferredMpProvider) return;
+    setPushingAwb(true);
+    try {
+      const res = await pushMarketplaceAwb({
+        provider: inferredMpProvider,
+        externalOrderId: activeOrder.externalOrderId || activeOrder.orderNumber,
+        trackingNumber: activeOrder.trackingNumber,
+        courier: activeOrder.shippingProvider,
+        pickupMethod: awbPickupMethod,
+      });
+      markOrderMarketplaceAwbSynced(activeOrder.id, {
+        provider: inferredMpProvider,
+        mode: res.mode,
+        ok: res.ok,
+        trackingNumber: activeOrder.trackingNumber,
+        detail: res.detail,
+        pushedAt: res.pushedAt,
+      });
+      pushToast({
+        title: `Resi Didorong ke ${MARKETPLACE_PROVIDER_META[inferredMpProvider].shortLabel}`,
+        description: res.detail,
+        variant: 'success',
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal mendorong resi ke marketplace.';
+      markOrderMarketplaceAwbSynced(activeOrder.id, {
+        provider: inferredMpProvider,
+        mode: 'SANDBOX',
+        ok: false,
+        trackingNumber: activeOrder.trackingNumber,
+        detail: msg,
+      });
+      pushToast({
+        title: 'Gagal Dorong Resi Marketplace',
+        description: msg,
+        variant: 'error',
+      });
+    } finally {
+      setPushingAwb(false);
     }
   };
 
@@ -561,6 +617,73 @@ export function OrderDetailModal() {
                         {cp.date} · {cp.city} — {cp.description}
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {/* Marketplace AWB Push & Arrange Shipment */}
+                {inferredMpProvider && activeOrder.trackingNumber && (
+                  <div
+                    data-testid="detail-marketplace-awb-panel"
+                    className="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">
+                        Sinkronisasi Resi {MARKETPLACE_PROVIDER_META[inferredMpProvider].shortLabel}
+                      </span>
+                      <span
+                        className={`font-mono text-[10px] font-semibold ${
+                          activeOrder.marketplaceAwbSyncStatus === 'SYNCED'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : activeOrder.marketplaceAwbSyncStatus === 'FAILED'
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        {activeOrder.marketplaceAwbSyncStatus === 'SYNCED'
+                          ? 'TERKIRIM KE API'
+                          : activeOrder.marketplaceAwbSyncStatus === 'FAILED'
+                            ? 'GAGAL KIRIM'
+                            : 'BELUM DIDORONG'}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <select
+                        value={awbPickupMethod}
+                        onChange={(e) =>
+                          setAwbPickupMethod(e.target.value as 'PICKUP' | 'DROPOFF')
+                        }
+                        aria-label="Metode serah terima paket"
+                        className="px-2 py-1 text-[11px] rounded-md bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                      >
+                        <option value="PICKUP">Pickup Kurir</option>
+                        <option value="DROPOFF">Drop-off Gerai</option>
+                      </select>
+                      <Button
+                        size="sm"
+                        variant={
+                          activeOrder.marketplaceAwbSyncStatus === 'SYNCED'
+                            ? 'secondary'
+                            : 'primary'
+                        }
+                        disabled={pushingAwb}
+                        data-testid="btn-push-awb-marketplace"
+                        onClick={() => void handlePushAwbToMarketplace()}
+                      >
+                        <Send className="w-3 h-3" />
+                        <span>
+                          {pushingAwb
+                            ? 'Mendorong...'
+                            : activeOrder.marketplaceAwbSyncStatus === 'SYNCED'
+                              ? 'Dorong Ulang Resi'
+                              : `Dorong Resi ke ${MARKETPLACE_PROVIDER_META[inferredMpProvider].shortLabel}`}
+                        </span>
+                      </Button>
+                    </div>
+                    {activeOrder.marketplaceAwbSyncDetail && (
+                      <div className="text-[10px] font-mono text-slate-500">
+                        {activeOrder.marketplaceAwbSyncDetail}
+                      </div>
+                    )}
                   </div>
                 )}
 

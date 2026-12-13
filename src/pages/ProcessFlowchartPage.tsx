@@ -255,13 +255,13 @@ export function ProcessFlowchartPage() {
 
         <Surface className="p-4">
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            Fase 2–3 · Audit Pra-Bayar &amp; Invoice/COD
+            Fase 2–3 · Audit, Kirim Invoice &amp; Bayar/COD
           </div>
           <div className="font-mono text-2xl font-bold tabular-nums text-amber-600 dark:text-amber-400 mt-1">
             {liveCounts.validationStageCount}
           </div>
           <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-            Audit stok/ongkir/margin, kirim invoice WA &amp; validasi bayar/COD
+            Audit pra-bayar, kirim invoice ke pembeli, lalu validasi bayar/COD
           </div>
         </Surface>
 

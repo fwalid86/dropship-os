@@ -53,6 +53,7 @@ test('classifyOrderFlowNode routes VERIFICATION through 4-pt pre-pay audit befor
   const auditedPrePayCodOrder = {
     ...baseOrder,
     codVerifiedAt: undefined,
+    operationalLogs: [],
     verificationChecklist: {
       supplier_stock: true,
       address_courier: true,
@@ -62,7 +63,24 @@ test('classifyOrderFlowNode routes VERIFICATION through 4-pt pre-pay audit befor
     },
     verificationEvidence: {},
   };
-  assert.equal(classifyOrderFlowNode(auditedPrePayCodOrder, []), 'pay_cod_scoring');
+  assert.equal(classifyOrderFlowNode(auditedPrePayCodOrder, []), 'send_invoice');
+
+  const auditedInvoicedCodOrder = {
+    ...auditedPrePayCodOrder,
+    operationalLogs: [
+      {
+        id: 'op-inv-cod',
+        stage: 'VERIFICATION' as const,
+        actionCode: 'WA_KIRIM_INVOICE',
+        label: 'Kirim Invoice COD (WA)',
+        actor: 'Admin',
+        timestamp: '2026-12-12T09:10:00.000Z',
+        detail: 'Invoice COD terkirim',
+        targetParty: 'CUSTOMER' as const,
+      },
+    ],
+  };
+  assert.equal(classifyOrderFlowNode(auditedInvoicedCodOrder, []), 'pay_cod_scoring');
 
   const waitingSupplierOrder = {
     ...sampleCompleted,
@@ -74,11 +92,12 @@ test('classifyOrderFlowNode routes VERIFICATION through 4-pt pre-pay audit befor
   );
 });
 
-test('buildOrderTracePath starts at wa_inbound when linked conversation exists and ends at closing_completed', () => {
+test('buildOrderTracePath starts at wa_inbound when linked conversation exists, includes send_invoice, and ends at closing_completed', () => {
   const sampleCompleted = seedData.orders.find((o) => o.fulfillmentStatus === 'COMPLETED');
   assert.ok(sampleCompleted);
   const path = buildOrderTracePath(sampleCompleted, seedData.purchaseOrders, true);
   assert.equal(path[0], 'wa_inbound');
+  assert.ok(path.includes('send_invoice'));
   assert.equal(path[path.length - 1], 'closing_completed');
 });
 

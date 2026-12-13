@@ -22,6 +22,13 @@ import {
   DropshipStateData,
   FinanceTransaction,
   ForwardedMessageOrigin,
+  MarketplaceConnectionSummary,
+  MarketplaceInboundOrderPayload,
+  MarketplaceOrderQueueItem,
+  MarketplaceProviderId,
+  MarketplaceSettlementRecord,
+  MarketplaceSkuMapping,
+  MarketplaceSyncLog,
   MutationReconciliationMatch,
   NavPage,
   Order,
@@ -98,6 +105,10 @@ import { hasAllSuppliersCoveredByPo } from '../utils/multiSkuOrder';
 import { detectSupplierPriceAndMarginChanges } from '../utils/priceAlert';
 import { getRolePermissions } from '../utils/rbac';
 import { calculateRtsLossSummary } from '../utils/reconciliation';
+import {
+  MARKETPLACE_PROVIDER_META,
+  matchMarketplaceOrderItems,
+} from '../utils/marketplaceSync';
 
 interface AppUiState {
   activePage: NavPage;
@@ -128,6 +139,15 @@ interface AppUiState {
   createBusinessOpen: boolean;
   toasts: ToastMessage[];
   active3DPulse: { buildingId: BuildingId; label: string; timestamp: number } | null;
+  openWaSessionState: {
+    sessionId: string;
+    status: string;
+    qrDataUrl?: string;
+    detail?: string;
+    realtimeConnected: boolean;
+    updatedAt?: string;
+  } | null;
+  marketplaceConnections: MarketplaceConnectionSummary[];
 }
 
 interface AppStore extends DropshipStateData, AppUiState {
@@ -194,6 +214,9 @@ interface AppStore extends DropshipStateData, AppUiState {
     paymentStatus: Order['paymentStatus'];
     paymentMethod?: OrderPaymentMethod;
     rajaongkirCheck?: OrderRajaOngkirCheck;
+    marketplaceProvider?: MarketplaceProviderId;
+    externalOrderId?: string;
+    externalShopId?: string;
   }) => Order | null;
   advanceOrderStatus: (orderId: string, nextStatus: OrderStatus, note?: string, trackingNumber?: string) => boolean;
   rollbackOrderStage: (
@@ -235,6 +258,7 @@ interface AppStore extends DropshipStateData, AppUiState {
     applyToOrderShipping?: boolean
   ) => void;
   switchOrderSupplier: (orderId: string, newSupplierId: string) => boolean;
+  confirmOrderInvoiceSent: (orderId: string, note?: string) => boolean;
   confirmCustomerPaymentClaim: (orderId: string, approved: boolean, note?: string) => boolean;
   recordOrderRtsReturn: (orderId: string, input: RtsResolutionInput) => boolean;
   reconcileBankMutations: (matches: MutationReconciliationMatch[]) => number;
@@ -341,6 +365,65 @@ interface AppStore extends DropshipStateData, AppUiState {
     preserveSelectedConversation?: boolean;
   }) => Promise<AiAgentExecutionLog | null>;
   syncInboundWebhooks: () => Promise<number>;
+  applyMessageAckEvent: (input: {
+    gatewayMessageId: string;
+    phone?: string;
+    status: 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'PLAYED' | 'FAILED';
+    timestamp?: string;
+  }) => void;
+  applyMessageDeletedEvent: (input: {
+    gatewayMessageId: string;
+    phone?: string;
+    deletedBy?: 'AGENT' | 'CUSTOMER' | 'SUPPLIER';
+    timestamp?: string;
+  }) => void;
+  applyMessageEditedEvent: (input: {
+    gatewayMessageId: string;
+    phone?: string;
+    newText: string;
+    timestamp?: string;
+  }) => void;
+  applyMessageReactionEvent: (input: {
+    gatewayMessageId: string;
+    phone?: string;
+    emoji: string;
+    sender: 'AGENT' | 'CUSTOMER' | 'SUPPLIER';
+    senderName?: string;
+    timestamp?: string;
+  }) => void;
+  applyConversationPresenceEvent: (input: {
+    phone: string;
+    status: 'ONLINE' | 'TYPING' | 'RECORDING' | 'OFFLINE';
+    timestamp?: string;
+  }) => void;
+  applyOpenWaSessionEvent: (input: {
+    sessionId: string;
+    status: string;
+    qrDataUrl?: string;
+    detail?: string;
+    realtimeConnected?: boolean;
+    timestamp?: string;
+  }) => void;
+  markConversationRead: (conversationId: string) => Promise<void>;
+  editConversationMessage: (
+    conversationId: string,
+    messageId: string,
+    newText: string
+  ) => Promise<boolean>;
+  deleteConversationMessage: (
+    conversationId: string,
+    messageId: string,
+    forEveryone?: boolean
+  ) => Promise<boolean>;
+  reactConversationMessage: (
+    conversationId: string,
+    messageId: string,
+    emoji: string
+  ) => Promise<boolean>;
+  sendConversationTyping: (
+    conversationId: string,
+    state: 'composing' | 'paused' | 'recording'
+  ) => Promise<void>;
   startOrOpenPartyConversation: (input: {
     partyType: CommunicationPartyType;
     partyId: string;
@@ -369,6 +452,59 @@ interface AppStore extends DropshipStateData, AppUiState {
   // AI Chat
   appendAiMessage: (msg: AiChatMessage) => void;
   markAiActionExecuted: (msgId: string) => void;
+
+  // Marketplace Open API (Shopee, TikTok Shop, Tokopedia Dual-Mode, Lazada, Blibli)
+  setMarketplaceConnections: (connections: MarketplaceConnectionSummary[]) => void;
+  refreshMarketplaceStatus: () => Promise<MarketplaceConnectionSummary[]>;
+  upsertMarketplaceSkuMapping: (input: {
+    provider: MarketplaceProviderId;
+    externalSku: string;
+    externalProductId?: string;
+    externalVariantId?: string;
+    localProductId: string;
+    localVariantId: string;
+    priceMarkupPercent?: number;
+    fixedPriceOverride?: number;
+    pickupPointCode?: string;
+  }) => MarketplaceSkuMapping | null;
+  deleteMarketplaceSkuMapping: (mappingId: string) => void;
+  ingestMarketplaceOrder: (
+    payload: MarketplaceInboundOrderPayload,
+    options?: { source?: 'WEBHOOK' | 'PULL_ORDERS'; silentToast?: boolean }
+  ) => {
+    outcome: 'AUTO_CREATED' | 'QUEUED_FOR_REVIEW' | 'DUPLICATE_SKIPPED';
+    orderId?: string;
+    orderNumber?: string;
+    queueItemId?: string;
+  };
+  approveMarketplaceQueueOrder: (
+    queueItemId: string,
+    lineSelections: Array<{
+      externalSku: string;
+      localProductId: string;
+      localVariantId: string;
+      savePermanentMapping: boolean;
+    }>
+  ) => Order | null;
+  ignoreMarketplaceQueueOrder: (queueItemId: string) => void;
+  markOrderMarketplaceAwbSynced: (
+    orderId: string,
+    result: {
+      ok: boolean;
+      provider: MarketplaceProviderId;
+      mode: 'LIVE' | 'SANDBOX';
+      trackingNumber: string;
+      detail: string;
+      pushedAt?: string;
+    }
+  ) => void;
+  recordMarketplaceSettlements: (
+    records: Array<Omit<MarketplaceSettlementRecord, 'businessId' | 'reconciledToFinance'>>
+  ) => number;
+  reconcileMarketplaceSettlementsToFinance: (settlementIds: string[]) => number;
+  appendMarketplaceSyncLog: (
+    log: Omit<MarketplaceSyncLog, 'id' | 'businessId' | 'timestamp'>
+  ) => void;
 
   // Reset Demo & Restore Backup
   restoreBackupData: (data: DropshipStateData) => boolean;
@@ -487,6 +623,10 @@ function getInitialData(): DropshipStateData {
         disabledConversationIds: saved.aiAgentConfig?.disabledConversationIds || [],
       },
       aiAgentLogs: saved.aiAgentLogs || [],
+      marketplaceSkuMappings: saved.marketplaceSkuMappings || [],
+      marketplaceOrderQueue: saved.marketplaceOrderQueue || [],
+      marketplaceSettlements: saved.marketplaceSettlements || [],
+      marketplaceSyncLogs: saved.marketplaceSyncLogs || [],
     };
   }
   const seeded: DropshipStateData = {
@@ -495,6 +635,10 @@ function getInitialData(): DropshipStateData {
     automationLogs: [],
     aiAgentConfig: DEFAULT_AI_CHAT_AGENT_CONFIG,
     aiAgentLogs: [],
+    marketplaceSkuMappings: [],
+    marketplaceOrderQueue: [],
+    marketplaceSettlements: [],
+    marketplaceSyncLogs: [],
   };
   repository.save(seeded);
   return seeded;
@@ -628,6 +772,10 @@ function persistSlice(state: DropshipStateData): void {
     communicationLogs: state.communicationLogs ?? [],
     aiAgentConfig: state.aiAgentConfig ?? DEFAULT_AI_CHAT_AGENT_CONFIG,
     aiAgentLogs: state.aiAgentLogs ?? [],
+    marketplaceSkuMappings: state.marketplaceSkuMappings ?? [],
+    marketplaceOrderQueue: state.marketplaceOrderQueue ?? [],
+    marketplaceSettlements: state.marketplaceSettlements ?? [],
+    marketplaceSyncLogs: state.marketplaceSyncLogs ?? [],
   };
   repository.save(dataOnly);
 }
@@ -752,6 +900,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   createBusinessOpen: false,
   toasts: [],
   active3DPulse: null,
+  openWaSessionState: null,
+  marketplaceConnections: [],
 
   setActivePage: (page) => set({ activePage: page }),
   setSelectedSupplierId: (id) => set({ selectedSupplierId: id }),
@@ -1246,6 +1396,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
       shippingProvider: input.shippingProvider,
       trackingNumber: '',
       rajaongkirCheck: input.rajaongkirCheck,
+      marketplaceProvider: input.marketplaceProvider,
+      externalOrderId: input.externalOrderId,
+      externalShopId: input.externalShopId,
+      marketplaceAwbSyncStatus: input.marketplaceProvider ? 'NOT_SYNCED' : undefined,
       notes: input.notes ?? '',
       internalNotes:
         distinctSuppliers.size > 1
@@ -2861,28 +3015,32 @@ export const useAppStore = create<AppStore>((set, get) => ({
       };
 
       const nextOrders = order
-        ? s.orders.map((o) =>
-            o.id === order.id
-              ? {
-                  ...o,
-                  operationalLogs: [
-                    {
-                      id: `op-${Date.now()}-wa`,
-                      stage: o.fulfillmentStatus,
-                      actionCode: `WA_${input.intent}`,
-                      label: `Kirim WA (${provider === 'fonnte' ? 'Fonnte' : 'WA Cloud'}) · ${input.intent}`,
-                      actor: s.player.ownerName,
-                      timestamp: now,
-                      detail: `Ke ${input.partyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'} ${input.partyName} (${normalizedPhone}) [${mode}] · ${gatewayMessageId}`,
-                      channel: 'whatsapp' as const,
-                      provider,
-                      targetParty: input.partyType,
-                    },
-                    ...(o.operationalLogs || []),
-                  ].slice(0, 30),
-                }
-              : o
-          )
+        ? s.orders.map((o) => {
+            if (o.id !== order.id) return o;
+            const nextResets = { ...(o.wizardStepResets || {}) };
+            if (input.intent === 'KIRIM_INVOICE') {
+              delete nextResets['step-ver-invoice'];
+            }
+            return {
+              ...o,
+              wizardStepResets: nextResets,
+              operationalLogs: [
+                {
+                  id: `op-${Date.now()}-wa`,
+                  stage: o.fulfillmentStatus,
+                  actionCode: `WA_${input.intent}`,
+                  label: `Kirim WA (${provider === 'openwa' ? 'OpenWA' : provider === 'fonnte' ? 'Fonnte' : 'WA Cloud'}) · ${input.intent}`,
+                  actor: s.player.ownerName,
+                  timestamp: now,
+                  detail: `Ke ${input.partyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'} ${input.partyName} (${normalizedPhone}) [${mode}] · ${gatewayMessageId}`,
+                  channel: 'whatsapp' as const,
+                  provider,
+                  targetParty: input.partyType,
+                },
+                ...(o.operationalLogs || []),
+              ].slice(0, 30),
+            };
+          })
         : s.orders;
 
       const next = {
@@ -3212,6 +3370,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
                   relatedOrderNumber: linkedOrder?.orderNumber || c.relatedOrderNumber,
                   lastMessageAt: now,
                   followUpStatus: 'OPEN' as const,
+                  presenceStatus: 'ONLINE' as const,
+                  presenceUpdatedAt: now,
+                  unreadCount: (c.unreadCount || 0) + 1,
                   messages: [...c.messages, inboundMsg],
                 }
               : c
@@ -3233,6 +3394,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
               priority: 'HIGH' as const,
               assignedTo: s.player.ownerName,
               followUpStatus: 'OPEN' as const,
+              presenceStatus: 'ONLINE' as const,
+              presenceUpdatedAt: now,
+              unreadCount: 1,
               lastMessageAt: now,
               messages: [inboundMsg],
             },
@@ -4366,9 +4530,469 @@ export const useAppStore = create<AppStore>((set, get) => ({
         });
         added++;
       }
+
+      // Replay buffered OpenWA real-time mutation events (ack, delete, edit, reaction, session status)
+      try {
+        const evResp = await fetch('/api/communication/events');
+        if (evResp.ok) {
+          const evJson = (await evResp.json()) as {
+            items?: Array<{
+              type: string;
+              gatewayMessageId?: string;
+              phone?: string;
+              status?: string;
+              deletedBy?: 'AGENT' | 'CUSTOMER' | 'SUPPLIER';
+              newText?: string;
+              emoji?: string;
+              sender?: 'AGENT' | 'CUSTOMER' | 'SUPPLIER';
+              senderName?: string;
+              sessionId?: string;
+              qrDataUrl?: string;
+              detail?: string;
+              timestamp?: string;
+            }>;
+          };
+          const bufferedEvents = [...(evJson.items || [])].reverse();
+          for (const ev of bufferedEvents) {
+            if (ev.type === 'message_ack' && ev.gatewayMessageId && ev.status) {
+              get().applyMessageAckEvent({
+                gatewayMessageId: ev.gatewayMessageId,
+                phone: ev.phone,
+                status: ev.status as 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'PLAYED' | 'FAILED',
+                timestamp: ev.timestamp,
+              });
+            } else if (ev.type === 'message_deleted' && ev.gatewayMessageId) {
+              get().applyMessageDeletedEvent({
+                gatewayMessageId: ev.gatewayMessageId,
+                phone: ev.phone,
+                deletedBy: ev.deletedBy,
+                timestamp: ev.timestamp,
+              });
+            } else if (ev.type === 'message_edited' && ev.gatewayMessageId && ev.newText) {
+              get().applyMessageEditedEvent({
+                gatewayMessageId: ev.gatewayMessageId,
+                phone: ev.phone,
+                newText: ev.newText,
+                timestamp: ev.timestamp,
+              });
+            } else if (ev.type === 'message_reaction' && ev.gatewayMessageId) {
+              get().applyMessageReactionEvent({
+                gatewayMessageId: ev.gatewayMessageId,
+                phone: ev.phone,
+                emoji: ev.emoji || '',
+                sender: ev.sender || 'CUSTOMER',
+                senderName: ev.senderName,
+                timestamp: ev.timestamp,
+              });
+            } else if (ev.type === 'session_status' && ev.sessionId && ev.status) {
+              get().applyOpenWaSessionEvent({
+                sessionId: ev.sessionId,
+                status: ev.status,
+                qrDataUrl: ev.qrDataUrl,
+                detail: ev.detail,
+                timestamp: ev.timestamp,
+              });
+            }
+          }
+        }
+      } catch {
+        // ignore optional realtime replay errors
+      }
+
       return added;
     } catch {
       return 0;
+    }
+  },
+
+  applyMessageAckEvent: (input) => {
+    const rankMap: Record<string, number> = {
+      FAILED: -1,
+      QUEUED: 0,
+      SENT: 1,
+      DELIVERED: 2,
+      READ: 3,
+      PLAYED: 4,
+    };
+    const now = input.timestamp || new Date().toISOString();
+    set((s) => {
+      let changed = false;
+      const nextConversations = s.conversations.map((conv) => {
+        let convChanged = false;
+        const nextMessages = conv.messages.map((msg) => {
+          const matchesId =
+            msg.gatewayMessageId === input.gatewayMessageId || msg.id === input.gatewayMessageId;
+          if (!matchesId) return msg;
+          const currentRank = rankMap[msg.deliveryStatus || 'SENT'] ?? 1;
+          const nextRank = rankMap[input.status] ?? 1;
+          if (input.status !== 'FAILED' && nextRank < currentRank) {
+            return msg;
+          }
+          if (msg.deliveryStatus === input.status) return msg;
+          convChanged = true;
+          changed = true;
+          return {
+            ...msg,
+            deliveryStatus: input.status,
+            deliveredAt:
+              input.status === 'DELIVERED' || input.status === 'READ' || input.status === 'PLAYED'
+                ? msg.deliveredAt || now
+                : msg.deliveredAt,
+            readAt:
+              input.status === 'READ' || input.status === 'PLAYED' ? msg.readAt || now : msg.readAt,
+          };
+        });
+        return convChanged ? { ...conv, messages: nextMessages } : conv;
+      });
+
+      const nextLogs = (s.communicationLogs || []).map((log) => {
+        if (log.gatewayMessageId !== input.gatewayMessageId) return log;
+        const mappedStatus =
+          input.status === 'READ' || input.status === 'PLAYED'
+            ? ('READ' as const)
+            : input.status === 'DELIVERED'
+              ? ('DELIVERED' as const)
+              : input.status === 'FAILED'
+                ? ('FAILED' as const)
+                : log.status;
+        if (mappedStatus === log.status) return log;
+        changed = true;
+        return { ...log, status: mappedStatus };
+      });
+
+      if (!changed) return s;
+      const next = {
+        ...s,
+        conversations: nextConversations,
+        communicationLogs: nextLogs,
+      };
+      persistSlice(next);
+      return next;
+    });
+  },
+
+  applyMessageDeletedEvent: (input) => {
+    const now = input.timestamp || new Date().toISOString();
+    set((s) => {
+      let changed = false;
+      const nextConversations = s.conversations.map((conv) => {
+        let convChanged = false;
+        const nextMessages = conv.messages.map((msg) => {
+          const matchesId =
+            msg.gatewayMessageId === input.gatewayMessageId || msg.id === input.gatewayMessageId;
+          if (!matchesId) return msg;
+          if (msg.isDeleted) return msg;
+          convChanged = true;
+          changed = true;
+          return {
+            ...msg,
+            isDeleted: true,
+            deletedAt: now,
+            deletedBy:
+              input.deletedBy || (msg.sender === 'AGENT' ? 'AGENT' : conv.partyType || 'CUSTOMER'),
+            originalText: msg.originalText || msg.text,
+          };
+        });
+        return convChanged ? { ...conv, messages: nextMessages } : conv;
+      });
+
+      const nextLogs = (s.communicationLogs || []).map((log) => {
+        if (log.gatewayMessageId !== input.gatewayMessageId) return log;
+        if (log.status === 'DELETED') return log;
+        changed = true;
+        return { ...log, status: 'DELETED' as const };
+      });
+
+      if (!changed) return s;
+      const next = {
+        ...s,
+        conversations: nextConversations,
+        communicationLogs: nextLogs,
+      };
+      persistSlice(next);
+      return next;
+    });
+  },
+
+  applyMessageEditedEvent: (input) => {
+    const cleanText = input.newText.trim();
+    if (!cleanText) return;
+    const now = input.timestamp || new Date().toISOString();
+    set((s) => {
+      let changed = false;
+      const nextConversations = s.conversations.map((conv) => {
+        let convChanged = false;
+        const nextMessages = conv.messages.map((msg) => {
+          const matchesId =
+            msg.gatewayMessageId === input.gatewayMessageId || msg.id === input.gatewayMessageId;
+          if (!matchesId || msg.isDeleted) return msg;
+          if (msg.text === cleanText && msg.isEdited) return msg;
+          convChanged = true;
+          changed = true;
+          return {
+            ...msg,
+            originalText: msg.originalText || msg.text,
+            text: cleanText,
+            isEdited: true,
+            editedAt: now,
+          };
+        });
+        return convChanged ? { ...conv, messages: nextMessages } : conv;
+      });
+      if (!changed) return s;
+      const next = { ...s, conversations: nextConversations };
+      persistSlice(next);
+      return next;
+    });
+  },
+
+  applyMessageReactionEvent: (input) => {
+    const now = input.timestamp || new Date().toISOString();
+    set((s) => {
+      let changed = false;
+      const nextConversations = s.conversations.map((conv) => {
+        let convChanged = false;
+        const nextMessages = conv.messages.map((msg) => {
+          const matchesId =
+            msg.gatewayMessageId === input.gatewayMessageId || msg.id === input.gatewayMessageId;
+          if (!matchesId) return msg;
+          const existing = msg.reactions || [];
+          const resolvedSender =
+            input.sender === 'AGENT'
+              ? ('AGENT' as const)
+              : conv.partyType === 'SUPPLIER'
+                ? ('SUPPLIER' as const)
+                : ('CUSTOMER' as const);
+          const filtered = existing.filter((r) => r.sender !== resolvedSender);
+          const nextReactions = input.emoji
+            ? [
+                ...filtered,
+                {
+                  emoji: input.emoji,
+                  sender: resolvedSender,
+                  senderName:
+                    input.senderName ||
+                    (resolvedSender === 'AGENT' ? s.activeOperatorName : conv.customerName),
+                  timestamp: now,
+                },
+              ]
+            : filtered;
+          convChanged = true;
+          changed = true;
+          return { ...msg, reactions: nextReactions };
+        });
+        return convChanged ? { ...conv, messages: nextMessages } : conv;
+      });
+      if (!changed) return s;
+      const next = { ...s, conversations: nextConversations };
+      persistSlice(next);
+      return next;
+    });
+  },
+
+  applyConversationPresenceEvent: (input) => {
+    const norm = normalizeIndonesianPhone(input.phone || '');
+    if (!norm) return;
+    const now = input.timestamp || new Date().toISOString();
+    set((s) => {
+      let changed = false;
+      const nextConversations = s.conversations.map((conv) => {
+        if (normalizeIndonesianPhone(conv.phone || '') !== norm) return conv;
+        changed = true;
+        return {
+          ...conv,
+          presenceStatus: input.status,
+          presenceUpdatedAt: now,
+        };
+      });
+      return changed ? { ...s, conversations: nextConversations } : s;
+    });
+  },
+
+  applyOpenWaSessionEvent: (input) => {
+    set((s) => ({
+      ...s,
+      openWaSessionState: {
+        sessionId: input.sessionId,
+        status: input.status,
+        qrDataUrl: input.qrDataUrl ?? s.openWaSessionState?.qrDataUrl,
+        detail: input.detail ?? s.openWaSessionState?.detail,
+        realtimeConnected:
+          input.realtimeConnected ?? s.openWaSessionState?.realtimeConnected ?? false,
+        updatedAt: input.timestamp || new Date().toISOString(),
+      },
+    }));
+  },
+
+  markConversationRead: async (conversationId) => {
+    const state = get();
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    if (!conv) return;
+
+    const unreadInbound = conv.messages.filter(
+      (m) => m.sender !== 'AGENT' && m.deliveryStatus !== 'READ' && !m.isDeleted
+    );
+    const messageIds = unreadInbound.map((m) => m.gatewayMessageId || m.id);
+    const now = new Date().toISOString();
+
+    if ((conv.unreadCount || 0) > 0 || unreadInbound.length > 0) {
+      set((s) => {
+        const next = {
+          ...s,
+          conversations: s.conversations.map((c) =>
+            c.id === conversationId
+              ? {
+                  ...c,
+                  unreadCount: 0,
+                  messages: c.messages.map((m) =>
+                    m.sender !== 'AGENT' && !m.isDeleted
+                      ? { ...m, deliveryStatus: 'READ' as const, readAt: m.readAt || now }
+                      : m
+                  ),
+                }
+              : c
+          ),
+        };
+        persistSlice(next);
+        return next;
+      });
+    }
+
+    if (!conv.phone) return;
+    try {
+      await fetch('/api/communication/openwa/read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: conv.phone,
+          messageIds,
+        }),
+      });
+    } catch {
+      // ignore offline preview error
+    }
+  },
+
+  editConversationMessage: async (conversationId, messageId, newText) => {
+    const trimmed = newText.trim();
+    if (!trimmed) return false;
+    const state = get();
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    const msg = conv?.messages.find((m) => m.id === messageId);
+    if (!conv || !msg || msg.isDeleted) return false;
+
+    const targetGatewayId = msg.gatewayMessageId || msg.id;
+    get().applyMessageEditedEvent({
+      gatewayMessageId: targetGatewayId,
+      phone: conv.phone,
+      newText: trimmed,
+    });
+
+    try {
+      const resp = await fetch('/api/communication/openwa/edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: conv.phone || '',
+          messageId: targetGatewayId,
+          text: trimmed,
+        }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; detail?: string };
+      get().pushToast({
+        title: 'Pesan Diperbarui',
+        description: json.detail || 'Perubahan teks pesan tersinkronisasi secara real-time.',
+        variant: resp.ok && json.ok !== false ? 'success' : 'warning',
+      });
+      return resp.ok && json.ok !== false;
+    } catch {
+      return true;
+    }
+  },
+
+  deleteConversationMessage: async (conversationId, messageId, forEveryone = true) => {
+    const state = get();
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    const msg = conv?.messages.find((m) => m.id === messageId);
+    if (!conv || !msg || msg.isDeleted) return false;
+
+    const targetGatewayId = msg.gatewayMessageId || msg.id;
+    get().applyMessageDeletedEvent({
+      gatewayMessageId: targetGatewayId,
+      phone: conv.phone,
+      deletedBy: 'AGENT',
+    });
+
+    try {
+      const resp = await fetch('/api/communication/openwa/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: conv.phone || '',
+          messageId: targetGatewayId,
+          forEveryone,
+        }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as { ok?: boolean; detail?: string };
+      get().pushToast({
+        title: forEveryone ? 'Pesan Dihapus untuk Semua' : 'Pesan Dihapus',
+        description: json.detail || 'Status penghapusan pesan disinkronkan secara real-time.',
+        variant: resp.ok && json.ok !== false ? 'info' : 'warning',
+      });
+      return resp.ok && json.ok !== false;
+    } catch {
+      return true;
+    }
+  },
+
+  reactConversationMessage: async (conversationId, messageId, emoji) => {
+    const state = get();
+    const conv = state.conversations.find((c) => c.id === conversationId);
+    const msg = conv?.messages.find((m) => m.id === messageId);
+    if (!conv || !msg || msg.isDeleted) return false;
+
+    const existingOwn = (msg.reactions || []).find((r) => r.sender === 'AGENT');
+    const nextEmoji = existingOwn?.emoji === emoji ? '' : emoji;
+    const targetGatewayId = msg.gatewayMessageId || msg.id;
+
+    get().applyMessageReactionEvent({
+      gatewayMessageId: targetGatewayId,
+      phone: conv.phone,
+      emoji: nextEmoji,
+      sender: 'AGENT',
+      senderName: state.activeOperatorName,
+    });
+
+    try {
+      const resp = await fetch('/api/communication/openwa/react', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: conv.phone || '',
+          messageId: targetGatewayId,
+          reaction: nextEmoji,
+        }),
+      });
+      return resp.ok;
+    } catch {
+      return true;
+    }
+  },
+
+  sendConversationTyping: async (conversationId, typingState) => {
+    const conv = get().conversations.find((c) => c.id === conversationId);
+    if (!conv?.phone) return;
+    try {
+      await fetch('/api/communication/openwa/typing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone: conv.phone,
+          state: typingState,
+        }),
+      });
+    } catch {
+      // ignore typing network failure
     }
   },
 
@@ -5278,6 +5902,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           nextStockStatus = 'IDLE';
           nextStockQty = undefined;
           nextStockSummary = undefined;
+          delete nextResets['step-ver-invoice'];
           delete nextResets['step-ver-payment'];
           delete nextResets['step-ver-dup'];
           delete nextResets['step-ver-addr'];
@@ -5567,6 +6192,722 @@ export const useAppStore = create<AppStore>((set, get) => ({
     return true;
   },
 
+  confirmOrderInvoiceSent: (orderId, note) => {
+    const state = get();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) return false;
+
+    const nowIso = new Date().toISOString();
+    const actor = state.activeOperatorName || state.player.ownerName;
+
+    set((s) => {
+      const nextOrders = s.orders.map((o) => {
+        if (o.id !== orderId) return o;
+        const nextResets = { ...(o.wizardStepResets || {}) };
+        delete nextResets['step-ver-invoice'];
+        return {
+          ...o,
+          wizardStepResets: nextResets,
+          operationalLogs: [
+            {
+              id: `op-${Date.now()}-inv`,
+              stage: o.fulfillmentStatus,
+              actionCode: 'INVOICE_SENT_CONFIRMED',
+              label: 'Konfirmasi Invoice Terkirim ke Pembeli',
+              actor,
+              timestamp: nowIso,
+              detail:
+                note?.trim() ||
+                `Invoice resmi ${o.orderNumber} dikonfirmasi telah terkirim / diterbitkan ke pembeli.`,
+              targetParty: 'CUSTOMER' as const,
+            },
+            ...(o.operationalLogs || []),
+          ].slice(0, 30),
+        };
+      });
+      const next = { ...s, orders: nextOrders };
+      persistSlice(next);
+      return next;
+    });
+
+    get().pushToast({
+      title: 'Invoice Dikonfirmasi Terkirim',
+      description: `Langkah Kirim Invoice untuk ${order.orderNumber} selesai — lanjut ke langkah Validasi Pembayaran.`,
+      variant: 'success',
+    });
+    return true;
+  },
+
+  setMarketplaceConnections: (connections) => set({ marketplaceConnections: connections }),
+
+  refreshMarketplaceStatus: async () => {
+    try {
+      const resp = await fetch('/api/marketplace/status', { credentials: 'include' });
+      if (!resp.ok) return get().marketplaceConnections;
+      const json = (await resp.json()) as {
+        connections?: MarketplaceConnectionSummary[];
+      };
+      if (Array.isArray(json.connections)) {
+        set({ marketplaceConnections: json.connections });
+        return json.connections;
+      }
+    } catch {
+      // keep existing connections
+    }
+    return get().marketplaceConnections;
+  },
+
+  upsertMarketplaceSkuMapping: (input) => {
+    const state = get();
+    const cleanExternalSku = input.externalSku.trim();
+    if (!cleanExternalSku) return null;
+    const product = state.products.find((p) => p.id === input.localProductId);
+    if (!product) return null;
+    const variant =
+      product.variants.find((v) => v.id === input.localVariantId) || product.variants[0];
+    if (!variant) return null;
+
+    const now = new Date().toISOString();
+    const existing = (state.marketplaceSkuMappings || []).find(
+      (m) =>
+        m.businessId === state.activeBusinessId &&
+        m.provider === input.provider &&
+        m.externalSku.trim().toLowerCase() === cleanExternalSku.toLowerCase()
+    );
+
+    const record: MarketplaceSkuMapping = {
+      id: existing?.id || `mp-sku-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      businessId: state.activeBusinessId,
+      provider: input.provider,
+      externalSku: cleanExternalSku,
+      externalProductId: input.externalProductId ?? existing?.externalProductId,
+      externalVariantId: input.externalVariantId ?? existing?.externalVariantId,
+      localProductId: product.id,
+      localVariantId: variant.id,
+      localSku: variant.sku || product.sku,
+      priceMarkupPercent:
+        typeof input.priceMarkupPercent === 'number'
+          ? input.priceMarkupPercent
+          : existing?.priceMarkupPercent ?? 0,
+      fixedPriceOverride:
+        typeof input.fixedPriceOverride === 'number' && input.fixedPriceOverride > 0
+          ? input.fixedPriceOverride
+          : undefined,
+      pickupPointCode: input.pickupPointCode ?? existing?.pickupPointCode,
+      updatedAt: now,
+    };
+
+    set((s) => {
+      const list = s.marketplaceSkuMappings || [];
+      const nextMappings = existing
+        ? list.map((m) => (m.id === existing.id ? record : m))
+        : [record, ...list];
+      const next = { ...s, marketplaceSkuMappings: nextMappings };
+      persistSlice(next);
+      return next;
+    });
+    return record;
+  },
+
+  deleteMarketplaceSkuMapping: (mappingId) => {
+    set((s) => {
+      const next = {
+        ...s,
+        marketplaceSkuMappings: (s.marketplaceSkuMappings || []).filter((m) => m.id !== mappingId),
+      };
+      persistSlice(next);
+      return next;
+    });
+  },
+
+  ingestMarketplaceOrder: (payload, options) => {
+    const state = get();
+    const bizId = state.activeBusinessId;
+    const extIdLower = payload.externalOrderId.trim().toLowerCase();
+
+    // Idempotency guard: prevent duplicate orders or duplicate queue items
+    const existingOrder = state.orders.find(
+      (o) =>
+        o.businessId === bizId &&
+        o.externalOrderId &&
+        o.externalOrderId.trim().toLowerCase() === extIdLower &&
+        (!o.marketplaceProvider || o.marketplaceProvider === payload.provider)
+    );
+    if (existingOrder) {
+      return {
+        outcome: 'DUPLICATE_SKIPPED',
+        orderId: existingOrder.id,
+        orderNumber: existingOrder.orderNumber,
+      };
+    }
+    const existingQueue = (state.marketplaceOrderQueue || []).find(
+      (q) =>
+        q.businessId === bizId &&
+        q.provider === payload.provider &&
+        q.externalOrderId.trim().toLowerCase() === extIdLower
+    );
+    if (existingQueue) {
+      return {
+        outcome: 'DUPLICATE_SKIPPED',
+        queueItemId: existingQueue.id,
+      };
+    }
+
+    const bizProducts = state.products.filter((p) => p.businessId === bizId);
+    const bizMappings = (state.marketplaceSkuMappings || []).filter(
+      (m) => m.businessId === bizId
+    );
+    const evaluation = matchMarketplaceOrderItems({
+      provider: payload.provider,
+      items: payload.items,
+      products: bizProducts,
+      skuMappings: bizMappings,
+    });
+
+    const now = new Date().toISOString();
+    const providerMeta = MARKETPLACE_PROVIDER_META[payload.provider];
+
+    // Helper: ensure matching SalesChannel exists (including Blibli)
+    const ensureChannelId = (): string => {
+      const curState = get();
+      const found = curState.channels.find(
+        (c) =>
+          c.businessId === bizId &&
+          c.type.toLowerCase() === payload.channelType.toLowerCase()
+      );
+      if (found) return found.id;
+      const newChannel: SalesChannel = {
+        id: `ch-${payload.provider}-${Date.now()}`,
+        businessId: bizId,
+        type: payload.channelType,
+        channelName: `${payload.channelType} API`,
+        storeName: payload.shopName || `${payload.channelType} Store`,
+        connectionStatus: 'DEMO_CONNECTED',
+        commissionPercent: payload.channelType === 'Blibli' ? 5 : 6,
+        adminFeeFlat: 1000,
+        lastSyncAt: now,
+        storeUrl: '',
+        notes: `Kanal otomatis dari integrasi ${providerMeta.label}`,
+      };
+      set((s) => {
+        const next = { ...s, channels: [...s.channels, newChannel] };
+        persistSlice(next);
+        return next;
+      });
+      return newChannel.id;
+    };
+
+    // Helper: find or create customer
+    const ensureCustomerId = (): string => {
+      const curState = get();
+      const normPhone = normalizeIndonesianPhone(payload.customerPhone || '6281200000000');
+      const found = curState.customers.find(
+        (c) =>
+          c.businessId === bizId &&
+          (c.name.trim().toLowerCase() === payload.customerName.trim().toLowerCase() ||
+            normalizeIndonesianPhone(c.whatsapp || c.phone) === normPhone)
+      );
+      if (found) return found.id;
+      const created = get().addCustomer({
+        name: payload.customerName,
+        phone: normPhone,
+        whatsapp: normPhone,
+        email: `${payload.customerName.toLowerCase().replace(/[^a-z0-9]+/g, '.')}@pelanggan.id`,
+        city: payload.city || 'Jakarta Selatan',
+        segment: 'NEW',
+        tags: ['Marketplace API', payload.channelType],
+        addresses: [
+          {
+            id: `addr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            label: 'Alamat Marketplace',
+            recipient: payload.customerName,
+            phone: normPhone,
+            street: payload.shippingAddress,
+            city: payload.city || 'Jakarta Selatan',
+            province: 'Indonesia',
+            postalCode: '12000',
+            isDefault: true,
+          },
+        ],
+        notes: [],
+        followUpDate: null,
+      });
+      return created.id;
+    };
+
+    if (evaluation.allMatched) {
+      const channelId = ensureChannelId();
+      const customerId = ensureCustomerId();
+      const createdOrder = get().createOrder({
+        customerId,
+        channelId,
+        items: evaluation.resolvedItems.map((line) => ({
+          productId: line.matchedProductId!,
+          variantId: line.matchedVariantId!,
+          supplierId: line.matchedSupplierId || 'sup-1',
+          quantity: line.quantity,
+          customSellingPrice: line.unitPrice,
+        })),
+        discount: payload.discount,
+        shippingFeeCharged: payload.shippingFeeCharged,
+        shippingProvider: payload.shippingProvider,
+        shippingAddressOverride: payload.shippingAddress,
+        paymentMethod: payload.paymentMethod,
+        paymentStatus: payload.paymentStatus,
+        marketplaceProvider: payload.provider,
+        externalOrderId: payload.externalOrderId,
+        externalShopId: payload.shopId,
+        notes: `[${providerMeta.shortLabel} #${payload.externalOrderId}] ${payload.notes || ''}`.trim(),
+      });
+
+      get().appendMarketplaceSyncLog({
+        provider: payload.provider,
+        action: options?.source === 'WEBHOOK' ? 'WEBHOOK' : 'PULL_ORDERS',
+        mode: 'SANDBOX',
+        ok: Boolean(createdOrder),
+        summary: createdOrder
+          ? `Auto-Order ${createdOrder.orderNumber} dibuat dari ${providerMeta.shortLabel} (${payload.externalOrderId})`
+          : `Gagal membuat Auto-Order dari ${payload.externalOrderId}`,
+      });
+
+      if (createdOrder) {
+        return {
+          outcome: 'AUTO_CREATED',
+          orderId: createdOrder.id,
+          orderNumber: createdOrder.orderNumber,
+        };
+      }
+    }
+
+    // Queue unmatched SKU order for manual SKU review & mapping
+    const queueItem: MarketplaceOrderQueueItem = {
+      ...payload,
+      id: `mpq-${payload.provider}-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      businessId: bizId,
+      receivedAt: now,
+      status: 'PENDING_REVIEW',
+      items: evaluation.resolvedItems.map((line) => ({
+        externalSku: line.externalSku,
+        externalProductId: line.externalProductId,
+        externalVariantId: line.externalVariantId,
+        productName: line.productName,
+        variantName: line.variantName,
+        quantity: line.quantity,
+        unitPrice: line.unitPrice,
+        isMatched: line.isMatched,
+        matchedProductId: line.matchedProductId,
+        matchedVariantId: line.matchedVariantId,
+        matchedSku: line.matchedSku,
+      })),
+    };
+
+    set((s) => {
+      const next = {
+        ...s,
+        marketplaceOrderQueue: [queueItem, ...(s.marketplaceOrderQueue || [])].slice(0, 100),
+        notifications: [
+          {
+            id: `notif-mpq-${Date.now()}`,
+            title: `Antrean Review SKU (${providerMeta.shortLabel})`,
+            message: `Pesanan ${payload.externalOrderId} (${payload.customerName}) memiliki ${evaluation.unmatchedCount} SKU yang perlu dipetakan.`,
+            timestamp: now,
+            read: false,
+            module: 'orders' as const,
+          },
+          ...s.notifications,
+        ],
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    get().appendMarketplaceSyncLog({
+      provider: payload.provider,
+      action: options?.source === 'WEBHOOK' ? 'WEBHOOK' : 'PULL_ORDERS',
+      mode: 'SANDBOX',
+      ok: true,
+      summary: `Order ${payload.externalOrderId} masuk Antrean Review (${evaluation.unmatchedCount} SKU belum terpetakan).`,
+    });
+
+    if (!options?.silentToast) {
+      get().pushToast({
+        title: `Masuk Antrean Review SKU (${providerMeta.shortLabel})`,
+        description: `Pesanan ${payload.externalOrderId} menunggu pemetaan ${evaluation.unmatchedCount} SKU.`,
+        variant: 'warning',
+      });
+    }
+
+    return {
+      outcome: 'QUEUED_FOR_REVIEW',
+      queueItemId: queueItem.id,
+    };
+  },
+
+  approveMarketplaceQueueOrder: (queueItemId, lineSelections) => {
+    const state = get();
+    const queueItem = (state.marketplaceOrderQueue || []).find((q) => q.id === queueItemId);
+    if (!queueItem || queueItem.status !== 'PENDING_REVIEW') return null;
+
+    const bizId = state.activeBusinessId;
+    const now = new Date().toISOString();
+    const providerMeta = MARKETPLACE_PROVIDER_META[queueItem.provider];
+
+    const orderLineInputs: CreateOrderLineInput[] = [];
+    for (const item of queueItem.items) {
+      const selection = lineSelections.find(
+        (sel) => sel.externalSku.trim().toLowerCase() === item.externalSku.trim().toLowerCase()
+      );
+      const localProductId = selection?.localProductId || item.matchedProductId;
+      const localVariantId = selection?.localVariantId || item.matchedVariantId;
+      if (!localProductId) return null;
+
+      const prod = get().products.find((p) => p.id === localProductId);
+      if (!prod) return null;
+      const variant = prod.variants.find((v) => v.id === localVariantId) || prod.variants[0];
+      if (!variant) return null;
+
+      if (selection?.savePermanentMapping) {
+        get().upsertMarketplaceSkuMapping({
+          provider: queueItem.provider,
+          externalSku: item.externalSku,
+          externalProductId: item.externalProductId,
+          externalVariantId: item.externalVariantId,
+          localProductId: prod.id,
+          localVariantId: variant.id,
+        });
+      }
+
+      orderLineInputs.push({
+        productId: prod.id,
+        variantId: variant.id,
+        supplierId: prod.supplierLinks[0]?.supplierId || 'sup-1',
+        quantity: item.quantity,
+        customSellingPrice: item.unitPrice,
+      });
+    }
+
+    if (orderLineInputs.length === 0) return null;
+
+    // Ensure channel exists
+    let channel = get().channels.find(
+      (c) => c.businessId === bizId && c.type.toLowerCase() === queueItem.channelType.toLowerCase()
+    );
+    if (!channel) {
+      const createdChannel: SalesChannel = {
+        id: `ch-${queueItem.provider}-${Date.now()}`,
+        businessId: bizId,
+        type: queueItem.channelType,
+        channelName: `${queueItem.channelType} API`,
+        storeName: queueItem.shopName || `${queueItem.channelType} Store`,
+        connectionStatus: 'DEMO_CONNECTED',
+        commissionPercent: queueItem.channelType === 'Blibli' ? 5 : 6,
+        adminFeeFlat: 1000,
+        lastSyncAt: now,
+        storeUrl: '',
+        notes: `Kanal otomatis dari integrasi ${providerMeta.label}`,
+      };
+      set((s) => {
+        const next = { ...s, channels: [...s.channels, createdChannel] };
+        persistSlice(next);
+        return next;
+      });
+      channel = createdChannel;
+    }
+
+    // Ensure customer exists
+    const normPhone = normalizeIndonesianPhone(queueItem.customerPhone || '6281200000000');
+    let customer = get().customers.find(
+      (c) =>
+        c.businessId === bizId &&
+        (c.name.trim().toLowerCase() === queueItem.customerName.trim().toLowerCase() ||
+          normalizeIndonesianPhone(c.whatsapp || c.phone) === normPhone)
+    );
+    if (!customer) {
+      customer = get().addCustomer({
+        name: queueItem.customerName,
+        phone: normPhone,
+        whatsapp: normPhone,
+        email: `${queueItem.customerName.toLowerCase().replace(/[^a-z0-9]+/g, '.')}@pelanggan.id`,
+        city: queueItem.city || 'Jakarta Selatan',
+        segment: 'NEW',
+        tags: ['Marketplace API', queueItem.channelType],
+        addresses: [
+          {
+            id: `addr-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            label: 'Alamat Marketplace',
+            recipient: queueItem.customerName,
+            phone: normPhone,
+            street: queueItem.shippingAddress,
+            city: queueItem.city || 'Jakarta Selatan',
+            province: 'Indonesia',
+            postalCode: '12000',
+            isDefault: true,
+          },
+        ],
+        notes: [],
+        followUpDate: null,
+      });
+    }
+
+    const createdOrder = get().createOrder({
+      customerId: customer.id,
+      channelId: channel.id,
+      items: orderLineInputs,
+      discount: queueItem.discount,
+      shippingFeeCharged: queueItem.shippingFeeCharged,
+      shippingProvider: queueItem.shippingProvider,
+      shippingAddressOverride: queueItem.shippingAddress,
+      paymentMethod: queueItem.paymentMethod,
+      paymentStatus: queueItem.paymentStatus,
+      marketplaceProvider: queueItem.provider,
+      externalOrderId: queueItem.externalOrderId,
+      externalShopId: queueItem.shopId,
+      notes: `[${providerMeta.shortLabel} #${queueItem.externalOrderId}] Dipetakan dari Antrean SKU`,
+    });
+
+    if (!createdOrder) return null;
+
+    set((s) => {
+      const next = {
+        ...s,
+        marketplaceOrderQueue: (s.marketplaceOrderQueue || []).map((q) =>
+          q.id === queueItemId
+            ? {
+                ...q,
+                status: 'APPROVED' as const,
+                promotedOrderId: createdOrder.id,
+                promotedOrderNumber: createdOrder.orderNumber,
+              }
+            : q
+        ),
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    get().appendMarketplaceSyncLog({
+      provider: queueItem.provider,
+      action: 'PULL_ORDERS',
+      mode: 'SANDBOX',
+      ok: true,
+      summary: `Antrean ${queueItem.externalOrderId} disetujui -> Order ${createdOrder.orderNumber}.`,
+    });
+
+    return createdOrder;
+  },
+
+  ignoreMarketplaceQueueOrder: (queueItemId) => {
+    set((s) => {
+      const next = {
+        ...s,
+        marketplaceOrderQueue: (s.marketplaceOrderQueue || []).map((q) =>
+          q.id === queueItemId ? { ...q, status: 'IGNORED' as const } : q
+        ),
+      };
+      persistSlice(next);
+      return next;
+    });
+  },
+
+  markOrderMarketplaceAwbSynced: (orderId, result) => {
+    const now = result.pushedAt || new Date().toISOString();
+    const actor = get().activeOperatorName || get().player.ownerName;
+    const providerLabel = MARKETPLACE_PROVIDER_META[result.provider].shortLabel;
+
+    set((s) => {
+      const nextOrders = s.orders.map((o) =>
+        o.id === orderId
+          ? {
+              ...o,
+              marketplaceProvider: o.marketplaceProvider || result.provider,
+              marketplaceAwbSyncedAt: result.ok ? now : o.marketplaceAwbSyncedAt,
+              marketplaceAwbSyncStatus: result.ok ? ('SYNCED' as const) : ('FAILED' as const),
+              marketplaceAwbSyncDetail: result.detail,
+              operationalLogs: [
+                {
+                  id: `op-mpawb-${Date.now()}`,
+                  stage: o.fulfillmentStatus,
+                  actionCode: result.ok ? 'MARKETPLACE_AWB_PUSHED' : 'MARKETPLACE_AWB_FAILED',
+                  label: `Dorong Resi ke ${providerLabel} (${result.mode})`,
+                  actor,
+                  timestamp: now,
+                  detail: result.detail,
+                },
+                ...(o.operationalLogs || []),
+              ].slice(0, 30),
+            }
+          : o
+      );
+      const next = { ...s, orders: nextOrders };
+      persistSlice(next);
+      return next;
+    });
+
+    get().appendMarketplaceSyncLog({
+      provider: result.provider,
+      action: 'PUSH_AWB',
+      mode: result.mode,
+      ok: result.ok,
+      summary: result.detail,
+    });
+  },
+
+  recordMarketplaceSettlements: (records) => {
+    const state = get();
+    const bizId = state.activeBusinessId;
+    const existing = state.marketplaceSettlements || [];
+    const existingById = new Map(existing.map((r) => [r.id, r]));
+    let addedOrUpdated = 0;
+
+    for (const rec of records) {
+      const prev = existingById.get(rec.id);
+      existingById.set(rec.id, {
+        ...rec,
+        businessId: bizId,
+        reconciledToFinance: prev?.reconciledToFinance ?? false,
+        reconciledAt: prev?.reconciledAt,
+      });
+      addedOrUpdated++;
+    }
+
+    const merged = Array.from(existingById.values())
+      .sort((a, b) => new Date(b.settledAt).getTime() - new Date(a.settledAt).getTime())
+      .slice(0, 150);
+
+    set((s) => {
+      const next = { ...s, marketplaceSettlements: merged };
+      persistSlice(next);
+      return next;
+    });
+
+    return addedOrUpdated;
+  },
+
+  reconcileMarketplaceSettlementsToFinance: (settlementIds) => {
+    const state = get();
+    const bizId = state.activeBusinessId;
+    const targets = (state.marketplaceSettlements || []).filter(
+      (st) =>
+        st.businessId === bizId &&
+        settlementIds.includes(st.id) &&
+        !st.reconciledToFinance
+    );
+    if (targets.length === 0) return 0;
+
+    const now = new Date().toISOString();
+    const newTransactions: FinanceTransaction[] = [];
+    let seq = state.transactions.length + 1;
+
+    for (const st of targets) {
+      const providerLabel = MARKETPLACE_PROVIDER_META[st.provider].shortLabel;
+      const matchedOrder = state.orders.find(
+        (o) =>
+          o.businessId === bizId &&
+          ((o.externalOrderId && o.externalOrderId === st.externalOrderId) ||
+            (st.orderNumberHint && o.orderNumber === st.orderNumberHint))
+      );
+
+      // Inflow: Gross Payout / Escrow Settlement
+      newTransactions.push({
+        id: `tx-mpstl-in-${st.id}`,
+        businessId: bizId,
+        transactionCode: `TRX-STL-${String(seq++).padStart(4, '0')}`,
+        date: st.settledAt || now,
+        category: 'PENJUALAN_ORDER',
+        description: `Pencairan Settlement ${providerLabel} (${st.externalOrderId})`,
+        amount: st.grossAmount,
+        type: 'INFLOW',
+        relatedOrderId: matchedOrder?.id,
+        relatedOrderNumber: matchedOrder?.orderNumber || st.externalOrderId,
+        paymentMethod: 'MARKETPLACE_ESCROW',
+        status: st.status === 'SETTLED' ? 'SETTLED' : 'PENDING',
+        sourceType: 'ACTUAL',
+      });
+
+      // Outflow: Admin + Service Fees
+      const totalChannelFees = st.adminFee + st.serviceFee;
+      if (totalChannelFees > 0) {
+        newTransactions.push({
+          id: `tx-mpstl-fee-${st.id}`,
+          businessId: bizId,
+          transactionCode: `TRX-MPF-${String(seq++).padStart(4, '0')}`,
+          date: st.settledAt || now,
+          category: 'BIAYA_MARKETPLACE',
+          description: `Potongan Admin & Layanan ${providerLabel} (${st.externalOrderId})`,
+          amount: totalChannelFees,
+          type: 'OUTFLOW',
+          relatedOrderId: matchedOrder?.id,
+          relatedOrderNumber: matchedOrder?.orderNumber || st.externalOrderId,
+          paymentMethod: 'MARKETPLACE_ESCROW',
+          status: 'SETTLED',
+          sourceType: 'ACTUAL',
+        });
+      }
+
+      // Outflow: Shipping Subsidy / Voucher Seller
+      const totalSubsidy = st.shippingSubsidy + st.voucherDiscount;
+      if (totalSubsidy > 0) {
+        newTransactions.push({
+          id: `tx-mpstl-sub-${st.id}`,
+          businessId: bizId,
+          transactionCode: `TRX-SUB-${String(seq++).padStart(4, '0')}`,
+          date: st.settledAt || now,
+          category: st.shippingSubsidy >= st.voucherDiscount ? 'ONGKOS_KIRIM' : 'DISKON',
+          description: `Subsidi Ongkir & Voucher ${providerLabel} (${st.externalOrderId})`,
+          amount: totalSubsidy,
+          type: 'OUTFLOW',
+          relatedOrderId: matchedOrder?.id,
+          relatedOrderNumber: matchedOrder?.orderNumber || st.externalOrderId,
+          paymentMethod: 'MARKETPLACE_ESCROW',
+          status: 'SETTLED',
+          sourceType: 'ACTUAL',
+        });
+      }
+    }
+
+    const reconciledIdSet = new Set(targets.map((t) => t.id));
+    set((s) => {
+      const existingTxIds = new Set(s.transactions.map((t) => t.id));
+      const dedupedTx = newTransactions.filter((t) => !existingTxIds.has(t.id));
+      const next = {
+        ...s,
+        transactions: [...dedupedTx, ...s.transactions],
+        marketplaceSettlements: (s.marketplaceSettlements || []).map((st) =>
+          reconciledIdSet.has(st.id)
+            ? { ...st, reconciledToFinance: true, reconciledAt: now }
+            : st
+        ),
+      };
+      persistSlice(next);
+      return next;
+    });
+
+    get().pushToast({
+      title: `${targets.length} Settlement Direkonsiliasi ke Keuangan`,
+      description: 'Omzet kotor, potongan admin/layanan, dan subsidi ongkir tercatat di Buku Besar.',
+      variant: 'success',
+    });
+
+    return targets.length;
+  },
+
+  appendMarketplaceSyncLog: (log) => {
+    const entry: MarketplaceSyncLog = {
+      ...log,
+      id: `mplog-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      businessId: get().activeBusinessId,
+      timestamp: new Date().toISOString(),
+    };
+    set((s) => {
+      const next = {
+        ...s,
+        marketplaceSyncLogs: [entry, ...(s.marketplaceSyncLogs || [])].slice(0, 100),
+      };
+      persistSlice(next);
+      return next;
+    });
+  },
+
   resetDemoData: () => {
     repository.clear();
     const fresh = createSeedData();
@@ -5581,6 +6922,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
       selectedCustomerId: null,
       selectedPoId: null,
       active3DPulse: null,
+      marketplaceSkuMappings: [],
+      marketplaceOrderQueue: [],
+      marketplaceSettlements: [],
+      marketplaceSyncLogs: [],
     }));
     get().pushToast({
       title: 'Data Demo Direset',

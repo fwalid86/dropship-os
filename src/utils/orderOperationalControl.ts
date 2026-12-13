@@ -539,20 +539,106 @@ export function getStageOperationalControlSpec(params: {
       const stockProof = order.verificationEvidence?.supplier_stock;
       const marginProof = order.verificationEvidence?.margin;
 
+      const invoiceCutoff = getEffectiveResetCutoff(order, 'VERIFICATION', 'step-ver-invoice');
       const payCutoff = getEffectiveResetCutoff(order, 'VERIFICATION', 'step-ver-payment');
       const dupCutoff = getEffectiveResetCutoff(order, 'VERIFICATION', 'step-ver-dup');
       const stockCutoff = getEffectiveResetCutoff(order, 'VERIFICATION', 'step-ver-stock');
 
       const stockWa = evaluateWaExchange('SUPPLIER', ['TANYA_STOK'], 'TANYA_STOK', stockCutoff);
       const dupWa = evaluateWaExchange('CUSTOMER', ['KONFIRMASI_COD'], 'KONFIRMASI_COD', dupCutoff);
+      const invoiceWa = evaluateWaExchange(
+        'CUSTOMER',
+        ['KIRIM_INVOICE'],
+        'KIRIM_INVOICE',
+        invoiceCutoff
+      );
+      const invoiceConfirmedLog = findLatestLog(
+        (l) =>
+          l.actionCode === 'INVOICE_SENT_CONFIRMED' ||
+          l.actionCode === 'STEP_RERUN_WA_BUYER_INVOICE',
+        invoiceCutoff
+      );
+      const invoiceSentViaWa = invoiceWa.state === 'WAITING_REPLY' || invoiceWa.state === 'REPLIED';
+      const invoiceDone =
+        invoiceSentViaWa ||
+        Boolean(invoiceConfirmedLog) ||
+        (!invoiceCutoff && payDone);
+
       const payWa = evaluateWaExchange(
         'CUSTOMER',
         paymentEvaluation.paymentPath === 'COD'
-          ? ['KONFIRMASI_COD', 'KIRIM_INVOICE']
-          : ['MINTA_BUKTI_BAYAR', 'KIRIM_INVOICE'],
-        paymentEvaluation.paymentPath === 'COD' ? 'KONFIRMASI_COD' : 'KIRIM_INVOICE',
+          ? ['KONFIRMASI_COD']
+          : ['MINTA_BUKTI_BAYAR'],
+        paymentEvaluation.paymentPath === 'COD' ? 'KONFIRMASI_COD' : 'MINTA_BUKTI_BAYAR',
         payCutoff
       );
+
+      const invoiceResultRows: WizardStepDetailRow[] = [
+        {
+          label: 'Penerima Invoice',
+          value: `${order.customerName} (${customer?.whatsapp || customer?.phone || '-'})`,
+        },
+        { label: 'Metode Tagihan', value: methodLabel },
+        {
+          label:
+            paymentEvaluation.paymentPath === 'MANUAL_TRANSFER'
+              ? 'Total Tagihan + Kode Unik'
+              : paymentEvaluation.paymentPath === 'COD'
+                ? 'Total Tagihan Tunai COD'
+                : 'Total Tagihan Invoice',
+          value:
+            paymentEvaluation.paymentPath === 'MANUAL_TRANSFER'
+              ? `${formatIDR(order.totalOrderValue + uniqueCode)} (kode ${uniqueCode})`
+              : formatIDR(order.totalOrderValue),
+          mono: true,
+        },
+        {
+          label: 'Status Pengiriman Invoice',
+          value:
+            invoiceWa.state === 'REPLIED'
+              ? 'Terkirim via WA & Dibalas Pembeli'
+              : invoiceSentViaWa
+                ? 'Terkirim via WhatsApp'
+                : invoiceConfirmedLog
+                  ? 'Terkonfirmasi Terkirim (Kanal/Manual)'
+                  : invoiceDone
+                    ? 'Sudah Terbit (Pembayaran Terverifikasi)'
+                    : 'Belum Dikirim ke Pembeli',
+          tone: invoiceDone ? 'good' : 'warn',
+        },
+      ];
+
+      const invoiceProcessResult: WizardStepProcessResult = {
+        headline:
+          invoiceWa.state === 'REPLIED'
+            ? 'Invoice Terkirim & Dikonfirmasi Pembeli'
+            : invoiceSentViaWa
+              ? 'Invoice Resmi Terkirim ke Pembeli (WA)'
+              : invoiceConfirmedLog
+                ? 'Invoice Tagihan Dikonfirmasi Terkirim'
+                : invoiceDone
+                  ? 'Invoice Selesai (Pembayaran Terverifikasi)'
+                  : 'Persiapan Pengiriman Invoice Tagihan',
+        executedBy:
+          invoiceWa.outboundActor ||
+          invoiceConfirmedLog?.actor ||
+          (invoiceDone ? payProof?.executedBy : undefined),
+        executedAt:
+          invoiceWa.outboundAt ||
+          invoiceConfirmedLog?.timestamp ||
+          (invoiceDone ? payProof?.executedAt : undefined),
+        evidenceRef: `INV-${order.orderNumber}`,
+        rows: invoiceResultRows,
+        note:
+          invoiceWa.replyPreview ||
+          invoiceWa.outboundPreview ||
+          invoiceConfirmedLog?.detail ||
+          (paymentEvaluation.paymentPath === 'MANUAL_TRANSFER'
+            ? `Kirim invoice resmi dengan nominal + kode unik (${formatIDR(order.totalOrderValue + uniqueCode)}) ke WhatsApp pembeli sebelum masuk langkah verifikasi pembayaran.`
+            : paymentEvaluation.paymentPath === 'COD'
+              ? `Kirim ringkasan invoice COD senilai ${formatIDR(order.totalOrderValue)} ke WhatsApp pembeli sebelum validasi risiko & konfirmasi COD.`
+              : `Kirim invoice resmi via WhatsApp atau konfirmasi invoice kanal (${methodLabel}) sebelum validasi pembayaran.`),
+      };
 
       const isClaimPendingAdmin =
         order.paymentClaimStatus === 'CLAIMED_PENDING_ADMIN' && order.paymentStatus !== 'PAID';
@@ -874,6 +960,8 @@ export function getStageOperationalControlSpec(params: {
         note: marginItemBreakdown || marginAudit.auditDetail,
       };
 
+      const allVerReady = checklistComplete && invoiceDone;
+
       const workflowSteps: StageWorkflowStep[] = [
         {
           id: 'step-ver-stock',
@@ -976,9 +1064,39 @@ export function getStageOperationalControlSpec(params: {
           processResult: marginProcessResult,
         },
         {
-          id: 'step-ver-payment',
+          id: 'step-ver-invoice',
           stepNumber: 5,
-          title: 'Kirim Invoice & Validasi Pembayaran / Risiko COD',
+          title: 'Kirim Invoice ke Pembeli (WA)',
+          description:
+            invoiceWa.state === 'REPLIED'
+              ? 'Invoice resmi telah dikirim via WhatsApp dan mendapat respons dari pembeli. Lanjut ke langkah 6 untuk validasi pembayaran.'
+              : invoiceSentViaWa
+                ? 'Invoice resmi telah dikirim ke WhatsApp pembeli. Lanjut ke langkah 6 untuk validasi pembayaran / risiko COD.'
+                : invoiceConfirmedLog
+                  ? `${invoiceConfirmedLog.detail} Lanjut ke langkah 6 untuk validasi pembayaran / risiko COD.`
+                  : invoiceDone
+                    ? 'Tagihan invoice telah diterbitkan seiring pembayaran terverifikasi.'
+                    : paymentEvaluation.paymentPath === 'MANUAL_TRANSFER'
+                      ? `Kirim invoice resmi + kode unik (${formatIDR(order.totalOrderValue + uniqueCode)}) ke WhatsApp pembeli sebelum memvalidasi mutasi transfer.`
+                      : paymentEvaluation.paymentPath === 'COD'
+                        ? `Kirim ringkasan invoice COD senilai ${formatIDR(order.totalOrderValue)} ke WhatsApp pembeli sebelum validasi risiko & konfirmasi COD.`
+                        : `Kirim invoice tagihan (${methodLabel}) senilai ${formatIDR(order.totalOrderValue)} via WhatsApp atau konfirmasi invoice kanal sebelum validasi pembayaran.`,
+          status: invoiceDone ? 'done' : 'pending',
+          statusLabel:
+            invoiceWa.state === 'REPLIED'
+              ? 'Dibalas Pembeli'
+              : invoiceDone
+                ? 'Invoice Terkirim'
+                : 'Belum Dikirim',
+          controlType: 'WA_BUYER_INVOICE',
+          requiredForNextStage: true,
+          processResult: invoiceProcessResult,
+          waExchange: invoiceWa,
+        },
+        {
+          id: 'step-ver-payment',
+          stepNumber: 6,
+          title: 'Validasi Pembayaran / Risiko COD',
           description: payDesc,
           status: payDone ? 'done' : 'pending',
           statusLabel: payDone
@@ -1001,18 +1119,20 @@ export function getStageOperationalControlSpec(params: {
         },
         {
           id: 'step-ver-advance',
-          stepNumber: 6,
-          title: `Loloskan ke Status Terverifikasi (${checklistDone}/${VERIFICATION_CHECK_KEYS.length} Selesai)`,
-          description: checklistComplete
-            ? 'Seluruh 5 audit pra-PO & validasi pembayaran terbukti sah. Pesanan siap masuk tahap penerbitan PO supplier.'
-            : 'Selesaikan langkah 1–5 secara berurutan (stok, alamat/ongkir, duplikat, margin, lalu invoice & bayar/COD) hingga 5/5 terpenuhi.',
-          status: checklistComplete ? 'pending' : 'blocked',
-          statusLabel: checklistComplete ? 'Siap Lanjut' : 'Terkunci',
+          stepNumber: 7,
+          title: `Loloskan ke Status Terverifikasi (${checklistDone}/${VERIFICATION_CHECK_KEYS.length} Audit${invoiceDone ? ' · Invoice Terkirim' : ''})`,
+          description: allVerReady
+            ? 'Seluruh 5 audit pra-PO, pengiriman invoice, dan validasi pembayaran terbukti sah. Pesanan siap masuk tahap penerbitan PO supplier.'
+            : 'Selesaikan langkah 1–6 secara berurutan (stok, alamat/ongkir, duplikat, margin, kirim invoice, lalu validasi bayar/COD) hingga lengkap.',
+          status: allVerReady ? 'pending' : 'blocked',
+          statusLabel: allVerReady ? 'Siap Lanjut' : 'Terkunci',
           controlType: 'ADVANCE_STAGE',
           requiredForNextStage: true,
-          blockReason: checklistComplete
+          blockReason: allVerReady
             ? null
-            : `Masih ${VERIFICATION_CHECK_KEYS.length - checklistDone} proses verifikasi yang belum diselesaikan.`,
+            : !invoiceDone
+              ? 'Kirim invoice ke pembeli pada langkah 5 terlebih dahulu sebelum meluluskan verifikasi.'
+              : `Masih ${VERIFICATION_CHECK_KEYS.length - checklistDone} proses verifikasi yang belum diselesaikan.`,
         },
       ];
 
@@ -1022,7 +1142,7 @@ export function getStageOperationalControlSpec(params: {
         ownerRole,
         slaTarget: '< 30 menit (Prepaid) / < 6 jam (COD)',
         controlObjective:
-          'Audit stok supplier, alamat & ongkir RajaOngkir, duplikat pelanggan, dan margin bersih lebih dulu, lalu kirim invoice & validasi pembayaran/COD secara berurutan.',
+          'Audit stok supplier, alamat & ongkir RajaOngkir, duplikat pelanggan, dan margin bersih lebih dulu, lalu kirim invoice dan lanjut validasi pembayaran/COD secara terpisah & berurutan.',
         gates: [
           {
             id: 'gate-ver-stock',
@@ -1035,12 +1155,20 @@ export function getStageOperationalControlSpec(params: {
                 : 'Stok katalog kurang — wajib konfirmasi stok via WA supplier',
           },
           {
+            id: 'gate-ver-invoice',
+            label: 'Invoice tagihan terkirim ke pembeli',
+            satisfied: invoiceDone,
+            detail: invoiceDone
+              ? 'Invoice resmi telah dikirim / diterbitkan ke pembeli'
+              : 'Kirim invoice ke WhatsApp pembeli atau konfirmasi invoice kanal pada langkah 5',
+          },
+          {
             id: 'gate-ver-pay',
-            label: 'Invoice & validasi pembayaran / COD sah',
+            label: 'Validasi pembayaran / risiko COD sah',
             satisfied: payDone && hasPaymentPass,
             detail: payDone
               ? 'Bukti pembayaran / verifikasi COD tercatat'
-              : 'Kirim invoice (jika manual/COD) lalu sahkan mutasi, gateway, atau konfirmasi WA COD',
+              : 'Sahkan mutasi bank, gateway prepaid, atau konfirmasi WA COD pada langkah 6',
           },
           {
             id: 'gate-ver-5',
@@ -1084,12 +1212,14 @@ export function getStageOperationalControlSpec(params: {
         audits,
         autoPassingKeys,
         paymentEvaluation,
-        canAdvancePrimary: checklistComplete,
+        canAdvancePrimary: allVerReady,
         primaryNextStatus: 'VERIFIED',
         allowedNextStatuses,
-        blockReason: checklistComplete
+        blockReason: allVerReady
           ? null
-          : 'Selesaikan seluruh 5 proses verifikasi (stok → alamat/ongkir → duplikat → margin → bayar/COD) hingga lengkap 5/5.',
+          : !invoiceDone
+            ? 'Kirim invoice ke pembeli (langkah 5) dan selesaikan validasi pembayaran/COD (langkah 6) terlebih dahulu.'
+            : 'Selesaikan seluruh langkah verifikasi (stok → alamat/ongkir → duplikat → margin → kirim invoice → bayar/COD) hingga lengkap.',
       };
     }
 
@@ -2849,7 +2979,7 @@ function getStageTransitionImpactNote(
 
   switch (nextStage) {
     case 'VERIFICATION':
-      return 'Pesanan masuk ke tahap Verifikasi oleh Admin untuk audit stok supplier, alamat & ongkir RajaOngkir, duplikat, margin, lalu invoice & validasi bayar/COD.';
+      return 'Pesanan masuk ke tahap Verifikasi oleh Admin untuk audit stok supplier, alamat & ongkir RajaOngkir, duplikat, margin, kirim invoice, lalu validasi bayar/COD.';
     case 'VERIFIED':
       return 'Pesanan dinyatakan terverifikasi 5/5 & sah untuk segera diberi kabar ke pembeli serta diterbitkan Purchase Order (PO) ke supplier.';
     case 'WAITING FOR SUPPLIER':

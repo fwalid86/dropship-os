@@ -372,8 +372,8 @@ export function buildDailyWorkflowStages(
     {
       stepNumber: 2,
       key: 'validation',
-      title: 'Invoice, Cek Bayar & COD',
-      subtitle: 'Kirim invoice WA & pastikan uang masuk atau pembeli COD siap bayar',
+      title: 'Invoice & Validasi Bayar/COD',
+      subtitle: 'Kirim invoice ke pembeli, lalu pastikan pembayaran masuk atau COD terkonfirmasi',
       targetPage: 'payment-validation',
       ctaLabel: 'Validasi Pembayaran',
       count: validationOrders.length,
@@ -483,7 +483,7 @@ export function getOrderNextGuidance(order: Order, hasLinkedPo: boolean): OrderN
             ? 'Audit stok, alamat, duplikat & margin, lalu konfirmasi COD'
             : 'Audit stok, alamat, duplikat & margin sebelum verifikasi bayar',
         description:
-          'Proses berurutan: cek stok supplier, alamat & ongkir RajaOngkir, duplikat pelanggan, margin bersih, lalu kirim invoice & validasi bayar/COD.',
+          'Proses berurutan: cek stok supplier, alamat & ongkir RajaOngkir, duplikat pelanggan, margin bersih, kirim invoice ke pembeli, lalu validasi pembayaran/COD.',
         actionLabel: 'Selesaikan di Cek Bayar & COD',
         targetPage: 'payment-validation',
         tone: 'warning',

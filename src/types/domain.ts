@@ -50,6 +50,7 @@ export type ChannelType =
   | 'Tokopedia'
   | 'TikTok Shop'
   | 'Lazada'
+  | 'Blibli'
   | 'Website'
   | 'WhatsApp'
   | 'Manual Sales';
@@ -249,7 +250,7 @@ export type CommunicationChannelId =
   | 'website_chat'
   | 'telegram';
 
-export type WhatsAppProviderId = 'fonnte' | 'whatsapp_cloud_api';
+export type WhatsAppProviderId = 'fonnte' | 'openwa' | 'whatsapp_cloud_api';
 
 export type CommunicationPartyType = 'CUSTOMER' | 'SUPPLIER';
 
@@ -376,6 +377,12 @@ export interface Order {
   operationalLogs?: OrderOperationalActionRecord[];
   stageResetTimestamps?: Partial<Record<OrderStatus, string>>;
   wizardStepResets?: Record<string, string>;
+  marketplaceProvider?: MarketplaceProviderId;
+  externalOrderId?: string;
+  externalShopId?: string;
+  marketplaceAwbSyncedAt?: string;
+  marketplaceAwbSyncStatus?: 'NOT_SYNCED' | 'SYNCED' | 'FAILED';
+  marketplaceAwbSyncDetail?: string;
   isDemoData: boolean;
 }
 
@@ -570,6 +577,13 @@ export interface ForwardedMessageOrigin {
   originalText: string;
 }
 
+export interface MessageReaction {
+  emoji: string;
+  sender: 'AGENT' | 'CUSTOMER' | 'SUPPLIER';
+  senderName?: string;
+  timestamp: string;
+}
+
 export interface ConversationMessage {
   id: string;
   sender: 'CUSTOMER' | 'SUPPLIER' | 'AGENT';
@@ -579,7 +593,16 @@ export interface ConversationMessage {
   channel?: CommunicationChannelId;
   provider?: WhatsAppProviderId | 'internal_demo';
   gatewayMessageId?: string;
-  deliveryStatus?: 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
+  deliveryStatus?: 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'PLAYED' | 'FAILED';
+  deliveredAt?: string;
+  readAt?: string;
+  isDeleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: 'AGENT' | 'CUSTOMER' | 'SUPPLIER';
+  isEdited?: boolean;
+  editedAt?: string;
+  originalText?: string;
+  reactions?: MessageReaction[];
   intent?: WaIntentCategory;
   relatedOrderNumber?: string;
   handledByAi?: boolean;
@@ -614,6 +637,9 @@ export interface Conversation {
   relatedOrderNumber?: string;
   relatedPoId?: string;
   agentSession?: ConversationAgentSession;
+  presenceStatus?: 'ONLINE' | 'TYPING' | 'RECORDING' | 'OFFLINE';
+  presenceUpdatedAt?: string;
+  unreadCount?: number;
   lastMessageAt: string;
   messages: ConversationMessage[];
 }
@@ -835,7 +861,7 @@ export interface CommunicationDispatchLog {
   relatedPoId?: string;
   messagePreview: string;
   gatewayMessageId: string;
-  status: 'SENT' | 'DELIVERED' | 'FAILED' | 'RECEIVED';
+  status: 'SENT' | 'DELIVERED' | 'READ' | 'FAILED' | 'RECEIVED' | 'DELETED';
   errorDetail?: string;
 }
 
@@ -867,6 +893,10 @@ export interface DropshipStateData {
   communicationLogs?: CommunicationDispatchLog[];
   aiAgentConfig?: AiChatAgentConfig;
   aiAgentLogs?: AiAgentExecutionLog[];
+  marketplaceSkuMappings?: MarketplaceSkuMapping[];
+  marketplaceOrderQueue?: MarketplaceOrderQueueItem[];
+  marketplaceSettlements?: MarketplaceSettlementRecord[];
+  marketplaceSyncLogs?: MarketplaceSyncLog[];
 }
 
 export type TeamRole = TeamMember['role'];
@@ -940,4 +970,139 @@ export interface MutationReconciliationMatch {
   expectedAmount: number;
   confidence: 'EXACT_REF' | 'EXACT_AMOUNT' | 'NEAR_AMOUNT';
 }
+
+export type MarketplaceProviderId =
+  | 'shopee'
+  | 'tiktok_shop'
+  | 'tokopedia_shop'
+  | 'tokopedia_legacy'
+  | 'lazada'
+  | 'blibli';
+
+export type MarketplaceAuthType = 'oauth_popup' | 'client_credentials' | 'api_key';
+
+export interface MarketplaceConnectionSummary {
+  providerId: MarketplaceProviderId;
+  displayName: string;
+  shortLabel: string;
+  channelType: 'Shopee' | 'TikTok Shop' | 'Tokopedia' | 'Lazada' | 'Blibli';
+  authType: MarketplaceAuthType;
+  configured: boolean;
+  mode: 'LIVE' | 'SANDBOX';
+  connected: boolean;
+  shopId?: string;
+  shopName?: string;
+  merchantCode?: string;
+  fsId?: string;
+  tokenExpiresAt?: string;
+  connectedAt?: string;
+  lastSyncAt?: string;
+  callbackUrl: string;
+  webhookUrl: string;
+  apiProtocolSummary: string;
+  envVars: string[];
+  detail: string;
+}
+
+export interface MarketplaceSkuMapping {
+  id: string;
+  businessId: string;
+  provider: MarketplaceProviderId;
+  externalSku: string;
+  externalProductId?: string;
+  externalVariantId?: string;
+  localProductId: string;
+  localVariantId: string;
+  localSku: string;
+  priceMarkupPercent: number;
+  fixedPriceOverride?: number;
+  pickupPointCode?: string;
+  updatedAt: string;
+}
+
+export interface MarketplaceInboundOrderItem {
+  externalSku: string;
+  externalProductId?: string;
+  externalVariantId?: string;
+  productName: string;
+  variantName: string;
+  quantity: number;
+  unitPrice: number;
+  isMatched?: boolean;
+  matchedProductId?: string;
+  matchedVariantId?: string;
+  matchedSku?: string;
+}
+
+export interface MarketplaceInboundOrderPayload {
+  provider: MarketplaceProviderId;
+  channelType: 'Shopee' | 'TikTok Shop' | 'Tokopedia' | 'Lazada' | 'Blibli';
+  externalOrderId: string;
+  shopId: string;
+  shopName: string;
+  createdAt: string;
+  customerName: string;
+  customerPhone: string;
+  shippingAddress: string;
+  city: string;
+  shippingProvider: string;
+  shippingFeeCharged: number;
+  discount: number;
+  marketplaceFee: number;
+  totalOrderValue: number;
+  paymentMethod: 'COD' | 'MARKETPLACE_ESCROW';
+  paymentStatus: 'PAID' | 'PENDING';
+  externalStatus: string;
+  items: MarketplaceInboundOrderItem[];
+  notes?: string;
+}
+
+export interface MarketplaceOrderQueueItem extends MarketplaceInboundOrderPayload {
+  id: string;
+  businessId: string;
+  receivedAt: string;
+  status: 'PENDING_REVIEW' | 'APPROVED' | 'IGNORED';
+  promotedOrderId?: string;
+  promotedOrderNumber?: string;
+}
+
+export interface MarketplaceSettlementRecord {
+  id: string;
+  businessId: string;
+  provider: MarketplaceProviderId;
+  channelType: 'Shopee' | 'TikTok Shop' | 'Tokopedia' | 'Lazada' | 'Blibli';
+  externalOrderId: string;
+  orderNumberHint?: string;
+  settledAt: string;
+  status: 'ESCROW_HELD' | 'SETTLED';
+  grossAmount: number;
+  adminFee: number;
+  serviceFee: number;
+  shippingSubsidy: number;
+  voucherDiscount: number;
+  netPayout: number;
+  currency: 'IDR';
+  note: string;
+  reconciledToFinance: boolean;
+  reconciledAt?: string;
+}
+
+export interface MarketplaceSyncLog {
+  id: string;
+  businessId: string;
+  provider: MarketplaceProviderId;
+  action:
+    | 'CONNECT'
+    | 'DISCONNECT'
+    | 'PULL_ORDERS'
+    | 'WEBHOOK'
+    | 'PUSH_AWB'
+    | 'SYNC_INVENTORY'
+    | 'FETCH_SETTLEMENTS';
+  mode: 'LIVE' | 'SANDBOX';
+  ok: boolean;
+  summary: string;
+  timestamp: string;
+}
+
 

@@ -38,7 +38,11 @@ import {
   type CloudWorkspaceSession,
 } from './services/firestoreSync';
 import { useAppStore } from './stores/useAppStore';
-import type { DropshipStateData, WhatsAppProviderId } from './types/domain';
+import type {
+  DropshipStateData,
+  MarketplaceInboundOrderPayload,
+  WhatsAppProviderId,
+} from './types/domain';
 import { normalizeIndonesianPhone } from './utils/communicationTemplates';
 
 function extractPersistedDataSlice(s: DropshipStateData): DropshipStateData {
@@ -70,6 +74,10 @@ function extractPersistedDataSlice(s: DropshipStateData): DropshipStateData {
     communicationLogs: s.communicationLogs,
     aiAgentConfig: s.aiAgentConfig,
     aiAgentLogs: s.aiAgentLogs,
+    marketplaceSkuMappings: s.marketplaceSkuMappings,
+    marketplaceOrderQueue: s.marketplaceOrderQueue,
+    marketplaceSettlements: s.marketplaceSettlements,
+    marketplaceSyncLogs: s.marketplaceSyncLogs,
   };
 }
 
@@ -84,10 +92,22 @@ function buildDataSignature(d: DropshipStateData): string {
     sup: d.suppliers.length,
     cust: d.customers.length,
     tx: d.transactions.length,
-    conv: d.conversations.map((x) => `${x.id}:${x.messages.length}`),
+    conv: d.conversations.map(
+      (x) =>
+        `${x.id}:${x.messages.length}:${x.unreadCount || 0}:${x.messages
+          .slice(-5)
+          .map(
+            (m) =>
+              `${m.id}:${m.deliveryStatus || ''}:${m.isDeleted ? 1 : 0}:${m.isEdited ? 1 : 0}:${(m.reactions || []).length}`
+          )
+          .join(',')}`
+    ),
     ph: d.priceHistory.length,
     ai: d.aiMessages.length,
     tsk: d.tasks.map((x) => `${x.id}:${x.status}`),
+    mpSku: (d.marketplaceSkuMappings || []).length,
+    mpQ: (d.marketplaceOrderQueue || []).map((x) => `${x.id}:${x.status}`),
+    mpStl: (d.marketplaceSettlements || []).map((x) => `${x.id}:${x.reconciledToFinance ? 1 : 0}`),
   });
 }
 
@@ -129,6 +149,28 @@ export default function App() {
     let evtSource: EventSource | null = null;
     if (typeof EventSource !== 'undefined') {
       evtSource = new EventSource('/api/communication/stream');
+
+      evtSource.addEventListener('connected', (event) => {
+        if (!active) return;
+        try {
+          const payload = JSON.parse((event as MessageEvent<string>).data) as {
+            openwaRealtimeConnected?: boolean;
+          };
+          if (typeof payload.openwaRealtimeConnected === 'boolean') {
+            const cur = useAppStore.getState();
+            cur.applyOpenWaSessionEvent({
+              sessionId: cur.openWaSessionState?.sessionId || 'default',
+              status: cur.openWaSessionState?.status || 'connected',
+              realtimeConnected: payload.openwaRealtimeConnected,
+            });
+          }
+          // Re-sync any missed events on reconnect
+          void syncInboundWebhooks();
+        } catch {
+          // ignore
+        }
+      });
+
       evtSource.addEventListener('inbound', (event) => {
         if (!active) return;
         try {
@@ -168,11 +210,176 @@ export default function App() {
           // ignore malformed SSE event
         }
       });
+
+      evtSource.addEventListener('message_ack', (event) => {
+        if (!active) return;
+        try {
+          const ev = JSON.parse((event as MessageEvent<string>).data) as {
+            gatewayMessageId?: string;
+            phone?: string;
+            status?: 'QUEUED' | 'SENT' | 'DELIVERED' | 'READ' | 'PLAYED' | 'FAILED';
+            timestamp?: string;
+          };
+          if (!ev?.gatewayMessageId || !ev?.status) return;
+          useAppStore.getState().applyMessageAckEvent({
+            gatewayMessageId: ev.gatewayMessageId,
+            phone: ev.phone,
+            status: ev.status,
+            timestamp: ev.timestamp,
+          });
+        } catch {
+          // ignore
+        }
+      });
+
+      evtSource.addEventListener('message_deleted', (event) => {
+        if (!active) return;
+        try {
+          const ev = JSON.parse((event as MessageEvent<string>).data) as {
+            gatewayMessageId?: string;
+            phone?: string;
+            deletedBy?: 'AGENT' | 'CUSTOMER' | 'SUPPLIER';
+            timestamp?: string;
+          };
+          if (!ev?.gatewayMessageId) return;
+          useAppStore.getState().applyMessageDeletedEvent({
+            gatewayMessageId: ev.gatewayMessageId,
+            phone: ev.phone,
+            deletedBy: ev.deletedBy,
+            timestamp: ev.timestamp,
+          });
+        } catch {
+          // ignore
+        }
+      });
+
+      evtSource.addEventListener('message_edited', (event) => {
+        if (!active) return;
+        try {
+          const ev = JSON.parse((event as MessageEvent<string>).data) as {
+            gatewayMessageId?: string;
+            phone?: string;
+            newText?: string;
+            timestamp?: string;
+          };
+          if (!ev?.gatewayMessageId || !ev?.newText) return;
+          useAppStore.getState().applyMessageEditedEvent({
+            gatewayMessageId: ev.gatewayMessageId,
+            phone: ev.phone,
+            newText: ev.newText,
+            timestamp: ev.timestamp,
+          });
+        } catch {
+          // ignore
+        }
+      });
+
+      evtSource.addEventListener('message_reaction', (event) => {
+        if (!active) return;
+        try {
+          const ev = JSON.parse((event as MessageEvent<string>).data) as {
+            gatewayMessageId?: string;
+            phone?: string;
+            emoji?: string;
+            sender?: 'AGENT' | 'CUSTOMER' | 'SUPPLIER';
+            senderName?: string;
+            timestamp?: string;
+          };
+          if (!ev?.gatewayMessageId) return;
+          useAppStore.getState().applyMessageReactionEvent({
+            gatewayMessageId: ev.gatewayMessageId,
+            phone: ev.phone,
+            emoji: ev.emoji || '',
+            sender: ev.sender || 'CUSTOMER',
+            senderName: ev.senderName,
+            timestamp: ev.timestamp,
+          });
+        } catch {
+          // ignore
+        }
+      });
+
+      evtSource.addEventListener('presence', (event) => {
+        if (!active) return;
+        try {
+          const ev = JSON.parse((event as MessageEvent<string>).data) as {
+            phone?: string;
+            status?: 'ONLINE' | 'TYPING' | 'RECORDING' | 'OFFLINE';
+            timestamp?: string;
+          };
+          if (!ev?.phone || !ev?.status) return;
+          useAppStore.getState().applyConversationPresenceEvent({
+            phone: ev.phone,
+            status: ev.status,
+            timestamp: ev.timestamp,
+          });
+        } catch {
+          // ignore
+        }
+      });
+
+      evtSource.addEventListener('session_status', (event) => {
+        if (!active) return;
+        try {
+          const ev = JSON.parse((event as MessageEvent<string>).data) as {
+            sessionId?: string;
+            status?: string;
+            qrDataUrl?: string;
+            detail?: string;
+            timestamp?: string;
+          };
+          if (!ev?.sessionId || !ev?.status) return;
+          useAppStore.getState().applyOpenWaSessionEvent({
+            sessionId: ev.sessionId,
+            status: ev.status,
+            qrDataUrl: ev.qrDataUrl,
+            detail: ev.detail,
+            realtimeConnected: true,
+            timestamp: ev.timestamp,
+          });
+        } catch {
+          // ignore
+        }
+      });
+    }
+
+    let mpEvtSource: EventSource | null = null;
+    void useAppStore.getState().refreshMarketplaceStatus();
+    if (typeof EventSource !== 'undefined') {
+      mpEvtSource = new EventSource('/api/marketplace/stream');
+
+      mpEvtSource.addEventListener('marketplace_connection', () => {
+        if (!active) return;
+        void useAppStore.getState().refreshMarketplaceStatus();
+      });
+
+      mpEvtSource.addEventListener('marketplace_webhook', (event) => {
+        if (!active) return;
+        try {
+          const ev = JSON.parse((event as MessageEvent<string>).data) as {
+            eventType?: string;
+            order?: MarketplaceInboundOrderPayload;
+            summary?: string;
+          };
+          if (ev.eventType === 'ORDER_CREATED' && ev.order) {
+            useAppStore.getState().ingestMarketplaceOrder(ev.order, { source: 'WEBHOOK' });
+          } else if (ev.summary) {
+            useAppStore.getState().pushToast({
+              title: 'Event Webhook Marketplace',
+              description: ev.summary,
+              variant: 'info',
+            });
+          }
+        } catch {
+          // ignore malformed SSE payload
+        }
+      });
     }
 
     return () => {
       active = false;
       evtSource?.close();
+      mpEvtSource?.close();
     };
   }, [setServerAiAvailable, syncInboundWebhooks, simulateOrIngestInboundMessage]);
 

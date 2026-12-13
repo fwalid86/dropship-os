@@ -9,6 +9,7 @@ import {
   MessageCircle,
   Printer,
   Radar,
+  Send,
   ShieldAlert,
   Truck,
 } from 'lucide-react';
@@ -24,6 +25,11 @@ import {
 import { formatDateID, formatIDR, ORDER_STATUS_META } from '../utils/formatters';
 import { getOrderPendingSupplierIdsForPo } from '../utils/multiSkuOrder';
 import { inferCourierCodeFromProvider } from '../utils/rajaongkir';
+import { pushMarketplaceAwb } from '../utils/marketplaceApiClient';
+import {
+  inferMarketplaceProviderFromOrder,
+  MARKETPLACE_PROVIDER_META,
+} from '../utils/marketplaceSync';
 import {
   formatPaymentMethodLabel,
   formatPoStatusLabel,
@@ -54,6 +60,7 @@ export function FulfillmentPage() {
   const updatePurchaseOrderStatus = useAppStore((s) => s.updatePurchaseOrderStatus);
   const markPurchaseOrderPaid = useAppStore((s) => s.markPurchaseOrderPaid);
   const syncWaybillTracking = useAppStore((s) => s.syncWaybillTracking);
+  const markOrderMarketplaceAwbSynced = useAppStore((s) => s.markOrderMarketplaceAwbSynced);
   const pushToast = useAppStore((s) => s.pushToast);
 
   const [tab, setTab] = useState<'queue' | 'pos' | 'shipments'>('queue');
@@ -62,6 +69,7 @@ export function FulfillmentPage() {
   const [actualCostDraft, setActualCostDraft] = useState<number>(0);
   const [waModalCtx, setWaModalCtx] = useState<WhatsAppQuickLaunchContext | null>(null);
   const [trackingLoadingId, setTrackingLoadingId] = useState<string | null>(null);
+  const [pushingAwbShipmentId, setPushingAwbShipmentId] = useState<string | null>(null);
   const [waybillResultsByShipment, setWaybillResultsByShipment] = useState<
     Record<string, WaybillTrackingResult>
   >({});
@@ -547,6 +555,69 @@ export function FulfillmentPage() {
                             <Printer className="w-3 h-3" />
                             <span>Label A6</span>
                           </Button>
+                          {(() => {
+                            const mpProvider = relatedOrder
+                              ? inferMarketplaceProviderFromOrder(relatedOrder)
+                              : null;
+                            if (!mpProvider || !relatedOrder) return null;
+                            const isSynced = relatedOrder.marketplaceAwbSyncStatus === 'SYNCED';
+                            return (
+                              <Button
+                                size="sm"
+                                variant={isSynced ? 'ghost' : 'secondary'}
+                                disabled={pushingAwbShipmentId === sh.id}
+                                data-testid={`push-awb-shipment-${sh.orderNumber}`}
+                                onClick={async () => {
+                                  setPushingAwbShipmentId(sh.id);
+                                  try {
+                                    const res = await pushMarketplaceAwb({
+                                      provider: mpProvider,
+                                      externalOrderId:
+                                        relatedOrder.externalOrderId || relatedOrder.orderNumber,
+                                      trackingNumber: sh.trackingNumber,
+                                      courier: sh.courier,
+                                      pickupMethod: 'PICKUP',
+                                    });
+                                    markOrderMarketplaceAwbSynced(relatedOrder.id, {
+                                      provider: mpProvider,
+                                      mode: res.mode,
+                                      ok: res.ok,
+                                      trackingNumber: sh.trackingNumber,
+                                      detail: res.detail,
+                                      pushedAt: res.pushedAt,
+                                    });
+                                    pushToast({
+                                      title: `Resi Didorong ke ${MARKETPLACE_PROVIDER_META[mpProvider].shortLabel}`,
+                                      description: res.detail,
+                                      variant: 'success',
+                                    });
+                                  } catch (err) {
+                                    pushToast({
+                                      title: 'Gagal Dorong Resi',
+                                      description:
+                                        err instanceof Error ? err.message : 'Kesalahan API',
+                                      variant: 'error',
+                                    });
+                                  } finally {
+                                    setPushingAwbShipmentId(null);
+                                  }
+                                }}
+                              >
+                                {isSynced ? (
+                                  <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+                                ) : (
+                                  <Send className="w-3 h-3" />
+                                )}
+                                <span>
+                                  {pushingAwbShipmentId === sh.id
+                                    ? 'Mendorong...'
+                                    : isSynced
+                                      ? 'AWB API OK'
+                                      : `Dorong ${MARKETPLACE_PROVIDER_META[mpProvider].shortLabel}`}
+                                </span>
+                              </Button>
+                            );
+                          })()}
                         </div>
                       </td>
                     </tr>

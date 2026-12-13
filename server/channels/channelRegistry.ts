@@ -1,4 +1,5 @@
 import { FonnteGatewayAdapter } from './fonnteAdapter';
+import { OpenWaGatewayAdapter } from './openWaAdapter';
 import {
   BackendChannelId,
   BackendProviderId,
@@ -63,6 +64,7 @@ export class ChannelRegistry {
 
   constructor() {
     this.register(new FonnteGatewayAdapter());
+    this.register(new OpenWaGatewayAdapter());
     this.register(new WhatsAppCloudApiAdapter());
     this.register(
       new ExtensibleChannelSlotAdapter({
@@ -120,6 +122,7 @@ export class ChannelRegistry {
 
 export const channelRegistry = new ChannelRegistry();
 export const fonnteAdapter = channelRegistry.getAdapter('fonnte') as FonnteGatewayAdapter;
+export const openWaAdapter = channelRegistry.getAdapter('openwa') as OpenWaGatewayAdapter;
 export const whatsappCloudAdapter = channelRegistry.getAdapter(
   'whatsapp_cloud_api'
 ) as WhatsAppCloudApiAdapter;

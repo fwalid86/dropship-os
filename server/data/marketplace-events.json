@@ -1,0 +1,44 @@
+[
+  {
+    "eventId": "mpwh-sbx-shopee-SHP26123645",
+    "provider": "shopee",
+    "channelType": "Shopee",
+    "eventType": "ORDER_CREATED",
+    "receivedAt": "2026-12-13T02:09:14.367Z",
+    "signatureVerified": true,
+    "mode": "SANDBOX",
+    "order": {
+      "provider": "shopee",
+      "channelType": "Shopee",
+      "externalOrderId": "SHP26123645",
+      "shopId": "SHOPEE-SBX",
+      "shopName": "Shopee Official (Sandbox)",
+      "createdAt": "2026-12-13T02:09:14.367Z",
+      "customerName": "Rendra Pratama",
+      "customerPhone": "6281398765402",
+      "shippingAddress": "Jl. Setiabudi No. 118, Sukasari, Bandung",
+      "city": "Bandung",
+      "shippingProvider": "J&T Express",
+      "shippingFeeCharged": 18000,
+      "discount": 10000,
+      "marketplaceFee": 18720,
+      "totalOrderValue": 306000,
+      "paymentMethod": "COD",
+      "paymentStatus": "PENDING",
+      "externalStatus": "AWAITING_SHIPMENT_COD",
+      "items": [
+        {
+          "externalSku": "SHP-FLASH-BUNDLE-99",
+          "externalProductId": "shopee-prd-unmapped",
+          "externalVariantId": "shopee-var-unmapped",
+          "productName": "Paket Promo Shopee (SKU Belum Dipetakan)",
+          "variantName": "Edisi Spesial",
+          "quantity": 2,
+          "unitPrice": 149000
+        }
+      ],
+      "notes": "Sinkronisasi Shopee (shopee)"
+    },
+    "summary": "Webhook Real-Time Shopee: Order SHP26123645 (SKU belum cocok -> antrean review)"
+  }
+]

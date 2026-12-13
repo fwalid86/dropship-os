@@ -1,0 +1,26 @@
+{
+  "fbb8fd90808cf22a215398cc64727b08375cf226": {
+    "tokopedia_legacy": {
+      "providerId": "tokopedia_legacy",
+      "mode": "SANDBOX",
+      "accessToken": "sbx_tkpl_act_d05c968e4c119688e9fb9283",
+      "expiresAt": "2026-12-13T03:09:14.228Z",
+      "shopId": "TKPL-109921",
+      "fsId": "FS-14022",
+      "shopName": "Nusantara Living Official (Tokopedia Legacy Sandbox)",
+      "connectedAt": "2026-12-13T02:09:14.228Z",
+      "updatedAt": "2026-12-13T02:09:14.228Z"
+    },
+    "blibli": {
+      "providerId": "blibli",
+      "mode": "SANDBOX",
+      "accessToken": "sbx_bli_key_013339194ffebc74d777e9bb",
+      "expiresAt": "2027-01-12T02:09:14.250Z",
+      "shopId": "BLI-MRC-9081",
+      "merchantCode": "NLC-60042",
+      "shopName": "Nusantara Living Blibli Official (Sandbox)",
+      "connectedAt": "2026-12-13T02:09:14.250Z",
+      "updatedAt": "2026-12-13T02:09:14.250Z"
+    }
+  }
+}

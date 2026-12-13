@@ -1,17 +1,24 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
+  Ban,
   Bot,
+  Check,
+  CheckCheck,
   CheckCircle2,
+  Clock,
   FileText,
   Forward,
   GitBranch,
   MessageSquare,
+  Pencil,
   Plus,
   RefreshCw,
   Send,
   Settings2,
+  Smile,
+  Trash2,
   UserCheck,
   Wifi,
 } from 'lucide-react';
@@ -61,6 +68,8 @@ interface ProviderHealthItem {
   mode: 'LIVE' | 'SANDBOX';
   detail: string;
   deviceLabel?: string;
+  sessionStatus?: string;
+  realtimeConnected?: boolean;
 }
 
 interface GatewayRuntimeStatus {
@@ -74,13 +83,37 @@ interface GatewayRuntimeStatus {
   }>;
   health: {
     fonnte?: ProviderHealthItem;
+    openwa?: ProviderHealthItem;
     whatsapp_cloud_api?: ProviderHealthItem;
   };
   webhookEndpoints: {
     fonnte: string;
+    openwa?: string;
     whatsappCloud: string;
   };
+  realtimeStreamEndpoint?: string;
+  openwaSession?: {
+    sessionId: string;
+    configured: boolean;
+    realtimeConnected: boolean;
+    status: string;
+    qrDataUrl?: string;
+  };
   recentInboundCount: number;
+}
+
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '🙏', '✅'] as const;
+
+function getProviderLabel(provider?: string): string {
+  if (provider === 'openwa') return 'OpenWA Gateway (Self-Hosted)';
+  if (provider === 'fonnte') return 'Fonnte WA Gateway';
+  return 'WhatsApp Business Cloud API';
+}
+
+function getProviderShortLabel(provider?: string): string {
+  if (provider === 'openwa') return 'OpenWA';
+  if (provider === 'fonnte') return 'Fonnte';
+  return 'WA Cloud';
 }
 
 export function InboxPage() {
@@ -106,6 +139,12 @@ export function InboxPage() {
   const startOrOpenPartyConversation = useAppStore((s) => s.startOrOpenPartyConversation);
   const updateCommunicationConfig = useAppStore((s) => s.updateCommunicationConfig);
   const updateConversationMeta = useAppStore((s) => s.updateConversationMeta);
+  const markConversationRead = useAppStore((s) => s.markConversationRead);
+  const editConversationMessage = useAppStore((s) => s.editConversationMessage);
+  const deleteConversationMessage = useAppStore((s) => s.deleteConversationMessage);
+  const reactConversationMessage = useAppStore((s) => s.reactConversationMessage);
+  const sendConversationTyping = useAppStore((s) => s.sendConversationTyping);
+  const openWaSessionState = useAppStore((s) => s.openWaSessionState);
   const aiAgentConfig = useAppStore((s) => s.aiAgentConfig) || DEFAULT_AI_CHAT_AGENT_CONFIG;
   const aiAgentLogs = useAppStore((s) => s.aiAgentLogs) || [];
   const serverAiAvailable = useAppStore((s) => s.serverAiAvailable);
@@ -176,6 +215,10 @@ export function InboxPage() {
   const [newChatPartyId, setNewChatPartyId] = useState<string>('');
   const [newChatOrderId, setNewChatOrderId] = useState<string>('');
   const [forwardSourceMessage, setForwardSourceMessage] = useState<ConversationMessage | null>(null);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [editingMessageText, setEditingMessageText] = useState('');
+  const [reactingMessageId, setReactingMessageId] = useState<string | null>(null);
+  const lastTypingPingRef = useRef<number>(0);
 
   const [runtimeStatus, setRuntimeStatus] = useState<GatewayRuntimeStatus | null>(null);
   const [checkingConn, setCheckingConn] = useState(false);
@@ -219,7 +262,17 @@ export function InboxPage() {
   useEffect(() => {
     setContextOrderId(activeConv?.relatedOrderId || '');
     setSelectedIntent(activePartyType === 'SUPPLIER' ? 'TANYA_STOK' : 'KIRIM_STATUS_PESANAN');
+    setEditingMessageId(null);
+    setReactingMessageId(null);
   }, [activeConv?.id, activeConv?.relatedOrderId, activePartyType]);
+
+  // Auto-send OpenWA read receipt when opening a conversation with unread inbound messages
+  useEffect(() => {
+    if (!activeConv?.id) return;
+    if ((activeConv.unreadCount || 0) > 0) {
+      void markConversationRead(activeConv.id);
+    }
+  }, [activeConv?.id, activeConv?.unreadCount, markConversationRead]);
 
   const loadGatewayStatus = async () => {
     try {
@@ -261,12 +314,121 @@ export function InboxPage() {
       });
       await loadGatewayStatus();
       pushToast({
-        title: `Uji Koneksi ${providerId === 'fonnte' ? 'Fonnte' : 'WA Cloud API'} (${json.mode || 'SANDBOX'})`,
+        title: `Uji Koneksi ${getProviderShortLabel(providerId)} (${json.mode || 'SANDBOX'})`,
         description: resolvedMessage,
         variant: 'info',
       });
     } finally {
       setCheckingConn(false);
+    }
+  };
+
+  const handleSimulateOpenWaWebhookEvent = async (
+    eventType: 'read_last_agent' | 'typing_peer' | 'edit_last_peer' | 'revoke_last_peer' | 'react_last_agent'
+  ) => {
+    if (!activeConv) return;
+    const peerPhone = normalizeIndonesianPhone(
+      activeConv.phone ||
+        activeSupplier?.whatsapp ||
+        activeCustomer?.whatsapp ||
+        activeCustomer?.phone ||
+        ''
+    );
+    if (!peerPhone) return;
+    const chatId = `${peerPhone}@c.us`;
+    const lastAgentMsg = [...activeConv.messages]
+      .reverse()
+      .find((m) => m.sender === 'AGENT' && !m.isDeleted);
+    const lastPeerMsg = [...activeConv.messages]
+      .reverse()
+      .find((m) => m.sender !== 'AGENT' && !m.isDeleted);
+
+    let payload: Record<string, unknown> | null = null;
+    if (eventType === 'read_last_agent') {
+      if (!lastAgentMsg) {
+        pushToast({ title: 'Belum ada pesan agen untuk ditandai dibaca', variant: 'warning' });
+        return;
+      }
+      payload = {
+        event: 'message.ack',
+        sessionId: runtimeStatus?.openwaSession?.sessionId || 'default',
+        data: {
+          messageId: lastAgentMsg.gatewayMessageId || lastAgentMsg.id,
+          chatId,
+          ack: 3,
+          status: 'READ',
+        },
+      };
+    } else if (eventType === 'typing_peer') {
+      const nextState = activeConv.presenceStatus === 'TYPING' ? 'paused' : 'composing';
+      payload = {
+        event: 'presence.update',
+        sessionId: runtimeStatus?.openwaSession?.sessionId || 'default',
+        data: { chatId, state: nextState },
+      };
+    } else if (eventType === 'edit_last_peer') {
+      if (!lastPeerMsg) {
+        pushToast({ title: 'Belum ada pesan masuk untuk uji edit', variant: 'warning' });
+        return;
+      }
+      payload = {
+        event: 'message.edited',
+        sessionId: runtimeStatus?.openwaSession?.sessionId || 'default',
+        data: {
+          messageId: lastPeerMsg.gatewayMessageId || lastPeerMsg.id,
+          chatId,
+          newBody: `${lastPeerMsg.text} (revisi dikonfirmasi)`,
+        },
+      };
+    } else if (eventType === 'revoke_last_peer') {
+      if (!lastPeerMsg) {
+        pushToast({ title: 'Belum ada pesan masuk untuk uji hapus', variant: 'warning' });
+        return;
+      }
+      payload = {
+        event: 'message.revoked',
+        sessionId: runtimeStatus?.openwaSession?.sessionId || 'default',
+        data: {
+          messageId: lastPeerMsg.gatewayMessageId || lastPeerMsg.id,
+          chatId,
+          fromMe: false,
+          forEveryone: true,
+        },
+      };
+    } else if (eventType === 'react_last_agent') {
+      if (!lastAgentMsg) {
+        pushToast({ title: 'Belum ada pesan agen untuk diberi reaksi', variant: 'warning' });
+        return;
+      }
+      payload = {
+        event: 'message.reaction',
+        sessionId: runtimeStatus?.openwaSession?.sessionId || 'default',
+        data: {
+          messageId: lastAgentMsg.gatewayMessageId || lastAgentMsg.id,
+          chatId,
+          reaction: '👍',
+          fromMe: false,
+          senderName: activeConv.customerName,
+        },
+      };
+    }
+
+    if (!payload) return;
+    try {
+      const resp = await fetch('/api/webhooks/openwa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) {
+        pushToast({
+          title: 'Webhook OpenWA Ditolak',
+          description: 'Pastikan OPENWA_WEBHOOK_SECRET tidak menolak payload uji lokal tanpa signature.',
+          variant: 'warning',
+        });
+      }
+    } catch {
+      pushToast({ title: 'Gagal mengirim event uji OpenWA', variant: 'error' });
     }
   };
 
@@ -388,9 +550,7 @@ export function InboxPage() {
       message:
         conv.channel !== 'WhatsApp'
           ? `Balasan akan dikirim via ${conv.channel} dan disimpan ke riwayat percakapan.`
-          : `Pesan WhatsApp akan dikirim ke ${conv.customerName} melalui ${
-              provider === 'fonnte' ? 'Fonnte WA Gateway' : 'WA Cloud API'
-            }.`,
+          : `Pesan WhatsApp akan dikirim ke ${conv.customerName} melalui ${getProviderLabel(provider)}.`,
       confirmLabel: 'Ya, Kirim Pesan',
       onConfirm: async () => {
         if (conv.channel !== 'WhatsApp') {
@@ -527,10 +687,7 @@ export function InboxPage() {
     });
   };
 
-  const activeProviderLabel =
-    communicationConfig.activeWhatsappProvider === 'fonnte'
-      ? 'Fonnte WA Gateway'
-      : 'WhatsApp Business Cloud API';
+  const activeProviderLabel = getProviderLabel(communicationConfig.activeWhatsappProvider);
 
   return (
     <div className="space-y-4">
@@ -842,6 +999,12 @@ export function InboxPage() {
               <div className="divide-y divide-slate-100 dark:divide-slate-800 overflow-y-auto flex-1 max-h-[580px]">
                 {filteredConvs.map((conv) => {
                   const isSup = conv.partyType === 'SUPPLIER';
+                  const lastMsg = conv.messages[conv.messages.length - 1];
+                  const lastPreview = lastMsg
+                    ? lastMsg.isDeleted
+                      ? 'Pesan ini telah dihapus'
+                      : lastMsg.text
+                    : 'Belum ada pesan';
                   return (
                     <button
                       key={conv.id}
@@ -855,9 +1018,19 @@ export function InboxPage() {
                         <span className="font-semibold truncate text-slate-900 dark:text-white">
                           {conv.customerName}
                         </span>
-                        <span className="text-[10px] text-slate-400 shrink-0">
-                          {formatPriorityLabel(conv.priority).replace('Prioritas ', '')}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {(conv.unreadCount || 0) > 0 && (
+                            <span
+                              data-testid={`unread-badge-${conv.id}`}
+                              className="px-1.5 py-0.5 rounded-full bg-emerald-600 text-white font-mono text-[10px] font-bold leading-none"
+                            >
+                              {conv.unreadCount}
+                            </span>
+                          )}
+                          <span className="text-[10px] text-slate-400">
+                            {formatPriorityLabel(conv.priority).replace('Prioritas ', '')}
+                          </span>
+                        </div>
                       </div>
                       <div className="text-[11px] text-slate-500 mt-0.5 flex items-center gap-1.5">
                         <span
@@ -874,8 +1047,26 @@ export function InboxPage() {
                           {conv.channel} · {conv.label}
                         </span>
                       </div>
-                      <div className="text-xs text-slate-600 dark:text-slate-300 truncate mt-1">
-                        {conv.messages[conv.messages.length - 1]?.text || 'Belum ada pesan'}
+                      <div className="text-xs truncate mt-1">
+                        {conv.presenceStatus === 'TYPING' ? (
+                          <span className="text-emerald-600 dark:text-emerald-400 font-medium italic">
+                            Sedang mengetik...
+                          </span>
+                        ) : conv.presenceStatus === 'RECORDING' ? (
+                          <span className="text-emerald-600 dark:text-emerald-400 font-medium italic">
+                            Merekam pesan suara...
+                          </span>
+                        ) : (
+                          <span
+                            className={
+                              lastMsg?.isDeleted
+                                ? 'italic text-slate-400'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }
+                          >
+                            {lastPreview}
+                          </span>
+                        )}
                       </div>
                     </button>
                   );
@@ -890,11 +1081,29 @@ export function InboxPage() {
                   <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 space-y-2 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div>
-                        <div className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
+                        <div className="font-bold text-sm text-slate-900 dark:text-white flex flex-wrap items-center gap-2">
                           <span>{activeConv.customerName}</span>
                           <span className="text-[11px] font-mono font-normal text-slate-500">
                             ({activePartyType === 'SUPPLIER' ? 'Supplier' : 'Pembeli'})
                           </span>
+                          {activeConv.presenceStatus === 'TYPING' && (
+                            <span
+                              data-testid="conv-presence-typing"
+                              className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 italic"
+                            >
+                              · Sedang mengetik...
+                            </span>
+                          )}
+                          {activeConv.presenceStatus === 'RECORDING' && (
+                            <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400 italic">
+                              · Merekam audio...
+                            </span>
+                          )}
+                          {activeConv.presenceStatus === 'ONLINE' && (
+                            <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                              · Online
+                            </span>
+                          )}
                         </div>
                         <div className="text-slate-500 dark:text-slate-400">
                           {activeConv.channel} ({activeProviderLabel}) ·{' '}
@@ -911,35 +1120,53 @@ export function InboxPage() {
                         </div>
                       </div>
 
-                      <Button
-                        size="sm"
-                        variant={isConversationAiActive(aiAgentConfig, activeConv.id) ? 'secondary' : 'ghost'}
-                        data-testid="toggle-ai-conv"
-                        disabled={!aiAgentConfig.enabled}
-                        onClick={() => {
-                          const convId = activeConv.id;
-                          const currentlyActive = isConversationAiActive(aiAgentConfig, convId);
-                          requestConfirm({
-                            title: currentlyActive
-                              ? `Matikan AI untuk Chat ${activeConv.customerName}?`
-                              : `Aktifkan AI untuk Chat ${activeConv.customerName}?`,
-                            message: currentlyActive
-                              ? 'Percakapan ini akan ditangani secara manual tanpa balasan otomatis AI.'
-                              : 'Agen AI akan kembali aktif merespons pesan masuk pada percakapan ini.',
-                            confirmLabel: currentlyActive ? 'Ya, Matikan AI Chat' : 'Ya, Aktifkan AI Chat',
-                            onConfirm: () => toggleConversationAi(convId),
-                          });
-                        }}
-                      >
-                        <Bot className="w-3.5 h-3.5 text-blue-500" />
-                        <span>
-                          {!aiAgentConfig.enabled
-                            ? 'AI Global Mati'
-                            : isConversationAiActive(aiAgentConfig, activeConv.id)
-                              ? 'AI Chat Ini: Aktif'
-                              : 'AI Chat Ini: Mati'}
-                        </span>
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          data-testid="btn-mark-conv-read"
+                          onClick={() => {
+                            void markConversationRead(activeConv.id);
+                            pushToast({
+                              title: 'Read Receipt Dikirim',
+                              description: `Pesan masuk dari ${activeConv.customerName} ditandai sudah dibaca.`,
+                              variant: 'info',
+                            });
+                          }}
+                        >
+                          <CheckCheck className="w-3.5 h-3.5 text-sky-500" />
+                          <span>Tandai Dibaca</span>
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant={isConversationAiActive(aiAgentConfig, activeConv.id) ? 'secondary' : 'ghost'}
+                          data-testid="toggle-ai-conv"
+                          disabled={!aiAgentConfig.enabled}
+                          onClick={() => {
+                            const convId = activeConv.id;
+                            const currentlyActive = isConversationAiActive(aiAgentConfig, convId);
+                            requestConfirm({
+                              title: currentlyActive
+                                ? `Matikan AI untuk Chat ${activeConv.customerName}?`
+                                : `Aktifkan AI untuk Chat ${activeConv.customerName}?`,
+                              message: currentlyActive
+                                ? 'Percakapan ini akan ditangani secara manual tanpa balasan otomatis AI.'
+                                : 'Agen AI akan kembali aktif merespons pesan masuk pada percakapan ini.',
+                              confirmLabel: currentlyActive ? 'Ya, Matikan AI Chat' : 'Ya, Aktifkan AI Chat',
+                              onConfirm: () => toggleConversationAi(convId),
+                            });
+                          }}
+                        >
+                          <Bot className="w-3.5 h-3.5 text-blue-500" />
+                          <span>
+                            {!aiAgentConfig.enabled
+                              ? 'AI Global Mati'
+                              : isConversationAiActive(aiAgentConfig, activeConv.id)
+                                ? 'AI Chat Ini: Aktif'
+                                : 'AI Chat Ini: Mati'}
+                          </span>
+                        </Button>
+                      </div>
                     </div>
 
                     <div className="space-y-2 pt-1.5 border-t border-slate-100 dark:border-slate-800">
@@ -1015,6 +1242,51 @@ export function InboxPage() {
                         }
                         className="w-full px-2.5 py-1.5 text-[11px] rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 placeholder:text-slate-400"
                       />
+
+                      {/* Real-Time OpenWA Event Tester (sends real webhook events to /api/webhooks/openwa -> SSE) */}
+                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px]">
+                        <span className="text-slate-400 font-medium">Uji Event Realtime OpenWA:</span>
+                        <button
+                          type="button"
+                          data-testid="btn-openwa-test-read"
+                          onClick={() => void handleSimulateOpenWaWebhookEvent('read_last_agent')}
+                          className="px-2 py-0.5 rounded bg-sky-500/10 text-sky-600 dark:text-sky-400 hover:bg-sky-500/20 cursor-pointer transition-colors"
+                        >
+                          Centang Biru (Read)
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="btn-openwa-test-typing"
+                          onClick={() => void handleSimulateOpenWaWebhookEvent('typing_peer')}
+                          className="px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20 cursor-pointer transition-colors"
+                        >
+                          {activeConv.presenceStatus === 'TYPING' ? 'Stop Mengetik' : 'Lawan Mengetik'}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="btn-openwa-test-react"
+                          onClick={() => void handleSimulateOpenWaWebhookEvent('react_last_agent')}
+                          className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20 cursor-pointer transition-colors"
+                        >
+                          Reaksi 👍
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="btn-openwa-test-edit"
+                          onClick={() => void handleSimulateOpenWaWebhookEvent('edit_last_peer')}
+                          className="px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/20 cursor-pointer transition-colors"
+                        >
+                          Edit Pesan Masuk
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="btn-openwa-test-revoke"
+                          onClick={() => void handleSimulateOpenWaWebhookEvent('revoke_last_peer')}
+                          className="px-2 py-0.5 rounded bg-rose-500/10 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 cursor-pointer transition-colors"
+                        >
+                          Tarik/Hapus Pesan Masuk
+                        </button>
+                      </div>
                     </div>
 
                     {activeConv.agentSession && activeConv.agentSession.stage !== 'IDLE' && (
@@ -1092,65 +1364,261 @@ export function InboxPage() {
                         Pilih template pesan cepat di bawah untuk memulai percakapan WhatsApp.
                       </div>
                     ) : (
-                      activeConv.messages.map((m) => (
-                        <div
-                          key={m.id}
-                          className={`flex flex-col ${
-                            m.sender === 'AGENT' ? 'items-end' : 'items-start'
-                          }`}
-                        >
+                      activeConv.messages.map((m) => {
+                        const isAgent = m.sender === 'AGENT';
+                        const isEditing = editingMessageId === m.id;
+                        const isReacting = reactingMessageId === m.id;
+                        return (
                           <div
-                            className={`max-w-[82%] px-3.5 py-2.5 rounded-xl text-xs leading-relaxed whitespace-pre-line ${
-                              m.sender === 'AGENT'
-                                ? 'bg-blue-600 text-white'
-                                : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
-                            }`}
+                            key={m.id}
+                            data-testid={`chat-msg-${m.id}`}
+                            className={`flex flex-col ${isAgent ? 'items-end' : 'items-start'}`}
                           >
-                            {m.forwardedFrom && (
-                              <div
-                                className={`mb-1.5 pb-1 border-b text-[10px] font-medium flex items-center gap-1 ${
-                                  m.sender === 'AGENT'
-                                    ? 'border-blue-400/40 text-blue-100'
-                                    : 'border-slate-300/70 dark:border-slate-700 text-slate-500 dark:text-slate-400'
-                                }`}
-                              >
-                                <Forward className="w-3 h-3 shrink-0" />
-                                <span>
-                                  Diteruskan dari{' '}
-                                  {m.forwardedFrom.sourcePartyType === 'SUPPLIER'
-                                    ? 'Supplier'
-                                    : 'Pembeli'}{' '}
-                                  · {m.forwardedFrom.sourcePartyName}
-                                </span>
+                            <div
+                              className={`max-w-[82%] px-3.5 py-2.5 rounded-xl text-xs leading-relaxed whitespace-pre-line ${
+                                m.isDeleted
+                                  ? 'bg-slate-100/80 dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 text-slate-500 dark:text-slate-400 italic'
+                                  : isAgent
+                                    ? 'bg-blue-600 text-white'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100'
+                              }`}
+                            >
+                              {m.forwardedFrom && !m.isDeleted && (
+                                <div
+                                  className={`mb-1.5 pb-1 border-b text-[10px] font-medium flex items-center gap-1 ${
+                                    isAgent
+                                      ? 'border-blue-400/40 text-blue-100'
+                                      : 'border-slate-300/70 dark:border-slate-700 text-slate-500 dark:text-slate-400'
+                                  }`}
+                                >
+                                  <Forward className="w-3 h-3 shrink-0" />
+                                  <span>
+                                    Diteruskan dari{' '}
+                                    {m.forwardedFrom.sourcePartyType === 'SUPPLIER'
+                                      ? 'Supplier'
+                                      : 'Pembeli'}{' '}
+                                    · {m.forwardedFrom.sourcePartyName}
+                                  </span>
+                                </div>
+                              )}
+
+                              {m.isDeleted ? (
+                                <div className="flex items-center gap-1.5">
+                                  <Ban className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    Pesan ini telah dihapus
+                                    {m.deletedBy === 'AGENT' ? ' oleh admin' : ' oleh pengirim'}
+                                  </span>
+                                </div>
+                              ) : isEditing ? (
+                                <div className="space-y-2 min-w-[220px]">
+                                  <textarea
+                                    rows={2}
+                                    value={editingMessageText}
+                                    onChange={(e) => setEditingMessageText(e.target.value)}
+                                    className="w-full px-2 py-1.5 rounded bg-white text-slate-900 text-xs border border-blue-300"
+                                  />
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingMessageId(null);
+                                        setEditingMessageText('');
+                                      }}
+                                      className="px-2 py-0.5 rounded bg-blue-700/60 text-white text-[11px] cursor-pointer"
+                                    >
+                                      Batal
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        if (!editingMessageText.trim()) return;
+                                        await editConversationMessage(
+                                          activeConv.id,
+                                          m.id,
+                                          editingMessageText
+                                        );
+                                        setEditingMessageId(null);
+                                        setEditingMessageText('');
+                                      }}
+                                      className="px-2 py-0.5 rounded bg-white text-blue-700 font-semibold text-[11px] cursor-pointer"
+                                    >
+                                      Simpan Edit
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  {m.text}
+                                  {m.isEdited && (
+                                    <span
+                                      className={`ml-1.5 text-[10px] italic ${
+                                        isAgent ? 'text-blue-100/80' : 'text-slate-400'
+                                      }`}
+                                    >
+                                      (diedit)
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                            </div>
+
+                            {/* Reactions Row */}
+                            {m.reactions && m.reactions.length > 0 && !m.isDeleted && (
+                              <div className="flex flex-wrap items-center gap-1 mt-1">
+                                {m.reactions.map((r, idx) => (
+                                  <button
+                                    key={`${r.sender}-${idx}`}
+                                    type="button"
+                                    title={`${r.senderName || r.sender} · ${formatDateID(r.timestamp, true)}`}
+                                    onClick={() => {
+                                      if (r.sender === 'AGENT') {
+                                        void reactConversationMessage(activeConv.id, m.id, r.emoji);
+                                      }
+                                    }}
+                                    className="px-1.5 py-0.5 rounded-full text-[11px] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-xs cursor-pointer"
+                                  >
+                                    {r.emoji}
+                                  </button>
+                                ))}
                               </div>
                             )}
-                            {m.text}
-                          </div>
-                          <div
-                            className={`flex flex-wrap items-center gap-2 mt-1 ${
-                              m.sender === 'AGENT' ? 'justify-end' : 'justify-start'
-                            }`}
-                          >
-                            <span className="text-[10px] text-slate-400 font-mono">
-                              {m.senderName}
-                              {m.handledByAi ? ` · Agen AI (${m.aiIntent || 'AUTO'})` : ''}
-                              {m.intent ? ` · ${formatWaIntentLabel(m.intent)}` : ''}
-                              {m.gatewayMessageId ? ` · ${m.gatewayMessageId}` : ''} ·{' '}
-                              {formatDateID(m.timestamp, true)}
-                            </span>
-                            <button
-                              type="button"
-                              data-testid={`forward-msg-${m.id}`}
-                              aria-label={`Teruskan pesan dari ${m.senderName}: ${m.text.slice(0, 32)}`}
-                              onClick={() => setForwardSourceMessage(m)}
-                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 cursor-pointer transition-colors"
+
+                            {/* Quick Emoji Picker Bar */}
+                            {isReacting && !m.isDeleted && (
+                              <div className="flex items-center gap-1 mt-1 px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-sm">
+                                {QUICK_REACTIONS.map((emoji) => (
+                                  <button
+                                    key={emoji}
+                                    type="button"
+                                    onClick={() => {
+                                      void reactConversationMessage(activeConv.id, m.id, emoji);
+                                      setReactingMessageId(null);
+                                    }}
+                                    className="px-1 py-0.5 hover:scale-125 transition-transform cursor-pointer text-sm"
+                                  >
+                                    {emoji}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* Metadata, Read Receipts & Per-Message Actions */}
+                            <div
+                              className={`flex flex-wrap items-center gap-2 mt-1 ${
+                                isAgent ? 'justify-end' : 'justify-start'
+                              }`}
                             >
-                              <Forward className="w-3 h-3" />
-                              <span>Teruskan</span>
-                            </button>
+                              <span className="text-[10px] text-slate-400 font-mono inline-flex items-center gap-1">
+                                <span>
+                                  {m.senderName}
+                                  {m.handledByAi ? ` · Agen AI (${m.aiIntent || 'AUTO'})` : ''}
+                                  {m.intent ? ` · ${formatWaIntentLabel(m.intent)}` : ''}
+                                  {m.gatewayMessageId ? ` · ${m.gatewayMessageId}` : ''} ·{' '}
+                                  {formatDateID(m.timestamp, true)}
+                                </span>
+
+                                {isAgent && !m.isDeleted && (
+                                  <span
+                                    data-testid={`msg-ack-${m.id}`}
+                                    title={
+                                      m.deliveryStatus === 'READ' || m.deliveryStatus === 'PLAYED'
+                                        ? `Dibaca${m.readAt ? ` (${formatDateID(m.readAt, true)})` : ''}`
+                                        : m.deliveryStatus === 'DELIVERED'
+                                          ? `Terkirim ke perangkat${m.deliveredAt ? ` (${formatDateID(m.deliveredAt, true)})` : ''}`
+                                          : m.deliveryStatus === 'FAILED'
+                                            ? 'Gagal terkirim'
+                                            : m.deliveryStatus === 'QUEUED'
+                                              ? 'Dalam antrean'
+                                              : 'Terkirim ke server'
+                                    }
+                                    className="inline-flex items-center gap-0.5 ml-0.5"
+                                  >
+                                    {m.deliveryStatus === 'READ' || m.deliveryStatus === 'PLAYED' ? (
+                                      <>
+                                        <CheckCheck className="w-3.5 h-3.5 text-sky-500" />
+                                        <span className="text-sky-500 font-semibold">Dibaca</span>
+                                      </>
+                                    ) : m.deliveryStatus === 'DELIVERED' ? (
+                                      <CheckCheck className="w-3.5 h-3.5 text-slate-400" />
+                                    ) : m.deliveryStatus === 'FAILED' ? (
+                                      <AlertTriangle className="w-3 h-3 text-rose-500" />
+                                    ) : m.deliveryStatus === 'QUEUED' ? (
+                                      <Clock className="w-3 h-3 text-slate-400" />
+                                    ) : (
+                                      <Check className="w-3.5 h-3.5 text-slate-400" />
+                                    )}
+                                  </span>
+                                )}
+                              </span>
+
+                              {!m.isDeleted && (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    title="Beri reaksi emoji"
+                                    onClick={() =>
+                                      setReactingMessageId(isReacting ? null : m.id)
+                                    }
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium text-slate-500 hover:text-amber-500 hover:bg-amber-500/10 cursor-pointer transition-colors"
+                                  >
+                                    <Smile className="w-3 h-3" />
+                                  </button>
+
+                                  {isAgent && (
+                                    <button
+                                      type="button"
+                                      data-testid={`edit-msg-${m.id}`}
+                                      title="Edit pesan"
+                                      onClick={() => {
+                                        setEditingMessageId(m.id);
+                                        setEditingMessageText(m.text);
+                                      }}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium text-slate-500 hover:text-indigo-500 hover:bg-indigo-500/10 cursor-pointer transition-colors"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                      <span>Edit</span>
+                                    </button>
+                                  )}
+
+                                  <button
+                                    type="button"
+                                    data-testid={`delete-msg-${m.id}`}
+                                    title="Hapus pesan"
+                                    onClick={() =>
+                                      requestConfirm({
+                                        title: 'Hapus Pesan Ini?',
+                                        message: isAgent
+                                          ? 'Pesan akan ditarik / dihapus untuk semua orang via OpenWA dan ditandai "Pesan ini telah dihapus" di riwayat chat.'
+                                          : 'Pesan ini akan ditandai sebagai dihapus di riwayat percakapan.',
+                                        confirmLabel: 'Ya, Hapus Pesan',
+                                        danger: true,
+                                        onConfirm: () =>
+                                          deleteConversationMessage(activeConv.id, m.id, isAgent),
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-medium text-slate-500 hover:text-rose-500 hover:bg-rose-500/10 cursor-pointer transition-colors"
+                                  >
+                                    <Trash2 className="w-3 h-3" />
+                                    <span>Hapus</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    data-testid={`forward-msg-${m.id}`}
+                                    aria-label={`Teruskan pesan dari ${m.senderName}: ${m.text.slice(0, 32)}`}
+                                    onClick={() => setForwardSourceMessage(m)}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-blue-600 dark:text-blue-400 hover:bg-blue-500/10 cursor-pointer transition-colors"
+                                  >
+                                    <Forward className="w-3 h-3" />
+                                    <span>Teruskan</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
 
@@ -1206,7 +1674,27 @@ export function InboxPage() {
                       <textarea
                         rows={2}
                         value={replyText}
-                        onChange={(e) => setReplyText(e.target.value)}
+                        onChange={(e) => {
+                          setReplyText(e.target.value);
+                          if (
+                            activeConv &&
+                            communicationConfig.activeWhatsappProvider === 'openwa' &&
+                            Date.now() - lastTypingPingRef.current > 4000
+                          ) {
+                            lastTypingPingRef.current = Date.now();
+                            void sendConversationTyping(activeConv.id, 'composing');
+                          }
+                        }}
+                        onBlur={() => {
+                          if (
+                            activeConv &&
+                            communicationConfig.activeWhatsappProvider === 'openwa' &&
+                            lastTypingPingRef.current > 0
+                          ) {
+                            lastTypingPingRef.current = 0;
+                            void sendConversationTyping(activeConv.id, 'paused');
+                          }
+                        }}
                         placeholder={`Tulis pesan ${activeConv.channel} ke ${activeConv.customerName}...`}
                         className="flex-1 px-3 py-2 text-xs rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                       />
@@ -1654,9 +2142,19 @@ export function InboxPage() {
                     <td className="py-2.5 px-3 text-[11px]">{formatWaIntentLabel(log.intent)}</td>
                     <td className="py-2.5 px-3 font-mono">{log.relatedOrderNumber || '-'}</td>
                     <td className="py-2.5 px-3 text-[11px]">
-                      {log.provider === 'fonnte' ? 'Fonnte' : 'WA Cloud'} ·{' '}
+                      {getProviderShortLabel(log.provider)} ·{' '}
                       {log.mode === 'LIVE' ? 'Langsung' : 'Simulasi'} ·{' '}
-                      {log.status === 'SENT' ? 'Terkirim' : log.status === 'RECEIVED' ? 'Diterima' : log.status}
+                      {log.status === 'SENT'
+                        ? 'Terkirim'
+                        : log.status === 'DELIVERED'
+                          ? 'Diterima Perangkat'
+                          : log.status === 'READ'
+                            ? 'Dibaca'
+                            : log.status === 'DELETED'
+                              ? 'Dihapus'
+                              : log.status === 'RECEIVED'
+                                ? 'Masuk'
+                                : log.status}
                     </td>
                     <td className="py-2.5 px-3 max-w-xs truncate text-slate-600 dark:text-slate-300">
                       {log.messagePreview}
@@ -1681,7 +2179,7 @@ export function InboxPage() {
                     Provider Gateway WhatsApp Aktif
                   </h2>
                   <p className="text-slate-500 dark:text-slate-400 mt-0.5">
-                    Pilih mesin pengiriman aktif: Fonnte WA Gateway untuk operasional langsung sekarang, atau beralih ke WhatsApp Business Cloud API resmi Meta.
+                    Pilih mesin pengiriman aktif: Fonnte WA Gateway, OpenWA Gateway self-hosted (real-time read receipt, edit, hapus, reaksi &amp; typing), atau Meta WA Business Cloud API.
                   </p>
                 </div>
               </div>
@@ -1706,10 +2204,37 @@ export function InboxPage() {
                   />
                   <div>
                     <div className="font-semibold text-slate-900 dark:text-white">
-                      Fonnte WA Gateway (Aktif Sekarang)
+                      Fonnte WA Gateway
                     </div>
                     <div className="text-[11px] text-slate-500 mt-0.5">
-                      Integrasi endpoint server <span className="font-mono">api.fonnte.com/send</span> · Mendukung kirim pesan teks ke Pembeli & Supplier tanpa approval template.
+                      Integrasi endpoint server <span className="font-mono">api.fonnte.com/send</span> · Mendukung kirim pesan teks ke Pembeli &amp; Supplier tanpa approval template.
+                    </div>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-800 cursor-pointer hover:border-emerald-500">
+                  <input
+                    type="radio"
+                    name="wa-provider"
+                    checked={communicationConfig.activeWhatsappProvider === 'openwa'}
+                    onChange={() => {
+                      if (communicationConfig.activeWhatsappProvider === 'openwa') return;
+                      requestConfirm({
+                        title: 'Ganti Provider ke OpenWA Gateway (Self-Hosted)?',
+                        message: 'Semua pengiriman & sinkronisasi real-time WhatsApp berikutnya akan menggunakan OpenWA (rmyndharis/OpenWA).',
+                        confirmLabel: 'Ya, Aktifkan OpenWA',
+                        onConfirm: () =>
+                          updateCommunicationConfig({ activeWhatsappProvider: 'openwa' }),
+                      });
+                    }}
+                    className="mt-0.5"
+                  />
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-white">
+                      OpenWA Gateway (Self-Hosted · Alternatif Fonnte Realtime)
+                    </div>
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      Mendukung REST API <span className="font-mono">/api/sessions/:id/*</span>, Socket.IO <span className="font-mono">/events</span> &amp; webhook HMAC-SHA256 untuk status baca (read receipt), edit pesan, hapus pesan, reaksi emoji, dan indikator mengetik.
                     </div>
                   </div>
                 </label>
@@ -1827,6 +2352,11 @@ export function InboxPage() {
                     health: runtimeStatus?.health?.fonnte,
                   },
                   {
+                    id: 'openwa' as const,
+                    label: 'OpenWA Gateway (Self-Hosted)',
+                    health: runtimeStatus?.health?.openwa,
+                  },
+                  {
                     id: 'whatsapp_cloud_api' as const,
                     label: 'WhatsApp Business Cloud API',
                     health: runtimeStatus?.health?.whatsapp_cloud_api,
@@ -1845,6 +2375,11 @@ export function InboxPage() {
                           {p.health?.deviceLabel && (
                             <span className="text-[11px] font-mono font-normal text-slate-500">
                               · {p.health.deviceLabel}
+                            </span>
+                          )}
+                          {p.id === 'openwa' && (openWaSessionState?.status || p.health?.sessionStatus) && (
+                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                              {openWaSessionState?.status || p.health?.sessionStatus}
                             </span>
                           )}
                         </div>
@@ -1882,14 +2417,22 @@ export function InboxPage() {
 
               <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1 font-mono text-[11px]">
                 <div className="font-sans font-semibold text-slate-700 dark:text-slate-200">
-                  Endpoint Webhook Siap Terima Balasan 2 Arah:
+                  Endpoint Webhook &amp; Realtime Stream 2 Arah:
                 </div>
                 <div className="text-slate-500">
                   Fonnte Inbound: POST {runtimeStatus?.webhookEndpoints.fonnte || '/api/webhooks/fonnte'}
                 </div>
+                <div className="text-emerald-600 dark:text-emerald-400">
+                  OpenWA Webhook (HMAC-SHA256): POST{' '}
+                  {runtimeStatus?.webhookEndpoints.openwa || '/api/webhooks/openwa'}
+                </div>
                 <div className="text-slate-500">
                   Meta Cloud API: GET/POST{' '}
                   {runtimeStatus?.webhookEndpoints.whatsappCloud || '/api/webhooks/whatsapp-cloud'}
+                </div>
+                <div className="text-blue-600 dark:text-blue-400">
+                  Browser Realtime Stream (SSE): GET{' '}
+                  {runtimeStatus?.realtimeStreamEndpoint || '/api/communication/stream'}
                 </div>
               </div>
             </Surface>

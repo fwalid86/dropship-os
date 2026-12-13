@@ -7,6 +7,8 @@ import {
   ExternalLink,
   MessageSquare,
   Plug,
+  QrCode,
+  Radio,
   RefreshCw,
   ShieldCheck,
   Store,
@@ -15,7 +17,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { requestConfirm } from '../stores/useConfirmStore';
-import { RajaOngkirServiceRate } from '../types/domain';
+import { RajaOngkirServiceRate, WhatsAppProviderId } from '../types/domain';
 import { DEFAULT_AI_CHAT_AGENT_CONFIG } from '../utils/aiChatAgent';
 import { DEFAULT_COMMUNICATION_CONFIG } from '../utils/communicationTemplates';
 import { formatIDR } from '../utils/formatters';
@@ -25,9 +27,12 @@ import {
   SupportedCourierCode,
 } from '../utils/rajaongkir';
 import { Button, SectionHeader, Surface } from '../components/ui/Primitives';
+import { MarketplaceHubPanel } from '../components/marketplace/MarketplaceHubPanel';
+import { MarketplaceSkuQueuePanel } from '../components/marketplace/MarketplaceSkuQueuePanel';
 
 type PlatformTabId =
   | 'fonnte'
+  | 'openwa'
   | 'whatsapp_cloud_api'
   | 'rajaongkir'
   | 'marketplace'
@@ -40,6 +45,8 @@ interface ProviderHealth {
   mode: 'LIVE' | 'SANDBOX';
   detail?: string;
   deviceLabel?: string;
+  sessionStatus?: string;
+  realtimeConnected?: boolean;
 }
 
 interface RajaOngkirHealth {
@@ -91,6 +98,59 @@ const PLATFORM_GUIDES: Record<PlatformTabId, IntegrationGuide> = {
       {
         title: '5. Uji Alur Cek Stok Supplier & Konfirmasi Pembeli',
         detail: 'Kirim pesan Tanya Stok dari Wizard Pesanan atau Inbox; status stok otomatis menunggu balasan supplier dan diproses oleh Agen AI Chat.',
+      },
+    ],
+  },
+  openwa: {
+    title: 'Panduan Integrasi OpenWA Gateway (Self-Hosted Realtime · Alternatif Fonnte)',
+    subtitle: 'Integrasi penuh rmyndharis/OpenWA dengan sinkronisasi real-time Socket.IO /events & webhook HMAC-SHA256 untuk read receipt (centang biru), edit pesan, hapus pesan, reaksi emoji, dan status mengetik.',
+    envVars: [
+      {
+        name: 'OPENWA_BASE_URL',
+        description: 'URL server OpenWA self-hosted Anda (misal http://localhost:2785 atau https://wa.domainanda.com).',
+      },
+      {
+        name: 'OPENWA_API_KEY',
+        description: 'API Key Operator/Admin dari OpenWA (format owa_k1_...) yang dikirim lewat header X-API-Key.',
+      },
+      {
+        name: 'OPENWA_SESSION_ID',
+        description: 'ID sesi WhatsApp di OpenWA (default: default).',
+      },
+      {
+        name: 'OPENWA_WEBHOOK_SECRET',
+        description: 'Secret untuk verifikasi tanda tangan HMAC-SHA256 header X-OpenWA-Signature pada webhook masuk.',
+      },
+    ],
+    endpoints: [
+      { method: 'POST', path: '/api/communication/send', note: 'Kirim pesan teks ke OpenWA (/api/sessions/:id/messages/send-text)' },
+      { method: 'POST', path: '/api/webhooks/openwa', note: 'Webhook masuk terverifikasi HMAC-SHA256 (ack, revoked, edited, reaction, presence, qr)' },
+      { method: 'GET', path: '/api/communication/stream', note: 'Stream SSE real-time dari jembatan Socket.IO OpenWA ke browser' },
+      { method: 'POST', path: '/api/communication/openwa/read', note: 'Kirim status dibaca (read receipt) ke chat & messageIds' },
+      { method: 'POST', path: '/api/communication/openwa/edit', note: 'Edit pesan terkirim secara langsung di WhatsApp' },
+      { method: 'POST', path: '/api/communication/openwa/delete', note: 'Hapus / tarik pesan untuk semua orang (forEveryone)' },
+      { method: 'POST', path: '/api/communication/openwa/react', note: 'Kirim atau hapus reaksi emoji pada pesan' },
+    ],
+    steps: [
+      {
+        title: '1. Jalankan Server OpenWA (rmyndharis/OpenWA)',
+        detail: 'Deploy OpenWA di VPS/Docker (port default 2785) dan buat API Key dengan role Operator/Admin.',
+      },
+      {
+        title: '2. Isi Variabel Lingkungan di Server (.env)',
+        detail: 'Tambahkan OPENWA_BASE_URL, OPENWA_API_KEY, OPENWA_SESSION_ID, dan OPENWA_WEBHOOK_SECRET di server tanpa pernah mengekspos secret ke browser.',
+      },
+      {
+        title: '3. Pairing QR Code WhatsApp & Cek Status Sesi',
+        detail: 'Klik "Muat QR Pairing" di panel kontrol kiri untuk menautkan WhatsApp melalui Perangkat Tertaut hingga sesi berstatus ready.',
+      },
+      {
+        title: '4. Aktifkan Sinkronisasi Real-Time (Socket.IO + Webhook)',
+        detail: 'Server otomatis menyambung ke namespace Socket.IO /events OpenWA saat env terpasang. Anda juga dapat klik "Daftarkan Webhook" agar OpenWA mendorong semua event ke /api/webhooks/openwa.',
+      },
+      {
+        title: '5. Jadikan OpenWA sebagai Provider Aktif Pengganti Fonnte',
+        detail: 'Klik "Aktifkan OpenWA" di panel kiri. Semua chat di Inbox dan Wizard Pesanan langsung mendukung centang biru read receipt, edit, hapus pesan, reaksi, dan indikator mengetik.',
       },
     ],
   },
@@ -180,37 +240,64 @@ const PLATFORM_GUIDES: Record<PlatformTabId, IntegrationGuide> = {
     ],
   },
   marketplace: {
-    title: 'Panduan Integrasi Kanal Penjualan (Marketplace & Toko)',
-    subtitle: 'Sinkronisasi pesanan masuk, potongan komisi marketplace, dan biaya layanan dari Shopee, Tokopedia, TikTok Shop, dan Lazada.',
+    title: 'Panduan Integrasi Resmi 5 Marketplace Open API (Shopee, TikTok Shop, Tokopedia, Lazada, Blibli)',
+    subtitle: 'Sinkronisasi pesanan real-time (Webhook SSE + Hybrid SKU Queue), dorong resi AWB, sinkronisasi stok & harga, serta tarik settlement biaya admin. Mendukung dual-mode Tokopedia (Shop | Tokopedia TikTok v2 & Tokopedia Legacy FS).',
     envVars: [
       {
-        name: 'SHOPEE_PARTNER_KEY / TOKOPEDIA_FS_ID',
-        description: 'Opsional saat menyambungkan Open Platform API marketplace secara langsung.',
+        name: 'APP_URL',
+        description: 'Base URL aplikasi aktif untuk OAuth Redirect URI & Webhook Endpoint (Dev atau Shared URL).',
+      },
+      {
+        name: 'SHOPEE_PARTNER_ID / SHOPEE_PARTNER_KEY',
+        description: 'Kredensial Shopee Open Platform v2 (OAuth 2.0 Popup + tanda tangan HMAC-SHA256).',
+      },
+      {
+        name: 'TIKTOK_APP_KEY / TIKTOK_APP_SECRET / TIKTOK_SERVICE_ID',
+        description: 'Kredensial TikTok Shop Partner API v2 (dipakai bersama oleh TikTok Shop & Shop | Tokopedia).',
+      },
+      {
+        name: 'TOKOPEDIA_CLIENT_ID / TOKOPEDIA_CLIENT_SECRET / TOKOPEDIA_FS_ID',
+        description: 'Kredensial Tokopedia Open API Legacy untuk akun lama berbasis Fulfillment Service ID.',
+      },
+      {
+        name: 'LAZADA_APP_KEY / LAZADA_APP_SECRET',
+        description: 'Kredensial Lazada Open Platform ID (OAuth 2.0 Popup + tanda tangan HMAC-SHA256 Uppercase).',
+      },
+      {
+        name: 'BLIBLI_API_CLIENT_ID / BLIBLI_API_CLIENT_KEY / BLIBLI_MERCHANT_CODE / BLIBLI_SELLER_KEY',
+        description: 'Kredensial Blibli Seller API MTA (Basic Auth API Client + Merchant Code + Seller Key).',
       },
     ],
     endpoints: [
-      { method: 'POST', path: '/api/orders/import-csv', note: 'Sinkronisasi cepat laporan ekspor seller center' },
+      { method: 'GET', path: '/api/marketplace/status', note: 'Status koneksi, callback URL & webhook URL 6 adapter' },
+      { method: 'GET', path: '/api/marketplace/:provider/auth-url', note: 'Bangun tautan OAuth 2.0 aman + cookie CSRF SameSite=None' },
+      { method: 'GET', path: '/auth/marketplace/:provider/callback', note: 'Callback OAuth 2.0 resmi yang menukar token di sisi server' },
+      { method: 'POST', path: '/api/marketplace/:provider/orders/pull', note: 'Tarik pesanan masuk & jalankan Hybrid SKU Auto-Match' },
+      { method: 'POST', path: '/api/marketplace/:provider/fulfillment/push-awb', note: 'Dorong nomor resi AWB & atur pengiriman (Pickup / Dropoff)' },
+      { method: 'POST', path: '/api/marketplace/:provider/inventory/sync', note: 'Sinkronisasi stok & harga produk ke marketplace terpilih' },
+      { method: 'POST', path: '/api/marketplace/:provider/finance/settlements', note: 'Tarik rincian biaya admin, layanan, subsidi & pencairan dana' },
+      { method: 'POST', path: '/api/marketplace/webhooks/:provider', note: 'Penerima webhook real-time terverifikasi HMAC-SHA256 -> SSE' },
     ],
     steps: [
       {
-        title: '1. Daftarkan Toko pada Modul Kanal Penjualan',
-        detail: 'Buka halaman Kanal Penjualan untuk memastikan setiap toko (Shopee, Tokopedia, TikTok Shop, Lazada, Website) sudah memiliki persentase komisi dan biaya admin akurat.',
+        title: '1. Uji Langsung di Mode Sandbox (Tanpa Kredensial)',
+        detail: 'Saat variabel .env belum diisi, keenam adapter otomatis beroperasi dalam Mode Sandbox penuh: Anda dapat menguji popup OAuth, tarik pesanan, simulasi webhook SSE real-time, dorong resi, sinkron stok/harga, dan settlement.',
       },
       {
-        title: '2. Petakan SKU Produk Master dengan SKU Marketplace',
-        detail: 'Samakan kode SKU varian produk di katalog agar pesanan yang masuk otomatis memicu hitungan HPP dan supplier yang tepat.',
+        title: '2. Daftarkan Redirect URI & Webhook di Developer Portal',
+        detail: 'Klik "Lihat URL Callback & Webhook" pada setiap kartu marketplace di atas lalu daftarkan URL resmi APP_URL ke Shopee Open Platform, TikTok Shop Partner Center, Tokopedia Dev Console, Lazada Open Platform, dan Blibli Seller API.',
       },
       {
-        title: '3. Sinkronisasi Pesanan Masuk (API Webhook / Impor CSV)',
-        detail: 'Gunakan sinkronisasi otomatis atau ekspor CSV harian dari Seller Center untuk memasukkan pesanan ke tabel 1. Pesanan Masuk.',
+        title: '3. Simpan Kredensial Rahasia Hanya di Server (.env)',
+        detail: 'Masukkan Partner Key, App Secret, dan Seller Key di environment server (.env). Kunci rahasia dan token OAuth tidak pernah dikirim ke browser maupun Firestore.',
       },
       {
-        title: '4. Aktifkan Filter Escrow Otomatis',
-        detail: 'Pesanan marketplace bertipe MARKETPLACE_ESCROW otomatis ditandai lunas terverifikasi kanal namun tetap menunggu pengecekan stok supplier.',
+        title: '4. Gunakan Dual-Mode Tokopedia Sesuai Tipe Akun',
+        detail: 'Akun yang sudah bermigrasi ke Shop | Tokopedia menggunakan adapter "Shop | Tokopedia (TikTok v2)" via OAuth Popup, sedangkan akun seller lama tetap didukung penuh lewat adapter "Tokopedia Legacy (FS_ID)".',
       },
       {
-        title: '5. Pantau Laba Bersih Setelah Komisi',
-        detail: 'Setiap pesanan otomatis menghitung potongan komisi kanal sehingga laporan laba rugi tetap akurat.',
+        title: '5. Kelola Hybrid Auto-Order & Antrean Review SKU',
+        detail: 'Pesanan masuk yang semua SKU-nya cocok otomatis menjadi Pesanan Masuk. Jika ada SKU baru/promo, pesanan masuk Antrean Review SKU agar operator dapat memetakan produk master sekaligus menyimpan pemetaan permanen.',
       },
     ],
   },
@@ -299,15 +386,29 @@ export function IntegrationsPage() {
   const updateAiAgentConfig = useAppStore((s) => s.updateAiAgentConfig);
   const serverAiAvailable = useAppStore((s) => s.serverAiAvailable);
   const setServerAiAvailable = useAppStore((s) => s.setServerAiAvailable);
+  const openWaSessionState = useAppStore((s) => s.openWaSessionState);
+  const marketplaceConnections = useAppStore((s) => s.marketplaceConnections);
+  const marketplaceOrderQueue = useAppStore((s) => s.marketplaceOrderQueue) || [];
+  const refreshMarketplaceStatus = useAppStore((s) => s.refreshMarketplaceStatus);
   const setActivePage = useAppStore((s) => s.setActivePage);
   const pushToast = useAppStore((s) => s.pushToast);
 
-  const [activeTab, setActiveTab] = useState<PlatformTabId>('fonnte');
+  const [activeTab, setActiveTab] = useState<PlatformTabId>('marketplace');
+  const [marketplaceSubView, setMarketplaceSubView] = useState<'hub' | 'queue'>('hub');
 
   const [waHealth, setWaHealth] = useState<{
     fonnte?: ProviderHealth;
+    openwa?: ProviderHealth;
     whatsapp_cloud_api?: ProviderHealth;
   }>({});
+  const [openWaQr, setOpenWaQr] = useState<{
+    status?: string;
+    qrDataUrl?: string;
+    qrRaw?: string;
+    detail?: string;
+  } | null>(null);
+  const [loadingQr, setLoadingQr] = useState(false);
+  const [registeringWebhook, setRegisteringWebhook] = useState(false);
   const [rajaStatus, setRajaStatus] = useState<RajaOngkirHealth | null>(null);
   const [testingWa, setTestingWa] = useState(false);
   const [testingRaja, setTestingRaja] = useState(false);
@@ -346,7 +447,11 @@ export function IntegrationsPage() {
       ]);
       if (commRes.ok) {
         const commJson = (await commRes.json()) as {
-          health?: { fonnte?: ProviderHealth; whatsapp_cloud_api?: ProviderHealth };
+          health?: {
+            fonnte?: ProviderHealth;
+            openwa?: ProviderHealth;
+            whatsapp_cloud_api?: ProviderHealth;
+          };
         };
         if (commJson.health) setWaHealth(commJson.health);
       }
@@ -367,7 +472,7 @@ export function IntegrationsPage() {
     void loadDiagnostics();
   }, []);
 
-  const handleTestWa = async (provider: 'fonnte' | 'whatsapp_cloud_api') => {
+  const handleTestWa = async (provider: WhatsAppProviderId) => {
     setTestingWa(true);
     try {
       const res = await fetch('/api/communication/test-connection', {
@@ -377,13 +482,61 @@ export function IntegrationsPage() {
       });
       const json = (await res.json()) as { mode?: string; detail?: string };
       await loadDiagnostics();
+      const label =
+        provider === 'openwa'
+          ? 'OpenWA'
+          : provider === 'fonnte'
+            ? 'Fonnte'
+            : 'WA Cloud API';
       pushToast({
-        title: `Uji Koneksi ${provider === 'fonnte' ? 'Fonnte' : 'WA Cloud API'} (${json.mode || 'SANDBOX'})`,
+        title: `Uji Koneksi ${label} (${json.mode || 'SANDBOX'})`,
         description: json.detail || 'Pemeriksaan server selesai.',
         variant: 'info',
       });
     } finally {
       setTestingWa(false);
+    }
+  };
+
+  const handleLoadOpenWaQr = async () => {
+    setLoadingQr(true);
+    try {
+      const res = await fetch('/api/communication/openwa/qr');
+      const json = (await res.json()) as {
+        ok?: boolean;
+        status?: string;
+        qrDataUrl?: string;
+        qrRaw?: string;
+        detail?: string;
+      };
+      setOpenWaQr(json);
+      pushToast({
+        title: json.qrDataUrl ? 'QR Pairing OpenWA Siap' : 'Status Sesi OpenWA',
+        description: json.detail || 'Pemeriksaan QR sesi OpenWA selesai.',
+        variant: json.ok ? 'success' : 'info',
+      });
+    } finally {
+      setLoadingQr(false);
+    }
+  };
+
+  const handleRegisterOpenWaWebhook = async () => {
+    setRegisteringWebhook(true);
+    try {
+      const targetUrl = `${window.location.origin}/api/webhooks/openwa`;
+      const res = await fetch('/api/communication/openwa/webhook/register', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ webhookUrl: targetUrl }),
+      });
+      const json = (await res.json()) as { ok?: boolean; detail?: string };
+      pushToast({
+        title: json.ok ? 'Webhook OpenWA Terdaftar' : 'Registrasi Webhook Gagal',
+        description: json.detail || targetUrl,
+        variant: json.ok ? 'success' : 'warning',
+      });
+    } finally {
+      setRegisteringWebhook(false);
     }
   };
 
@@ -478,6 +631,21 @@ export function IntegrationsPage() {
       icon: MessageSquare,
     },
     {
+      id: 'openwa',
+      label: 'OpenWA Self-Hosted',
+      category: 'Alternatif Fonnte Realtime',
+      statusText:
+        communicationConfig.activeWhatsappProvider === 'openwa'
+          ? waHealth.openwa?.configured
+            ? 'Aktif · LIVE'
+            : 'Aktif · Sandbox'
+          : waHealth.openwa?.configured
+            ? 'Terkonfigurasi'
+            : 'Siap Pakai',
+      active: communicationConfig.activeWhatsappProvider === 'openwa',
+      icon: Radio,
+    },
+    {
       id: 'whatsapp_cloud_api',
       label: 'Meta WA Cloud API',
       category: 'Official Graph v21',
@@ -504,10 +672,10 @@ export function IntegrationsPage() {
     },
     {
       id: 'marketplace',
-      label: 'Kanal Penjualan',
-      category: 'Shopee / Tokopedia / TikTok',
-      statusText: `${bizChannels.filter((c) => c.connectionStatus !== 'DISCONNECTED').length}/${bizChannels.length} Terhubung`,
-      active: bizChannels.some((c) => c.connectionStatus !== 'DISCONNECTED'),
+      label: '5 Marketplace API',
+      category: 'Shopee · TikTok · Tokped · Lazada · Blibli',
+      statusText: `${marketplaceConnections.filter((c) => c.connected).length}/6 Aktif`,
+      active: marketplaceConnections.some((c) => c.connected),
       icon: Store,
     },
     {
@@ -548,7 +716,14 @@ export function IntegrationsPage() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <Button size="sm" variant="secondary" onClick={() => void loadDiagnostics()}>
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={() => {
+              void loadDiagnostics();
+              void refreshMarketplaceStatus();
+            }}
+          >
             <RefreshCw className="w-3.5 h-3.5" />
             <span>Segarkan Status Server</span>
           </Button>
@@ -563,7 +738,7 @@ export function IntegrationsPage() {
       <div
         role="tablist"
         aria-label="Pilih Platform Integrasi"
-        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7 gap-2.5"
       >
         {platformCards.map((p) => {
           const Icon = p.icon;
@@ -606,6 +781,62 @@ export function IntegrationsPage() {
           );
         })}
       </div>
+
+      {/* Full-Width 5-Marketplace Open API Workspace */}
+      {activeTab === 'marketplace' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 p-0.5">
+              <button
+                type="button"
+                onClick={() => setMarketplaceSubView('hub')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                  marketplaceSubView === 'hub'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Koneksi 6 Adapter Open API
+              </button>
+              <button
+                type="button"
+                onClick={() => setMarketplaceSubView('queue')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer transition-colors ${
+                  marketplaceSubView === 'queue'
+                    ? 'bg-blue-600 text-white'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                Antrean Review &amp; Pemetaan SKU (
+                {
+                  marketplaceOrderQueue.filter(
+                    (q) => q.businessId === activeBusinessId && q.status === 'PENDING_REVIEW'
+                  ).length
+                }
+                )
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button size="sm" variant="secondary" onClick={() => setActivePage('products')}>
+                <span>Sync Stok &amp; Harga</span>
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => setActivePage('finance')}>
+                <span>Settlement &amp; Biaya Admin</span>
+              </Button>
+              <Button size="sm" variant="secondary" onClick={() => setActivePage('channels')}>
+                <ExternalLink className="w-3.5 h-3.5" />
+                <span>Kelola Tarif Komisi</span>
+              </Button>
+            </div>
+          </div>
+
+          {marketplaceSubView === 'hub' ? (
+            <MarketplaceHubPanel onOpenQueueTab={() => setMarketplaceSubView('queue')} />
+          ) : (
+            <MarketplaceSkuQueuePanel />
+          )}
+        </div>
+      )}
 
       {/* Main Content Split: Live Controls + Step-by-Step Guide */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -667,6 +898,118 @@ export function IntegrationsPage() {
                   <span>{testingWa ? 'Menguji...' : 'Uji Koneksi Fonnte'}</span>
                 </Button>
               </div>
+            </div>
+          )}
+
+          {/* OPENWA SELF-HOSTED CONTROLS */}
+          {activeTab === 'openwa' && (
+            <div className="space-y-3" data-testid="openwa-integration-panel">
+              <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold">Status Server OpenWA</span>
+                  <span className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                    {waHealth.openwa?.mode || 'SANDBOX'} ·{' '}
+                    {(openWaSessionState?.status || waHealth.openwa?.sessionStatus || 'sandbox_ready').toUpperCase()}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-500">
+                  {waHealth.openwa?.detail ||
+                    'Mode Sandbox OpenWA aktif. Tambahkan OPENWA_BASE_URL & OPENWA_API_KEY di .env server untuk menghubungkan instance self-hosted.'}
+                </div>
+                <div className="text-[11px] font-mono text-slate-500 flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                  <span>
+                    Socket.IO /events:{' '}
+                    {openWaSessionState?.realtimeConnected || waHealth.openwa?.realtimeConnected
+                      ? 'TERHUBUNG'
+                      : 'SIAGA (SSE + WEBHOOK)'}
+                  </span>
+                  {waHealth.openwa?.deviceLabel && <span>· {waHealth.openwa.deviceLabel}</span>}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  data-testid="btn-activate-openwa"
+                  variant={
+                    communicationConfig.activeWhatsappProvider === 'openwa'
+                      ? 'primary'
+                      : 'secondary'
+                  }
+                  onClick={() => {
+                    if (communicationConfig.activeWhatsappProvider === 'openwa') return;
+                    requestConfirm({
+                      title: 'Aktifkan OpenWA sebagai Pengganti Fonnte?',
+                      message:
+                        'Semua pengiriman & sinkronisasi real-time WhatsApp (read receipt, edit, hapus, reaksi, typing) akan menggunakan OpenWA Gateway.',
+                      confirmLabel: 'Ya, Aktifkan OpenWA',
+                      onConfirm: () =>
+                        updateCommunicationConfig({ activeWhatsappProvider: 'openwa' }),
+                    });
+                  }}
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>
+                    {communicationConfig.activeWhatsappProvider === 'openwa'
+                      ? 'Provider WhatsApp Aktif'
+                      : 'Aktifkan OpenWA'}
+                  </span>
+                </Button>
+
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={testingWa}
+                  onClick={() => void handleTestWa('openwa')}
+                >
+                  <Wifi className="w-3.5 h-3.5" />
+                  <span>{testingWa ? 'Menguji...' : 'Uji Koneksi OpenWA'}</span>
+                </Button>
+
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={loadingQr}
+                  onClick={() => void handleLoadOpenWaQr()}
+                >
+                  <QrCode className="w-3.5 h-3.5" />
+                  <span>{loadingQr ? 'Memuat QR...' : 'Muat QR Pairing'}</span>
+                </Button>
+
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={registeringWebhook}
+                  onClick={() => void handleRegisterOpenWaWebhook()}
+                >
+                  <Radio className="w-3.5 h-3.5" />
+                  <span>{registeringWebhook ? 'Mendaftarkan...' : 'Daftarkan Webhook'}</span>
+                </Button>
+              </div>
+
+              {(openWaQr || openWaSessionState?.qrDataUrl) && (
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2">
+                  <div className="font-semibold text-slate-800 dark:text-slate-200">
+                    Pairing Perangkat WhatsApp (OpenWA QR)
+                  </div>
+                  {(openWaQr?.qrDataUrl || openWaSessionState?.qrDataUrl) ? (
+                    <div className="flex flex-col items-center gap-2 p-2 bg-white rounded-lg border border-slate-200">
+                      <img
+                        src={openWaQr?.qrDataUrl || openWaSessionState?.qrDataUrl}
+                        alt="OpenWA QR Pairing Code"
+                        className="w-48 h-48 object-contain"
+                      />
+                      <span className="text-[11px] text-slate-600">
+                        Scan lewat WhatsApp → Perangkat Tertaut
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="text-[11px] text-slate-500">
+                      {openWaQr?.detail || 'QR pairing belum tersedia untuk sesi saat ini.'}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
 

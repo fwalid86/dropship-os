@@ -1,0 +1,14 @@
+[
+  {
+    "type": "message_ack",
+    "eventId": "owa-ev-1797124321632-e5jv",
+    "provider": "openwa",
+    "sessionId": "default",
+    "gatewayMessageId": "smoke-test-1",
+    "chatId": "6281234567890@c.us",
+    "phone": "6281234567890",
+    "status": "READ",
+    "ackCode": 3,
+    "timestamp": "2026-12-13T01:12:01.632Z"
+  }
+]

@@ -3,17 +3,20 @@ import assert from 'node:assert/strict';
 import {
   channelRegistry,
   fonnteAdapter,
+  openWaAdapter,
   whatsappCloudAdapter,
 } from './channelRegistry';
 
-test('channelRegistry registers Fonnte, WA Business Cloud API, and extensible channels', () => {
+test('channelRegistry registers Fonnte, OpenWA, WA Business Cloud API, and extensible channels', () => {
   const list = channelRegistry.listAdapters();
   assert.ok(list.some((a) => a.providerId === 'fonnte' && a.readiness === 'ACTIVE_PRIMARY'));
+  assert.ok(list.some((a) => a.providerId === 'openwa' && a.readiness === 'ACTIVE_PRIMARY'));
   assert.ok(
     list.some((a) => a.providerId === 'whatsapp_cloud_api' && a.readiness === 'READY_FOR_ACTIVATION')
   );
   assert.ok(list.some((a) => a.channelId === 'telegram'));
   assert.ok(list.some((a) => a.channelId === 'email'));
+  assert.equal(openWaAdapter.providerId, 'openwa');
 });
 
 test('fonnteAdapter dispatches in sandbox mode and normalizes Indonesian numbers', async () => {

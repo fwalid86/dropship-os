@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   CreditCard,
+  FileText,
   Flag,
   MessageSquare,
   Package,
@@ -95,8 +96,8 @@ function buildEdgePath(
   let syOffset = 0;
   let eyOffset = 0;
 
-  if (fromNode.id === 'order_audit_5pt') {
-    if (toNode.id === 'pay_prepaid_auto') syOffset = -18;
+  if (fromNode.id === 'send_invoice') {
+    if (toNode.id === 'pay_prepaid_auto') syOffset = -20;
     if (toNode.id === 'pay_cod_scoring') syOffset = 18;
   }
   if (toNode.id === 'issue_po_supplier') {
@@ -180,6 +181,8 @@ function getNodeIcon(id: DropshipFlowNodeId): React.ReactNode {
       return <ClipboardCheck className="w-3.5 h-3.5 shrink-0" />;
     case 'order_audit_5pt':
       return <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />;
+    case 'send_invoice':
+      return <FileText className="w-3.5 h-3.5 shrink-0" />;
     case 'pay_prepaid_auto':
       return <CreditCard className="w-3.5 h-3.5 shrink-0" />;
     case 'pay_manual_transfer':

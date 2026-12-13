@@ -1,5 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Ban,
+  Check,
+  CheckCheck,
   CheckCircle2,
   Clock,
   Inbox,
@@ -415,7 +418,12 @@ export function WhatsAppQuickModal({
     const trimmedText = messageText.trim();
     const trimmedPhone = phone.trim();
     if (!trimmedText || !trimmedPhone) return;
-    const providerLabel = provider === 'fonnte' ? 'Fonnte WA Gateway' : 'WhatsApp Cloud API';
+    const providerLabel =
+      provider === 'openwa'
+        ? 'OpenWA Gateway (Self-Hosted)'
+        : provider === 'fonnte'
+          ? 'Fonnte WA Gateway'
+          : 'WhatsApp Cloud API';
     requestConfirm({
       title: `Kirim Pesan WhatsApp ke ${context.partyName}?`,
       message: `Pesan akan dikirim ke nomor ${trimmedPhone} melalui ${providerLabel} dan status langkah akan menunggu balasan konfirmasi ${partyLabel.toLowerCase()}.`,
@@ -592,17 +600,51 @@ export function WhatsAppQuickModal({
                         )}
                       </div>
                       <div className="text-xs whitespace-pre-wrap leading-relaxed">
-                        {msg.text}
+                        {msg.isDeleted ? (
+                          <span className="inline-flex items-center gap-1 italic opacity-80">
+                            <Ban className="w-3 h-3" />
+                            <span>Pesan ini telah dihapus</span>
+                          </span>
+                        ) : (
+                          <>
+                            {msg.text}
+                            {msg.isEdited && (
+                              <span className="ml-1 text-[10px] italic opacity-75">(diedit)</span>
+                            )}
+                          </>
+                        )}
                       </div>
+                      {msg.reactions && msg.reactions.length > 0 && !msg.isDeleted && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {msg.reactions.map((r, rIdx) => (
+                            <span
+                              key={`${r.sender}-${rIdx}`}
+                              className="px-1.5 py-0.5 rounded-full text-[10px] bg-white/90 text-slate-800 border border-slate-200/70"
+                            >
+                              {r.emoji}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                       <div
-                        className={`text-[10px] font-mono text-right ${
+                        className={`text-[10px] font-mono flex items-center justify-end gap-1 ${
                           isAgent
                             ? 'text-blue-100/90'
                             : 'text-slate-400 dark:text-slate-500'
                         }`}
                       >
-                        {formatDateID(msg.timestamp, true)}
-                        {msg.deliveryStatus ? ` · ${msg.deliveryStatus}` : ''}
+                        <span>{formatDateID(msg.timestamp, true)}</span>
+                        {isAgent && !msg.isDeleted && (
+                          <span className="inline-flex items-center gap-0.5">
+                            {msg.deliveryStatus === 'READ' || msg.deliveryStatus === 'PLAYED' ? (
+                              <CheckCheck className="w-3.5 h-3.5 text-sky-300" />
+                            ) : msg.deliveryStatus === 'DELIVERED' ? (
+                              <CheckCheck className="w-3.5 h-3.5 opacity-80" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5 opacity-80" />
+                            )}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -683,7 +725,8 @@ export function WhatsAppQuickModal({
                   onChange={(e) => setProvider(e.target.value as WhatsAppProviderId)}
                   className="w-full px-2.5 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                 >
-                  <option value="fonnte">Fonnte WA Gateway (Aktif)</option>
+                  <option value="fonnte">Fonnte WA Gateway</option>
+                  <option value="openwa">OpenWA Gateway (Self-Hosted Realtime)</option>
                   <option value="whatsapp_cloud_api">
                     WhatsApp Business Cloud API (Meta Ready)
                   </option>
@@ -792,9 +835,11 @@ export function WhatsAppQuickModal({
                 <span>
                   {sending
                     ? 'Mengirim...'
-                    : provider === 'fonnte'
-                      ? 'Kirim via Fonnte WA'
-                      : 'Kirim via WA Cloud API'}
+                    : provider === 'openwa'
+                      ? 'Kirim via OpenWA'
+                      : provider === 'fonnte'
+                        ? 'Kirim via Fonnte WA'
+                        : 'Kirim via WA Cloud API'}
                 </span>
               </Button>
             </div>
