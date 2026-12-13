@@ -1,7 +1,8 @@
-import React, { useEffect, useId } from 'react';
+import React, { useEffect, useId, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Info,
   Package,
   X,
@@ -340,3 +341,83 @@ export function ToastContainer() {
     </div>
   );
 }
+
+export function Accordion({
+  title,
+  meta,
+  subtitle,
+  defaultOpen = false,
+  open: controlledOpen,
+  onToggle,
+  action,
+  children,
+  className = '',
+}: {
+  title: React.ReactNode;
+  meta?: React.ReactNode;
+  subtitle?: React.ReactNode;
+  defaultOpen?: boolean;
+  open?: boolean;
+  onToggle?: (nextOpen: boolean) => void;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  const [internalOpen, setInternalOpen] = useState(defaultOpen);
+  const isControlled = controlledOpen !== undefined;
+  const isOpen = isControlled ? controlledOpen : internalOpen;
+  const contentId = useId();
+
+  const handleToggle = () => {
+    const next = !isOpen;
+    if (!isControlled) setInternalOpen(next);
+    onToggle?.(next);
+  };
+
+  return (
+    <div
+      className={`bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden ${className}`}
+    >
+      <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+        <button
+          type="button"
+          onClick={handleToggle}
+          aria-expanded={isOpen}
+          aria-controls={contentId}
+          className="flex-1 min-w-0 flex items-start gap-2.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-md"
+        >
+          <ChevronDown
+            className={`w-4 h-4 text-slate-400 shrink-0 mt-0.5 transition-transform duration-150 ${
+              isOpen ? 'rotate-180' : ''
+            }`}
+          />
+          <div className="min-w-0 flex-1">
+            {meta && (
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 mb-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                {meta}
+              </div>
+            )}
+            <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+              {title}
+            </div>
+            {subtitle && (
+              <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 leading-relaxed">
+                {subtitle}
+              </div>
+            )}
+          </div>
+        </button>
+        {action && <div className="shrink-0 flex items-center gap-2">{action}</div>}
+      </div>
+      {isOpen && (
+        <div
+          id={contentId}
+          className="px-4 pb-4 pt-3 border-t border-slate-100 dark:border-slate-800"
+        >
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
+

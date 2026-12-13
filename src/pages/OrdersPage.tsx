@@ -354,7 +354,7 @@ export function OrdersPage() {
         <div>
           <h1 className="text-xl font-bold text-slate-900 dark:text-white">1. Pesanan Masuk</h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Pantau pesanan dari semua kanal, lalu lanjutkan ke tahap Cek Bayar &amp; COD sebelum membuat PO supplier.
+            Kelola pesanan masuk dari semua kanal, lalu lanjutkan ke Cek Bayar &amp; COD.
           </p>
         </div>
         <div className="flex flex-wrap lg:flex-nowrap items-center gap-2 shrink-0">

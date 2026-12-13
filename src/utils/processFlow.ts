@@ -615,3 +615,129 @@ export const ORDER_CORE_FILTER_GROUPS: {
     statuses: ['FAILED DELIVERY', 'RETURNED', 'DISPUTED', 'REFUNDED', 'CANCELLED'],
   },
 ];
+
+export interface GuidedHomePriority {
+  stepLabel: string;
+  title: string;
+  description: string;
+  ctaLabel: string;
+  targetPage: NavPage;
+  count: number;
+  tone: 'attention' | 'normal' | 'clear';
+}
+
+export function buildGuidedHomePriority(params: {
+  stages: DailyWorkflowStageSummary[];
+  openChatsCount: number;
+  productsCount: number;
+}): GuidedHomePriority {
+  const { stages, openChatsCount, productsCount } = params;
+  const validation = stages.find((s) => s.key === 'validation');
+  const incoming = stages.find((s) => s.key === 'incoming');
+  const poSupplier = stages.find((s) => s.key === 'po_supplier');
+  const processing = stages.find((s) => s.key === 'processing');
+  const shipping = stages.find((s) => s.key === 'shipping');
+
+  if (validation && validation.count > 0) {
+    return {
+      stepLabel: 'Prioritas Utama · Langkah 2',
+      title: `Cek bayar & konfirmasi ${validation.count} pesanan sebelum kirim ke supplier`,
+      description:
+        'Pastikan uang transfer sudah masuk atau pembeli COD sudah dikonfirmasi agar tidak rugi ongkir.',
+      ctaLabel: `Cek ${validation.count} Pembayaran`,
+      targetPage: 'payment-validation',
+      count: validation.count,
+      tone: 'attention',
+    };
+  }
+
+  if (poSupplier && poSupplier.count > 0) {
+    return {
+      stepLabel: 'Prioritas Utama · Langkah 3',
+      title: `Terbitkan PO untuk ${poSupplier.count} pesanan yang sudah siap kirim`,
+      description:
+        'Pembayaran sudah aman. Kirim pesanan (PO) ke supplier agar barang segera dikemas hari ini.',
+      ctaLabel: `Buat ${poSupplier.count} PO Supplier`,
+      targetPage: 'fulfillment',
+      count: poSupplier.count,
+      tone: 'attention',
+    };
+  }
+
+  if (incoming && incoming.count > 0) {
+    return {
+      stepLabel: 'Prioritas Utama · Langkah 1',
+      title: `Periksa ${incoming.count} pesanan baru masuk`,
+      description:
+        'Cek kelengkapan alamat pembeli, ketersediaan stok supplier, dan estimasi untung tiap pesanan.',
+      ctaLabel: `Buka ${incoming.count} Pesanan`,
+      targetPage: 'orders',
+      count: incoming.count,
+      tone: 'attention',
+    };
+  }
+
+  if (processing && processing.count > 0) {
+    return {
+      stepLabel: 'Prioritas Utama · Langkah 3',
+      title: `Pantau pengemasan & input resi (${processing.count} pesanan)`,
+      description:
+        'Tanyakan resi ke supplier jika barang sudah dikirim, lalu kabari pembeli.',
+      ctaLabel: 'Kelola PO & Input Resi',
+      targetPage: 'fulfillment',
+      count: processing.count,
+      tone: 'normal',
+    };
+  }
+
+  if (openChatsCount > 0) {
+    return {
+      stepLabel: 'Prioritas Utama · Chat Pelanggan',
+      title: `Ada ${openChatsCount} percakapan menunggu balasan Anda`,
+      description:
+        'Balas pertanyaan stok atau kirim detail pesanan ke pembeli dan supplier melalui satu layar.',
+      ctaLabel: `Buka ${openChatsCount} Chat`,
+      targetPage: 'inbox',
+      count: openChatsCount,
+      tone: 'normal',
+    };
+  }
+
+  if (shipping && shipping.count > 0) {
+    return {
+      stepLabel: 'Pemantauan Pengiriman · Langkah 4',
+      title: `${shipping.count} paket sedang dalam perjalanan ke pembeli`,
+      description:
+        'Pantau status kurir hingga barang diterima dan dana selesai dicairkan.',
+      ctaLabel: 'Lacak Pengiriman',
+      targetPage: 'world',
+      count: shipping.count,
+      tone: 'normal',
+    };
+  }
+
+  if (productsCount === 0) {
+    return {
+      stepLabel: 'Langkah Pertama Memulai Toko',
+      title: 'Cari produk pertama dan supplier tangan pertama Anda',
+      description:
+        'Ikuti panduan riset singkat untuk menemukan produk laris dengan margin aman.',
+      ctaLabel: 'Mulai Riset Produk',
+      targetPage: 'research',
+      count: 0,
+      tone: 'normal',
+    };
+  }
+
+  return {
+    stepLabel: 'Semua Tugas Harian Terkendali',
+    title: 'Tidak ada antrean mendesak saat ini',
+    description:
+      'Anda bisa memeriksa panduan pemula, menambah produk baru, atau meninjau laporan keuangan.',
+    ctaLabel: 'Buka Panduan Pemula',
+    targetPage: 'beginner-guide',
+    count: 0,
+    tone: 'clear',
+  };
+}
+

@@ -25,7 +25,7 @@ import {
   MARKETING_COPY_TEMPLATES,
   renderMarketingTemplate,
 } from '../utils/marketingPlaybook';
-import { Button, SectionHeader, Surface } from '../components/ui/Primitives';
+import { Accordion, Button, SectionHeader, Surface } from '../components/ui/Primitives';
 
 type GuideTabId = 'phases' | 'calculator' | 'channels' | 'templates';
 type TrafficFilter = 'ALL' | 'Search / Intent' | 'Interruptive / Discovery' | 'Direct / Conversational';
@@ -51,6 +51,7 @@ export function MarketingGuidePage() {
   const setFlowchartMode = useAppStore((s) => s.setFlowchartMode);
   const addContentItem = useAppStore((s) => s.addContentItem);
   const pushToast = useAppStore((s) => s.pushToast);
+  const uxMode = useAppStore((s) => s.uxMode);
 
   const bizProducts = useMemo(
     () => products.filter((p) => p.businessId === activeBusinessId),
@@ -252,26 +253,30 @@ export function MarketingGuidePage() {
             Panduan Detail Cara Memasarkan Produk Dropship
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-            Ikuti urutan sistematis dari validasi produk dan perhitungan batas biaya iklan (Max CPA), hingga pembuatan konten 3-detik, iklan berbayar, mitigasi retur COD, dan repeat order.
+            Ikuti langkah praktis dari hitung batas biaya iklan, buat konten, hingga kelola retur COD.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={() => {
-              setFlowchartMode('growth');
-              setActivePage('process-flowchart');
-            }}
-          >
-            <GitBranch className="w-3.5 h-3.5 text-blue-500" />
-            <span>Diagram Alir</span>
-          </Button>
-          <Button variant="secondary" size="sm" onClick={() => setActiveTab('calculator')}>
-            <Calculator className="w-3.5 h-3.5" />
-            <span>Hitung Break-Even ROAS</span>
-          </Button>
+          {uxMode === 'advanced' && (
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setFlowchartMode('growth');
+                  setActivePage('process-flowchart');
+                }}
+              >
+                <GitBranch className="w-3.5 h-3.5 text-blue-500" />
+                <span>Diagram Alir</span>
+              </Button>
+              <Button variant="secondary" size="sm" onClick={() => setActiveTab('calculator')}>
+                <Calculator className="w-3.5 h-3.5" />
+                <span>Hitung Break-Even ROAS</span>
+              </Button>
+            </>
+          )}
           <Button size="sm" onClick={() => setActivePage('marketing')}>
             <Layers className="w-3.5 h-3.5" />
             <span>Buka Studio Kampanye</span>
@@ -421,45 +426,44 @@ export function MarketingGuidePage() {
             </div>
 
             {/* Tactical Steps */}
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
                 Langkah Eksekusi Terperinci
               </h3>
-              <div className="divide-y divide-slate-200 dark:divide-slate-800">
+              <div className="space-y-2.5">
                 {activePhase.steps.map((step, idx) => (
-                  <div key={step.title} className="py-4 first:pt-2 last:pb-2 space-y-2.5">
-                    <div className="flex items-baseline gap-2.5">
-                      <span className="font-mono text-xs font-bold text-blue-600 dark:text-blue-400 shrink-0">
-                        {activePhase.number}.{idx + 1}
-                      </span>
-                      <h4 className="text-sm font-semibold text-slate-900 dark:text-white">
-                        {step.title}
-                      </h4>
-                    </div>
-                    <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed pl-7">
-                      {step.action}
-                    </p>
-                    <div className="pl-7 grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-                      <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                        <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Tolok Ukur Target</span>
+                  <Accordion
+                    key={`${activePhase.id}-${step.title}-${uxMode}`}
+                    defaultOpen={uxMode === 'advanced' || idx === 0}
+                    meta={`Langkah ${activePhase.number}.${idx + 1}`}
+                    title={step.title}
+                  >
+                    <div className="space-y-3">
+                      <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {step.action}
+                      </p>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                        <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <div className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                            <span>Tolok Ukur Target</span>
+                          </div>
+                          <p className="text-xs text-slate-700 dark:text-slate-200 mt-1 leading-relaxed">
+                            {step.metricTarget}
+                          </p>
                         </div>
-                        <p className="text-xs text-slate-700 dark:text-slate-200 mt-1 leading-relaxed">
-                          {step.metricTarget}
-                        </p>
-                      </div>
-                      <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                        <div className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
-                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                          <span>Kesalahan Umum yang Dihindari</span>
+                        <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                          <div className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 flex items-center gap-1.5">
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>Kesalahan Umum yang Dihindari</span>
+                          </div>
+                          <p className="text-xs text-slate-700 dark:text-slate-200 mt-1 leading-relaxed">
+                            {step.pitfallToAvoid}
+                          </p>
                         </div>
-                        <p className="text-xs text-slate-700 dark:text-slate-200 mt-1 leading-relaxed">
-                          {step.pitfallToAvoid}
-                        </p>
                       </div>
                     </div>
-                  </div>
+                  </Accordion>
                 ))}
               </div>
             </div>

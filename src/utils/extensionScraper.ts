@@ -2,7 +2,9 @@ import type {
   ExtensionMarketplaceChannel,
   ExtensionScrapeItem,
   ExtensionScrapePageType,
+  ExtensionScrapeSpecification,
   ExtensionScrapeVariant,
+  ExtensionScrapeVariantGroup,
   ProductResearchItem,
   SupplierCandidate,
 } from '../types/domain';
@@ -25,6 +27,17 @@ export const MARKETPLACE_DEFAULT_FEE_PERCENT: Record<ExtensionMarketplaceChannel
   Blibli: 5.5,
 };
 
+export interface RawExtensionScrapeVariantInput {
+  name?: string;
+  sku?: string;
+  attributes?: string;
+  price?: number | string;
+  originalPrice?: number | string;
+  stock?: number | string;
+  imageUrl?: string;
+  image?: string;
+}
+
 export interface RawExtensionScrapeInput {
   channel?: string;
   pageType?: string;
@@ -33,7 +46,10 @@ export interface RawExtensionScrapeInput {
   url?: string;
   imageUrl?: string;
   image?: string;
+  images?: string[];
   category?: string;
+  brand?: string;
+  sku?: string;
   price?: number | string;
   originalPrice?: number | string;
   priceMin?: number | string;
@@ -46,14 +62,19 @@ export interface RawExtensionScrapeInput {
   stock?: number | string;
   weightGrams?: number | string;
   weightText?: string;
-  variants?: Array<{ name?: string; price?: number | string; stock?: number | string }> | string[];
+  variants?: Array<RawExtensionScrapeVariantInput | string>;
+  variantGroups?: Array<{ name?: string; options?: string[] }>;
+  specifications?: Array<{ label?: string; value?: string }>;
   description?: string;
   reviewHighlights?: string;
   shopName?: string;
+  shopHandle?: string;
   shopBadge?: string;
   shopCity?: string;
   shopLocation?: string;
   shopUrl?: string;
+  shopRating?: number | string;
+  shopFollowers?: string;
   scrapedAt?: string;
 }
 
@@ -65,6 +86,18 @@ export function cleanScrapeText(raw: unknown, maxLen = 400): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLen);
+}
+
+export function isGenericShopName(raw?: string): boolean {
+  const cleaned = cleanScrapeText(raw || '', 120);
+  if (!cleaned) return true;
+  if (/^(?:seller|toko|penjual|merchant)\s+(?:shopee|tokopedia|tiktok\s*shop|lazada|blibli)(?:\s+(?:mall|star\+?))?$/i.test(cleaned)) {
+    return true;
+  }
+  if (/^(?:toko\s+tidak\s+diketahui|nama\s+toko\s+belum\s+terbaca|unknown\s*(?:seller|shop)|admin\s*toko|kunjungi\s*toko)$/i.test(cleaned)) {
+    return true;
+  }
+  return false;
 }
 
 export function normalizeMarketplaceChannel(
@@ -116,6 +149,20 @@ export function parseIndonesianCompactNumber(raw: unknown): number {
   return Number.isFinite(parsed) && parsed > 0 ? Math.round(parsed) : 0;
 }
 
+function parseExplicitStock(raw: unknown): number | undefined {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : undefined;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    if (/^(0|habis|kosong|out of stock)$/i.test(trimmed)) return 0;
+    const val = parseIndonesianCompactNumber(trimmed);
+    return val > 0 ? val : undefined;
+  }
+  return undefined;
+}
+
 export function parsePriceRangeFromRaw(input: {
   price?: number | string;
   originalPrice?: number | string;
@@ -132,7 +179,10 @@ export function parsePriceRangeFromRaw(input: {
   let primaryPrice = 0;
 
   if (typeof input.price === 'string' && /[-–~]/.test(input.price)) {
-    const parts = input.price.split(/[-–~]/).map((p) => parseIndonesianCompactNumber(p)).filter((n) => n > 0);
+    const parts = input.price
+      .split(/[-–~]/)
+      .map((p) => parseIndonesianCompactNumber(p))
+      .filter((n) => n > 0);
     if (parts.length >= 2) {
       priceMin = priceMin || Math.min(...parts);
       priceMax = priceMax || Math.max(...parts);
@@ -256,32 +306,189 @@ export function canonicalizeMarketplaceProductUrl(
   }
 }
 
+const RESERVED_TOKOPEDIA_SEGMENTS = new Set([
+  'search',
+  'find',
+  'p',
+  'discovery',
+  'promo',
+  'official-store',
+  'cart',
+  'checkout',
+  'wishlist',
+  'help',
+  'blog',
+  'rekomendasi',
+]);
+
+export function extractShopInfoFromMarketplaceUrls(
+  channel: ExtensionMarketplaceChannel,
+  productUrl: string,
+  rawShopUrl?: string
+): { shopUrl?: string; shopHandle?: string } {
+  const safeShopUrl = sanitizeExternalHttpUrl(rawShopUrl);
+  if (safeShopUrl) {
+    try {
+      const parsed = new URL(safeShopUrl);
+      const segs = parsed.pathname.split('/').filter(Boolean);
+      const lastSeg = segs[segs.length - 1] || '';
+      const shopHandle =
+        channel === 'Lazada' && segs[0] === 'shop' && segs[1]
+          ? segs[1]
+          : channel === 'Blibli' && segs[0] === 'merchant' && segs[1]
+            ? segs[1]
+            : channel === 'Shopee' && segs[0] === 'shop' && segs[1]
+              ? segs[1]
+              : segs[0] || lastSeg || undefined;
+      return {
+        shopUrl: `${parsed.protocol}//${parsed.hostname.toLowerCase()}${parsed.pathname.replace(/\/+$/, '')}`,
+        shopHandle: shopHandle ? cleanScrapeText(shopHandle.replace(/^@/, ''), 80) : undefined,
+      };
+    } catch {
+      // fallback below
+    }
+  }
+
+  try {
+    const parsedProd = new URL(productUrl);
+    const segs = parsedProd.pathname.split('/').filter(Boolean);
+    if (channel === 'Tokopedia' && segs.length >= 2 && !RESERVED_TOKOPEDIA_SEGMENTS.has(segs[0].toLowerCase())) {
+      const handle = cleanScrapeText(segs[0], 80);
+      if (handle) {
+        return {
+          shopHandle: handle,
+          shopUrl: `https://www.tokopedia.com/${handle}`,
+        };
+      }
+    }
+    if (channel === 'Shopee') {
+      const iMatch = parsedProd.pathname.match(/-i\.(\d+)\.(\d+)/) || parsedProd.pathname.match(/\/product\/(\d+)\/(\d+)/);
+      if (iMatch?.[1]) {
+        return {
+          shopUrl: `https://shopee.co.id/shop/${iMatch[1]}`,
+        };
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
 function normalizeVariants(raw: RawExtensionScrapeInput['variants']): ExtensionScrapeVariant[] {
   if (!Array.isArray(raw)) return [];
   const results: ExtensionScrapeVariant[] = [];
   const seen = new Set<string>();
 
   for (const item of raw) {
-    if (results.length >= 30) break;
+    if (results.length >= 60) break;
     if (typeof item === 'string') {
-      const name = cleanScrapeText(item, 80);
+      const name = cleanScrapeText(item, 100);
       if (!name || seen.has(name.toLowerCase())) continue;
       seen.add(name.toLowerCase());
       results.push({ name });
     } else if (item && typeof item === 'object') {
-      const name = cleanScrapeText(item.name, 80);
-      if (!name || seen.has(name.toLowerCase())) continue;
-      seen.add(name.toLowerCase());
+      const name = cleanScrapeText(item.name, 100);
+      if (!name) continue;
+      const sku = cleanScrapeText(item.sku, 80) || undefined;
+      const dedupeKey = `${name.toLowerCase()}::${(sku || '').toLowerCase()}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      const attributes = cleanScrapeText(item.attributes, 140) || undefined;
       const price = parseIndonesianCompactNumber(item.price);
-      const stock = parseIndonesianCompactNumber(item.stock);
+      const originalPrice = parseIndonesianCompactNumber(item.originalPrice);
+      const stock = parseExplicitStock(item.stock);
+      const imageUrl = sanitizeExternalHttpUrl(item.imageUrl || item.image);
       results.push({
         name,
+        ...(sku ? { sku } : {}),
+        ...(attributes ? { attributes } : {}),
         ...(price > 0 ? { price } : {}),
-        ...(stock > 0 ? { stock } : {}),
+        ...(originalPrice > 0 ? { originalPrice } : {}),
+        ...(stock !== undefined ? { stock } : {}),
+        ...(imageUrl ? { imageUrl } : {}),
       });
     }
   }
   return results;
+}
+
+function normalizeVariantGroups(
+  raw: RawExtensionScrapeInput['variantGroups']
+): ExtensionScrapeVariantGroup[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const groups: ExtensionScrapeVariantGroup[] = [];
+  for (const g of raw.slice(0, 6)) {
+    if (!g || typeof g !== 'object') continue;
+    const name = cleanScrapeText(g.name, 60);
+    const options = Array.isArray(g.options)
+      ? Array.from(
+          new Set(
+            g.options
+              .map((o) => cleanScrapeText(o, 60))
+              .filter(Boolean)
+          )
+        ).slice(0, 30)
+      : [];
+    if (name && options.length > 0) {
+      groups.push({ name, options });
+    }
+  }
+  return groups.length > 0 ? groups : undefined;
+}
+
+function normalizeSpecifications(
+  raw: RawExtensionScrapeInput['specifications']
+): ExtensionScrapeSpecification[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const specs: ExtensionScrapeSpecification[] = [];
+  const seen = new Set<string>();
+  for (const row of raw.slice(0, 25)) {
+    if (!row || typeof row !== 'object') continue;
+    const label = cleanScrapeText(row.label, 80);
+    const value = cleanScrapeText(row.value, 200);
+    if (!label || !value) continue;
+    const key = label.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    specs.push({ label, value });
+  }
+  return specs.length > 0 ? specs : undefined;
+}
+
+function normalizeImageGallery(
+  primaryImage: string | undefined,
+  rawImages: unknown
+): string[] | undefined {
+  const seen = new Set<string>();
+  const list: string[] = [];
+  if (primaryImage) {
+    seen.add(primaryImage);
+    list.push(primaryImage);
+  }
+  if (Array.isArray(rawImages)) {
+    for (const candidate of rawImages) {
+      if (list.length >= 12) break;
+      const safe = sanitizeExternalHttpUrl(candidate);
+      if (safe && !seen.has(safe)) {
+        seen.add(safe);
+        list.push(safe);
+      }
+    }
+  }
+  return list.length > 0 ? list : undefined;
+}
+
+function scoreVariantsRichness(variants: ExtensionScrapeVariant[]): number {
+  if (!variants || variants.length === 0) return 0;
+  let score = variants.length;
+  for (const v of variants) {
+    if (v.price && v.price > 0) score += 2;
+    if (v.stock !== undefined) score += 1;
+    if (v.sku) score += 1;
+    if (v.imageUrl) score += 1;
+  }
+  return score;
 }
 
 export function normalizeExtensionScrapeInput(
@@ -302,11 +509,13 @@ export function normalizeExtensionScrapeInput(
   const urlInfo = canonicalizeMarketplaceProductUrl(rawUrl, channel);
   if (!urlInfo) return null;
 
+  const variants = normalizeVariants(raw.variants);
+  const variantPrices = variants.map((v) => v.price || 0).filter((p) => p > 0);
   const prices = parsePriceRangeFromRaw({
-    price: raw.price,
+    price: raw.price || (variantPrices.length > 0 ? Math.min(...variantPrices) : undefined),
     originalPrice: raw.originalPrice,
-    priceMin: raw.priceMin,
-    priceMax: raw.priceMax,
+    priceMin: raw.priceMin ?? (variantPrices.length > 0 ? Math.min(...variantPrices) : undefined),
+    priceMax: raw.priceMax ?? (variantPrices.length > 0 ? Math.max(...variantPrices) : undefined),
   });
   if (prices.price <= 0) return null;
 
@@ -321,7 +530,7 @@ export function normalizeExtensionScrapeInput(
       : undefined;
 
   const reviewCount = parseIndonesianCompactNumber(raw.reviewCount);
-  const stock = parseIndonesianCompactNumber(raw.stock);
+  const stock = parseExplicitStock(raw.stock);
   const weightGrams = parseWeightToGrams(raw.weightGrams ?? raw.weightText);
 
   const rawLocation = cleanScrapeText(raw.shopCity || raw.shopLocation || '', 100);
@@ -347,8 +556,22 @@ export function normalizeExtensionScrapeInput(
   }
 
   const pageType = normalizeScrapePageType(raw.pageType);
-  const imageUrl = sanitizeExternalHttpUrl(raw.imageUrl || raw.image);
-  const shopUrl = sanitizeExternalHttpUrl(raw.shopUrl);
+  const imageUrl = sanitizeExternalHttpUrl(raw.imageUrl || raw.image || raw.images?.[0]);
+  const images = normalizeImageGallery(imageUrl, raw.images);
+
+  const urlShopMeta = extractShopInfoFromMarketplaceUrls(channel, urlInfo.productUrl, raw.shopUrl);
+  const rawShopName = cleanScrapeText(raw.shopName, 120);
+  const shopName = !isGenericShopName(rawShopName) ? rawShopName : '';
+  const shopHandle = cleanScrapeText(raw.shopHandle, 80) || urlShopMeta.shopHandle;
+
+  const shopRatingRaw = Number(String(raw.shopRating ?? '').replace(',', '.'));
+  const shopRating =
+    Number.isFinite(shopRatingRaw) && shopRatingRaw > 0 && shopRatingRaw <= 5
+      ? Number(shopRatingRaw.toFixed(1))
+      : undefined;
+
+  const variantGroups = normalizeVariantGroups(raw.variantGroups);
+  const specifications = normalizeSpecifications(raw.specifications);
 
   return {
     id: `ext-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -359,7 +582,10 @@ export function normalizeExtensionScrapeInput(
     title,
     productUrl: urlInfo.productUrl,
     ...(imageUrl ? { imageUrl } : {}),
-    category: cleanScrapeText(raw.category, 100) || undefined,
+    ...(images ? { images } : {}),
+    category: cleanScrapeText(raw.category, 120) || undefined,
+    brand: cleanScrapeText(raw.brand, 80) || undefined,
+    sku: cleanScrapeText(raw.sku, 80) || undefined,
     price: prices.price,
     ...(prices.originalPrice ? { originalPrice: prices.originalPrice } : {}),
     ...(prices.priceMin ? { priceMin: prices.priceMin } : {}),
@@ -369,15 +595,20 @@ export function normalizeExtensionScrapeInput(
     soldText: cleanScrapeText(raw.soldText, 40) || undefined,
     ...(rating ? { rating } : {}),
     ...(reviewCount > 0 ? { reviewCount } : {}),
-    ...(stock > 0 ? { stock } : {}),
+    ...(stock !== undefined ? { stock } : {}),
     ...(weightGrams ? { weightGrams } : {}),
-    variants: normalizeVariants(raw.variants),
-    description: cleanScrapeText(raw.description, 1500) || undefined,
+    variants,
+    ...(variantGroups ? { variantGroups } : {}),
+    ...(specifications ? { specifications } : {}),
+    description: cleanScrapeText(raw.description, 2500) || undefined,
     reviewHighlights: cleanScrapeText(raw.reviewHighlights, 600) || undefined,
-    shopName: cleanScrapeText(raw.shopName, 120) || `Seller ${channel}`,
+    shopName,
+    ...(shopHandle ? { shopHandle } : {}),
     shopBadge: cleanScrapeText(raw.shopBadge, 60) || undefined,
     shopCity,
-    ...(shopUrl ? { shopUrl } : {}),
+    ...(urlShopMeta.shopUrl ? { shopUrl: urlShopMeta.shopUrl } : {}),
+    ...(shopRating ? { shopRating } : {}),
+    shopFollowers: cleanScrapeText(raw.shopFollowers, 40) || undefined,
     scrapedAt,
     updatedAt: now,
     sourceTransport: options.transport || 'API',
@@ -416,6 +647,21 @@ export function mergeExtensionScrapeQueue(
     const mergedPageType: ExtensionScrapePageType =
       prev.pageType === 'detail' || incoming.pageType === 'detail' ? 'detail' : 'search';
 
+    const incomingVariants = incoming.variants || [];
+    const prevVariants = prev.variants || [];
+    const chosenVariants =
+      scoreVariantsRichness(incomingVariants) >= scoreVariantsRichness(prevVariants) &&
+      incomingVariants.length > 0
+        ? incomingVariants
+        : prevVariants;
+
+    const mergedShopName =
+      incoming.shopName && !isGenericShopName(incoming.shopName)
+        ? incoming.shopName
+        : prev.shopName && !isGenericShopName(prev.shopName)
+          ? prev.shopName
+          : '';
+
     const merged: ExtensionScrapeItem = {
       ...prev,
       pageType: mergedPageType,
@@ -425,7 +671,13 @@ export function mergeExtensionScrapeQueue(
           : prev.title,
       productUrl: incoming.productUrl || prev.productUrl,
       imageUrl: incoming.imageUrl || prev.imageUrl,
+      images:
+        incoming.images && incoming.images.length >= (prev.images?.length || 0)
+          ? incoming.images
+          : prev.images,
       category: incoming.category || prev.category,
+      brand: incoming.brand || prev.brand,
+      sku: incoming.sku || prev.sku,
       price: incoming.price > 0 ? incoming.price : prev.price,
       originalPrice: incoming.originalPrice ?? prev.originalPrice,
       priceMin: incoming.priceMin ?? prev.priceMin,
@@ -437,16 +689,27 @@ export function mergeExtensionScrapeQueue(
       reviewCount: Math.max(prev.reviewCount || 0, incoming.reviewCount || 0) || undefined,
       stock: incoming.stock ?? prev.stock,
       weightGrams: incoming.weightGrams ?? prev.weightGrams,
-      variants: incoming.variants.length > 0 ? incoming.variants : prev.variants,
-      description: incoming.description || prev.description,
+      variants: chosenVariants,
+      variantGroups:
+        incoming.variantGroups && incoming.variantGroups.length > 0
+          ? incoming.variantGroups
+          : prev.variantGroups,
+      specifications:
+        incoming.specifications && incoming.specifications.length > 0
+          ? incoming.specifications
+          : prev.specifications,
+      description:
+        incoming.description && incoming.description.length >= (prev.description?.length || 0)
+          ? incoming.description
+          : prev.description,
       reviewHighlights: incoming.reviewHighlights || prev.reviewHighlights,
-      shopName:
-        incoming.shopName && !incoming.shopName.startsWith('Seller ')
-          ? incoming.shopName
-          : prev.shopName,
+      shopName: mergedShopName,
+      shopHandle: incoming.shopHandle || prev.shopHandle,
       shopBadge: incoming.shopBadge || prev.shopBadge,
       shopCity: incoming.shopCity !== 'Indonesia' ? incoming.shopCity : prev.shopCity,
       shopUrl: incoming.shopUrl || prev.shopUrl,
+      shopRating: incoming.shopRating ?? prev.shopRating,
+      shopFollowers: incoming.shopFollowers || prev.shopFollowers,
       scrapedAt: prev.scrapedAt,
       updatedAt: incoming.updatedAt,
       sourceTransport: incoming.sourceTransport,
@@ -534,8 +797,12 @@ export function convertScrapeItemToResearchInput(
   const variantNote =
     item.variants.length > 0
       ? `Varian (${item.variants.length}): ${item.variants
-          .slice(0, 5)
-          .map((v) => v.name)
+          .slice(0, 8)
+          .map((v) =>
+            v.price
+              ? `${v.name} (Rp ${v.price.toLocaleString('id-ID')})`
+              : v.name
+          )
           .join(', ')}. `
       : '';
   const ratingNote = item.rating
@@ -550,10 +817,12 @@ export function convertScrapeItemToResearchInput(
     .filter(Boolean)
     .join(' ');
 
+  const displayShop = item.shopName || (item.shopHandle ? `@${item.shopHandle}` : 'Belum terbaca');
   const notes = [
     `Diambil dari ${item.channel} (${item.pageType === 'detail' ? 'Halaman Detail' : 'Halaman Pencarian'}).`,
-    `Toko kompetitor: ${item.shopName}${item.shopBadge ? ` [${item.shopBadge}]` : ''} (${item.shopCity}).`,
-    item.stock ? `Stok terdeteksi: ${item.stock} pcs.` : '',
+    `Toko: ${displayShop}${item.shopBadge ? ` [${item.shopBadge}]` : ''} (${item.shopCity}).`,
+    item.brand ? `Merek: ${item.brand}.` : '',
+    item.stock !== undefined ? `Stok terdeteksi: ${item.stock} pcs.` : '',
     item.description ? `Ringkasan: ${item.description.slice(0, 260)}` : '',
   ]
     .filter(Boolean)
@@ -564,8 +833,9 @@ export function convertScrapeItemToResearchInput(
 
   return {
     name: item.title,
-    skuDraft: `EXT-${skuSeq}`,
+    skuDraft: item.sku || `EXT-${skuSeq}`,
     category: item.category || 'Riset Marketplace',
+    ...(item.brand ? { brand: item.brand } : {}),
     stage: estWholesale > 0 ? 'MARGIN_CHECK' : 'IDEA',
     targetChannel: item.channel,
     referenceUrl: item.productUrl,
@@ -585,7 +855,9 @@ export function convertScrapeItemToResearchInput(
         ? [
             {
               id: quoteId,
-              supplierName: `Estimasi Sourcing (${item.shopCity})`,
+              supplierName: item.shopName
+                ? `Referensi Modal (${item.shopCity})`
+                : `Estimasi Sourcing (${item.shopCity})`,
               city: item.shopCity,
               wholesalePrice: estWholesale,
               moqUnits: 12,
@@ -597,6 +869,10 @@ export function convertScrapeItemToResearchInput(
           ]
         : [],
     selectedQuoteId: estWholesale > 0 ? quoteId : undefined,
+    ...(item.variants.length > 0 ? { variantsDraft: item.variants } : {}),
+    ...(item.specifications && item.specifications.length > 0
+      ? { specifications: item.specifications }
+      : {}),
     competitorReviewNotes: reviewNotes,
     notes,
   };
@@ -606,9 +882,16 @@ export function convertScrapeItemToSupplierCandidate(
   item: ExtensionScrapeItem
 ): Omit<SupplierCandidate, 'id' | 'businessId' | 'createdAt' | 'updatedAt'> {
   const { isHubCity } = extractIndonesianCity(item.shopCity);
+  const resolvedShopName =
+    item.shopName && !isGenericShopName(item.shopName)
+      ? item.shopName
+      : item.shopHandle
+        ? `@${item.shopHandle}`
+        : '';
+
   return {
-    name: item.shopName,
-    businessName: item.shopName,
+    name: resolvedShopName,
+    businessName: resolvedShopName,
     contactPerson: 'Admin Toko / Sales',
     whatsapp: '',
     city: item.shopCity || 'Indonesia',
@@ -623,6 +906,7 @@ export function convertScrapeItemToSupplierCandidate(
       ...DEFAULT_FIRST_HAND_CHECKLIST,
       locatedInProductionHub: isHubCity,
     },
-    notes: `Referensi toko dari scrape ${item.channel}${item.shopBadge ? ` (${item.shopBadge})` : ''}. Produk acuan: ${item.title}. URL: ${item.productUrl}`,
+    notes: `Referensi toko real dari scrape ${item.channel}${item.shopBadge ? ` (${item.shopBadge})` : ''}${item.shopRating ? ` · Rating toko ${item.shopRating}/5` : ''}. Produk acuan: ${item.title}. URL: ${item.productUrl}`,
   };
 }
+

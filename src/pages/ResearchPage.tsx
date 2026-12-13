@@ -4,9 +4,11 @@ import {
   ArrowRight,
   Building2,
   CheckCircle2,
+  ChevronDown,
   Compass,
   Edit3,
   ExternalLink,
+  Eye,
   Factory,
   GitBranch,
   Globe,
@@ -28,6 +30,7 @@ import { requestConfirm } from '../stores/useConfirmStore';
 import {
   ChannelType,
   ExtensionMarketplaceChannel,
+  ExtensionScrapeItem,
   ExtensionScrapePageType,
   ExtensionScrapeStatus,
   FirstHandChecklist,
@@ -53,6 +56,7 @@ import {
   WhatsAppQuickModal,
 } from '../components/communication/WhatsAppQuickModal';
 import {
+  Accordion,
   Button,
   EmptyState,
   Modal,
@@ -143,12 +147,14 @@ export function ResearchPage() {
   const setActivePage = useAppStore((s) => s.setActivePage);
   const setFlowchartMode = useAppStore((s) => s.setFlowchartMode);
   const pushToast = useAppStore((s) => s.pushToast);
+  const uxMode = useAppStore((s) => s.uxMode);
 
   const perms = getRolePermissions(activeRole);
   const activeBiz = businesses.find((b) => b.id === activeBusinessId) || businesses[0];
   const businessName = activeBiz?.name || 'Dropship OS';
 
   const [activeTab, setActiveTab] = useState<'pipeline' | 'suppliers' | 'discovery' | 'extension-inbox'>('pipeline');
+  const [showExtraTools, setShowExtraTools] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [researchStageFilter, setResearchStageFilter] = useState<'ALL' | ProductResearchStage>('ALL');
   const [supplierStageFilter, setSupplierStageFilter] = useState<'ALL' | SupplierSourcingStage>('ALL');
@@ -165,6 +171,7 @@ export function ResearchPage() {
   const [csvImportOpen, setCsvImportOpen] = useState(false);
   const [gmapsModalOpen, setGmapsModalOpen] = useState(false);
   const [extensionModalOpen, setExtensionModalOpen] = useState(false);
+  const [detailScrapeItem, setDetailScrapeItem] = useState<ExtensionScrapeItem | null>(null);
   const [csvText, setCsvText] = useState(SAMPLE_RESEARCH_CSV);
 
   // Product form fields
@@ -746,37 +753,56 @@ export function ResearchPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <SectionHeader
-        title="Riset Produk & Sourcing Supplier Tangan Pertama"
-        subtitle="Validasi margin bersih, bandingkan penawaran pabrik/distributor, cek skor tangan pertama, dan promosikan pemenang langsung ke katalog aktif."
+        title="Riset Produk & Supplier"
+        subtitle="Bandingkan harga modal supplier, cek margin bersih, dan masukkan produk terbaik ke katalog."
         action={
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => {
-                setFlowchartMode('growth');
-                setActivePage('process-flowchart');
-              }}
-            >
-              <GitBranch className="w-3.5 h-3.5 text-blue-500" />
-              Diagram Alir
-            </Button>
+            {(uxMode === 'advanced' || showExtraTools) && (
+              <>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setFlowchartMode('growth');
+                    setActivePage('process-flowchart');
+                  }}
+                >
+                  <GitBranch className="w-3.5 h-3.5 text-blue-500" />
+                  Diagram Alir
+                </Button>
+                {perms.canEditProductsAndPricing && (
+                  <>
+                    <Button variant="secondary" size="sm" onClick={() => setExtensionModalOpen(true)}>
+                      <Puzzle className="w-3.5 h-3.5 text-blue-500" />
+                      Chrome Extension
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={() => setGmapsModalOpen(true)}>
+                      <MapPin className="w-3.5 h-3.5 text-emerald-500" />
+                      Cari via Maps Scraper
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={() => setCsvImportOpen(true)}>
+                      <Upload className="w-3.5 h-3.5" />
+                      Impor CSV Riset
+                    </Button>
+                  </>
+                )}
+              </>
+            )}
+            {uxMode === 'simple' && (
+              <Button
+                variant="secondary"
+                size="sm"
+                aria-expanded={showExtraTools}
+                onClick={() => setShowExtraTools((v) => !v)}
+              >
+                <span>{showExtraTools ? 'Tutup Alat' : 'Alat Impor & Riset'}</span>
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showExtraTools ? 'rotate-180' : ''}`} />
+              </Button>
+            )}
             {perms.canEditProductsAndPricing && (
               <>
-                <Button variant="secondary" size="sm" onClick={() => setExtensionModalOpen(true)}>
-                  <Puzzle className="w-3.5 h-3.5 text-blue-500" />
-                  Chrome Extension
-                </Button>
-                <Button variant="secondary" size="sm" onClick={() => setGmapsModalOpen(true)}>
-                  <MapPin className="w-3.5 h-3.5 text-emerald-500" />
-                  Cari via Maps Scraper
-                </Button>
-                <Button variant="secondary" size="sm" onClick={() => setCsvImportOpen(true)}>
-                  <Upload className="w-3.5 h-3.5" />
-                  Impor CSV Riset
-                </Button>
                 <Button variant="secondary" size="sm" onClick={() => openCreateCandidate()}>
                   <Factory className="w-3.5 h-3.5" />
                   + Kandidat Supplier
@@ -791,7 +817,13 @@ export function ResearchPage() {
         }
       />
 
-      {/* KPI Strip */}
+      {/* Ringkasan KPI Riset */}
+      <Accordion
+        key={`research-kpi-${uxMode}`}
+        defaultOpen={uxMode === 'advanced'}
+        title="Ringkasan Pipeline Riset & Supplier"
+        meta={`${kpis.totalResearches} kandidat · ${kpis.winningCount} winning · ${kpis.verifiedSuppliers}/${kpis.totalCandidates} supplier terverifikasi`}
+      >
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <Surface className="p-4">
           <p className="text-xs text-slate-500 dark:text-slate-400">Kandidat Riset Produk</p>
@@ -834,6 +866,7 @@ export function ResearchPage() {
           </p>
         </Surface>
       </div>
+      </Accordion>
 
       {/* Sub-Navigation Tabs + Search */}
       <Surface className="p-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
@@ -1720,11 +1753,15 @@ export function ResearchPage() {
             <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
               {filteredExtensionScrapes.map((item) => {
                 const safeProductHref = sanitizeExternalHttpUrl(item.productUrl);
+                const safeShopHref = sanitizeExternalHttpUrl(item.shopUrl);
                 const safeImgSrc = sanitizeExternalHttpUrl(item.imageUrl);
                 const estModalRaw = extModalEstimateMap[item.id] ?? '';
                 const estModalNum = Number(estModalRaw) || 0;
                 const isPromotedResearch = Boolean(item.promotedResearchId);
                 const isPromotedSupplier = Boolean(item.promotedSupplierCandidateId);
+                const hasRealShop = Boolean(item.shopName || item.shopHandle);
+                const shopDisplayLabel =
+                  item.shopName || (item.shopHandle ? `@${item.shopHandle}` : '');
 
                 return (
                   <Surface key={item.id} className="p-4 flex flex-col justify-between gap-3.5">
@@ -1765,6 +1802,7 @@ export function ResearchPage() {
                             {[
                               item.channel,
                               item.pageType === 'detail' ? 'Halaman Detail' : 'Halaman Pencarian',
+                              item.brand ? `Brand: ${item.brand}` : '',
                               item.shopCity,
                               item.shopBadge,
                             ]
@@ -1803,15 +1841,43 @@ export function ResearchPage() {
                           <div className="text-[11px] text-slate-500">Berat / Stok</div>
                           <div className="text-xs font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                             {item.weightGrams ? `${item.weightGrams}g` : '-'}
-                            {item.stock ? ` · ${item.stock}` : ''}
+                            {item.stock !== undefined ? ` · ${item.stock === 0 ? 'Habis' : item.stock}` : ''}
                           </div>
                         </div>
                       </div>
 
                       <div className="text-[11px] text-slate-600 dark:text-slate-300 space-y-1">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span>
-                            Toko: <strong>{item.shopName}</strong>
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-slate-500">Toko:</span>
+                            {hasRealShop ? (
+                              <>
+                                {safeShopHref ? (
+                                  <a
+                                    href={safeShopHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+                                  >
+                                    {shopDisplayLabel}
+                                  </a>
+                                ) : (
+                                  <strong>{shopDisplayLabel}</strong>
+                                )}
+                                {item.shopHandle && item.shopName && !item.shopName.includes(item.shopHandle) && (
+                                  <span className="text-slate-400">(@{item.shopHandle})</span>
+                                )}
+                                {item.shopRating ? (
+                                  <span className="text-amber-600 dark:text-amber-400 tabular-nums">
+                                    ★ {item.shopRating}
+                                  </span>
+                                ) : null}
+                              </>
+                            ) : (
+                              <span className="text-amber-600 dark:text-amber-400">
+                                Nama toko belum terbaca (buka detail produk)
+                              </span>
+                            )}
                           </span>
                           <span className="text-slate-400">
                             {item.sourceTransport === 'API'
@@ -1822,14 +1888,31 @@ export function ResearchPage() {
                             · {formatDateID(item.updatedAt)}
                           </span>
                         </div>
-                        {item.variants.length > 0 && (
-                          <p className="text-slate-500 dark:text-slate-400 truncate">
-                            Varian ({item.variants.length}):{' '}
-                            {item.variants
-                              .slice(0, 5)
-                              .map((v) => v.name)
-                              .join(', ')}
-                          </p>
+                        {(item.variants.length > 0 || (item.specifications && item.specifications.length > 0)) && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-slate-500 dark:text-slate-400">
+                            <p className="truncate flex-1">
+                              {item.variants.length > 0 ? (
+                                <>
+                                  Varian ({item.variants.length}):{' '}
+                                  {item.variants
+                                    .slice(0, 4)
+                                    .map((v) =>
+                                      v.price && v.price > 0
+                                        ? `${v.name} (${formatIDR(v.price)})`
+                                        : v.name
+                                    )
+                                    .join(', ')}
+                                </>
+                              ) : (
+                                `${item.specifications?.length || 0} spesifikasi tercatat`
+                              )}
+                            </p>
+                            {item.specifications && item.specifications.length > 0 && item.variants.length > 0 && (
+                              <span className="text-[10px] text-slate-400 shrink-0">
+                                {item.specifications.length} spek
+                              </span>
+                            )}
+                          </div>
                         )}
                         {item.description && (
                           <p className="text-slate-500 dark:text-slate-400 line-clamp-2">
@@ -1875,10 +1958,24 @@ export function ResearchPage() {
                       </div>
 
                       <div className="flex items-center gap-1.5">
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setDetailScrapeItem(item)}
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          Detail{item.variants.length > 0 ? ` (${item.variants.length})` : ''}
+                        </Button>
                         {perms.canEditProductsAndPricing && (
                           <Button
                             size="sm"
                             variant="secondary"
+                            disabled={!isPromotedSupplier && !hasRealShop}
+                            title={
+                              !isPromotedSupplier && !hasRealShop
+                                ? 'Nama toko real belum terbaca — buka halaman detail produk di marketplace lalu kirim ulang.'
+                                : undefined
+                            }
                             onClick={() => {
                               const cand = promoteExtensionScrapeToSupplier(item.id);
                               if (cand && isPromotedSupplier) {
@@ -2911,6 +3008,325 @@ export function ResearchPage() {
           return res;
         }}
       />
+
+      {/* MODAL: EXTENSION SCRAPE PRODUCT DETAIL, VARIANTS & REAL SHOP */}
+      <Modal
+        open={Boolean(detailScrapeItem)}
+        onClose={() => setDetailScrapeItem(null)}
+        title={detailScrapeItem?.title || 'Detail Hasil Scrape'}
+        subtitle={
+          detailScrapeItem
+            ? `${detailScrapeItem.channel} · ${detailScrapeItem.pageType === 'detail' ? 'Halaman Detail' : 'Halaman Pencarian'}${detailScrapeItem.category ? ` · ${detailScrapeItem.category}` : ''}`
+            : ''
+        }
+        maxWidth="max-w-4xl"
+      >
+        {detailScrapeItem && (() => {
+          const safeProdUrl = sanitizeExternalHttpUrl(detailScrapeItem.productUrl);
+          const safeShopUrl = sanitizeExternalHttpUrl(detailScrapeItem.shopUrl);
+          const gallery = Array.from(
+            new Set(
+              [detailScrapeItem.imageUrl, ...(detailScrapeItem.images || [])]
+                .map((u) => sanitizeExternalHttpUrl(u))
+                .filter((u): u is string => Boolean(u))
+            )
+          );
+          const hasRealShop = Boolean(detailScrapeItem.shopName || detailScrapeItem.shopHandle);
+          const isPromotedResearch = Boolean(detailScrapeItem.promotedResearchId);
+          const isPromotedSupplier = Boolean(detailScrapeItem.promotedSupplierCandidateId);
+
+          return (
+            <div className="space-y-4 text-xs">
+              {gallery.length > 0 && (
+                <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                  {gallery.slice(0, 8).map((imgUrl, idx) => (
+                    <img
+                      key={`${imgUrl}-${idx}`}
+                      src={imgUrl}
+                      alt={`${detailScrapeItem.title} ${idx + 1}`}
+                      className="w-16 h-16 rounded-lg object-cover border border-slate-200 dark:border-slate-800 shrink-0 bg-slate-100 dark:bg-slate-900"
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                    />
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] text-slate-500">Harga Pasar</div>
+                  <div className="text-sm font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {formatIDR(detailScrapeItem.price)}
+                  </div>
+                  {detailScrapeItem.priceMax && detailScrapeItem.priceMax > detailScrapeItem.price && (
+                    <div className="text-[11px] text-slate-400 tabular-nums">
+                      s/d {formatIDR(detailScrapeItem.priceMax)}
+                    </div>
+                  )}
+                  {detailScrapeItem.originalPrice && detailScrapeItem.originalPrice > detailScrapeItem.price && (
+                    <div className="text-[10px] text-slate-400 line-through tabular-nums">
+                      {formatIDR(detailScrapeItem.originalPrice)}
+                    </div>
+                  )}
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] text-slate-500">Terjual & Rating</div>
+                  <div className="text-sm font-bold tabular-nums">
+                    {detailScrapeItem.soldCount > 0
+                      ? `${detailScrapeItem.soldCount.toLocaleString('id-ID')} terjual`
+                      : detailScrapeItem.soldText || '-'}
+                  </div>
+                  <div className="text-[11px] text-slate-500 tabular-nums">
+                    {detailScrapeItem.rating ? `★ ${detailScrapeItem.rating}/5` : 'Belum ada rating'}
+                    {detailScrapeItem.reviewCount ? ` (${detailScrapeItem.reviewCount} ulasan)` : ''}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] text-slate-500">Stok, Berat & SKU</div>
+                  <div className="text-sm font-bold tabular-nums">
+                    {detailScrapeItem.stock !== undefined
+                      ? detailScrapeItem.stock === 0
+                        ? 'Stok Habis'
+                        : `Stok ${detailScrapeItem.stock.toLocaleString('id-ID')}`
+                      : 'Stok -'}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {[
+                      detailScrapeItem.weightGrams ? `${detailScrapeItem.weightGrams}g` : '',
+                      detailScrapeItem.brand ? `Brand: ${detailScrapeItem.brand}` : '',
+                      detailScrapeItem.sku ? `SKU: ${detailScrapeItem.sku}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ') || 'Detail standar'}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <div className="text-[11px] text-slate-500">Data Toko Real</div>
+                  {hasRealShop ? (
+                    <>
+                      <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {safeShopUrl ? (
+                          <a
+                            href={safeShopUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-blue-600 dark:text-blue-400 hover:underline"
+                          >
+                            {detailScrapeItem.shopName || `@${detailScrapeItem.shopHandle}`}
+                          </a>
+                        ) : (
+                          detailScrapeItem.shopName || `@${detailScrapeItem.shopHandle}`
+                        )}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {[
+                          detailScrapeItem.shopCity,
+                          detailScrapeItem.shopBadge,
+                          detailScrapeItem.shopRating ? `★${detailScrapeItem.shopRating}` : '',
+                          detailScrapeItem.shopFollowers
+                            ? `${detailScrapeItem.shopFollowers} pengikut`
+                            : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </div>
+                    </>
+                  ) : (
+                    <div className="text-[11px] text-amber-600 dark:text-amber-400 mt-0.5">
+                      Nama toko belum terbaca. Buka halaman detail produk lalu kirim ulang.
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {detailScrapeItem.variantGroups && detailScrapeItem.variantGroups.length > 0 && (
+                <div className="space-y-1.5">
+                  <h4 className="font-semibold text-slate-900 dark:text-slate-100">
+                    Kelompok Opsi Varian
+                  </h4>
+                  <div className="flex flex-wrap gap-2">
+                    {detailScrapeItem.variantGroups.map((grp) => (
+                      <div
+                        key={grp.name}
+                        className="px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+                      >
+                        <span className="font-semibold">{grp.name}:</span>{' '}
+                        <span className="text-slate-500">{grp.options.join(', ')}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1.5">
+                <h4 className="font-semibold text-slate-900 dark:text-slate-100">
+                  Daftar Varian Lengkap ({detailScrapeItem.variants.length})
+                </h4>
+                {detailScrapeItem.variants.length === 0 ? (
+                  <p className="text-slate-500">
+                    Produk ini tidak memiliki pecahan varian atau diambil dari kartu pencarian ringkas.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg max-h-60 overflow-y-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead className="bg-slate-50 dark:bg-slate-900 text-[11px] text-slate-500 sticky top-0">
+                        <tr>
+                          <th className="py-2 px-3 font-medium">Varian</th>
+                          <th className="py-2 px-3 font-medium">SKU</th>
+                          <th className="py-2 px-3 font-medium text-right">Harga</th>
+                          <th className="py-2 px-3 font-medium text-right">Stok</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {detailScrapeItem.variants.map((v, idx) => {
+                          const safeVarImg = sanitizeExternalHttpUrl(v.imageUrl);
+                          return (
+                            <tr key={`${v.name}-${idx}`}>
+                              <td className="py-2 px-3">
+                                <div className="flex items-center gap-2">
+                                  {safeVarImg && (
+                                    <img
+                                      src={safeVarImg}
+                                      alt={v.name}
+                                      className="w-7 h-7 rounded object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                                      referrerPolicy="no-referrer"
+                                    />
+                                  )}
+                                  <div>
+                                    <div className="font-medium text-slate-900 dark:text-slate-100">
+                                      {v.name}
+                                    </div>
+                                    {v.attributes && Object.keys(v.attributes).length > 0 && (
+                                      <div className="text-[10px] text-slate-400">
+                                        {Object.entries(v.attributes)
+                                          .map(([k, val]) => `${k}: ${val}`)
+                                          .join(' · ')}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-2 px-3 font-mono text-[11px] text-slate-500">
+                                {v.sku || '-'}
+                              </td>
+                              <td className="py-2 px-3 text-right tabular-nums">
+                                <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                                  {v.price && v.price > 0 ? formatIDR(v.price) : '-'}
+                                </span>
+                                {v.originalPrice && v.price && v.originalPrice > v.price && (
+                                  <div className="text-[10px] text-slate-400 line-through">
+                                    {formatIDR(v.originalPrice)}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2 px-3 text-right tabular-nums">
+                                {v.stock !== undefined ? (
+                                  v.stock === 0 ? (
+                                    <span className="text-rose-500 font-medium">Habis</span>
+                                  ) : (
+                                    v.stock.toLocaleString('id-ID')
+                                  )
+                                ) : (
+                                  '-'
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {detailScrapeItem.specifications && detailScrapeItem.specifications.length > 0 && (
+                <div className="space-y-1.5">
+                  <h4 className="font-semibold text-slate-900 dark:text-slate-100">
+                    Spesifikasi Produk ({detailScrapeItem.specifications.length})
+                  </h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                    {detailScrapeItem.specifications.map((spec, idx) => (
+                      <div key={`${spec.label}-${idx}`} className="flex items-start gap-2">
+                        <span className="text-slate-500 min-w-[110px] shrink-0">{spec.label}:</span>
+                        <span className="font-medium text-slate-900 dark:text-slate-100">
+                          {spec.value}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {detailScrapeItem.description && (
+                <div className="space-y-1.5">
+                  <h4 className="font-semibold text-slate-900 dark:text-slate-100">
+                    Deskripsi Produk
+                  </h4>
+                  <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 max-h-44 overflow-y-auto whitespace-pre-line text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {detailScrapeItem.description}
+                  </div>
+                </div>
+              )}
+
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {safeProdUrl && (
+                    <a
+                      href={safeProdUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Buka di {detailScrapeItem.channel}
+                    </a>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {perms.canEditProductsAndPricing && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={!isPromotedSupplier && !hasRealShop}
+                        onClick={() => {
+                          const cand = promoteExtensionScrapeToSupplier(detailScrapeItem.id);
+                          if (cand) {
+                            setDetailScrapeItem(null);
+                            setActiveTab('suppliers');
+                          }
+                        }}
+                      >
+                        <Factory className="w-3.5 h-3.5" />
+                        {isPromotedSupplier ? 'Lihat Toko' : '+ Ref. Toko'}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          const res = promoteExtensionScrapeToResearch(detailScrapeItem.id);
+                          if (res) {
+                            setDetailScrapeItem(null);
+                            setDetailResearchId(res.id);
+                            setActiveTab('pipeline');
+                          }
+                        }}
+                      >
+                        <PackagePlus className="w-3.5 h-3.5" />
+                        {isPromotedResearch ? 'Buka di Pipeline' : '+ Masuk Riset'}
+                      </Button>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+      </Modal>
     </div>
   );
 }

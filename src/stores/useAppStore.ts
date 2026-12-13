@@ -163,6 +163,7 @@ interface AppUiState {
   firebaseLastSyncedAt: string | null;
   serverAiAvailable: boolean;
   theme: 'dark' | 'light';
+  uxMode: 'simple' | 'advanced';
   sidebarCollapsed: boolean;
   commandPaletteOpen: boolean;
   quickCreateOrderOpen: boolean;
@@ -203,6 +204,7 @@ interface AppStore extends DropshipStateData, AppUiState {
   setServerAiAvailable: (available: boolean) => void;
   toggleTheme: () => void;
   setTheme: (theme: 'dark' | 'light') => void;
+  setUxMode: (mode: 'simple' | 'advanced') => void;
   toggleSidebar: () => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setQuickCreateOrderOpen: (open: boolean) => void;
@@ -1009,7 +1011,7 @@ const initialData = getInitialData();
 
 export const useAppStore = create<AppStore>((set, get) => ({
   ...initialData,
-  activePage: 'beginner-guide',
+  activePage: 'overview',
   flowchartMode: 'growth',
   selectedSupplierId: null,
   selectedOrderId: null,
@@ -1027,6 +1029,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
   firebaseLastSyncedAt: null,
   serverAiAvailable: false,
   theme: 'dark',
+  uxMode: (() => {
+    if (typeof window === 'undefined') return 'simple';
+    try {
+      const saved = window.localStorage.getItem('dropship_os_ux_mode_v1');
+      return saved === 'advanced' ? 'advanced' : 'simple';
+    } catch {
+      return 'simple';
+    }
+  })(),
   sidebarCollapsed: false,
   commandPaletteOpen: false,
   quickCreateOrderOpen: false,
@@ -1085,6 +1096,25 @@ export const useAppStore = create<AppStore>((set, get) => ({
       document.documentElement.classList.toggle('dark', theme === 'dark');
     }
     set({ theme });
+  },
+
+  setUxMode: (uxMode) => {
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem('dropship_os_ux_mode_v1', uxMode);
+      } catch {
+        // ignore storage errors
+      }
+    }
+    set({ uxMode });
+    get().pushToast({
+      title: uxMode === 'simple' ? 'Mode Simpel Aktif' : 'Mode Lengkap Aktif',
+      description:
+        uxMode === 'simple'
+          ? 'Menu dan tampilan beranda diringkas untuk fokus harian pemula.'
+          : 'Seluruh 23 menu dan analitik lanjutan ditampilkan.',
+      variant: 'info',
+    });
   },
 
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
@@ -7866,18 +7896,39 @@ export const useAppStore = create<AppStore>((set, get) => ({
         `Produk hasil riset kategori ${research.category}.`,
       category: research.category || 'Umum',
       imageCode: skuCode.slice(0, 2).toUpperCase(),
-      variants: [
-        {
-          id: `var-${Date.now()}-1`,
-          sku: `${skuCode}-STD`,
-          name: 'Standar',
-          attributes: 'Varian Utama',
-          sellingPrice: research.targetSellingPrice,
-          supplierCost: purchaseCost,
-          supplierStock: Math.max(25, activeQuote?.moqUnits || 25),
-          minStockAlert: 10,
-        },
-      ],
+      variants:
+        research.variantsDraft && research.variantsDraft.length > 0
+          ? research.variantsDraft.map((v, idx) => {
+              const varPrice = v.price && v.price > 0 ? v.price : research.targetSellingPrice;
+              const varCost =
+                research.targetSellingPrice > 0 && varPrice !== research.targetSellingPrice
+                  ? Math.max(1000, Math.round(purchaseCost * (varPrice / research.targetSellingPrice)))
+                  : purchaseCost;
+              const varSku = v.sku?.trim() || `${skuCode}-V${String(idx + 1).padStart(2, '0')}`;
+              return {
+                id: `var-${Date.now()}-${idx + 1}`,
+                sku: varSku,
+                name: v.name,
+                attributes: v.attributes || v.name,
+                sellingPrice: varPrice,
+                supplierCost: varCost,
+                supplierStock:
+                  v.stock !== undefined ? v.stock : Math.max(25, activeQuote?.moqUnits || 25),
+                minStockAlert: 10,
+              };
+            })
+          : [
+              {
+                id: `var-${Date.now()}-1`,
+                sku: `${skuCode}-STD`,
+                name: 'Standar',
+                attributes: 'Varian Utama',
+                sellingPrice: research.targetSellingPrice,
+                supplierCost: purchaseCost,
+                supplierStock: Math.max(25, activeQuote?.moqUnits || 25),
+                minStockAlert: 10,
+              },
+            ],
       supplierLinks: linkedSupplierId
         ? [
             {
@@ -8204,10 +8255,22 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const scrapeItem = (state.extensionScrapes || []).find((x) => x.id === scrapeId);
     if (!scrapeItem) return null;
 
+    const targetShopName =
+      scrapeItem.shopName || (scrapeItem.shopHandle ? `@${scrapeItem.shopHandle}` : '');
+    if (!targetShopName) {
+      get().pushToast({
+        title: 'Nama Toko Asli Belum Terbaca',
+        description:
+          'Buka halaman detail produk di marketplace lalu pindai ulang dengan ekstensi agar nama toko asli tercatat.',
+        variant: 'warning',
+      });
+      return null;
+    }
+
     const existing = (state.supplierCandidates || []).find(
       (c) =>
         c.businessId === state.activeBusinessId &&
-        c.name.trim().toLowerCase() === scrapeItem.shopName.trim().toLowerCase() &&
+        c.name.trim().toLowerCase() === targetShopName.trim().toLowerCase() &&
         c.city.trim().toLowerCase() === scrapeItem.shopCity.trim().toLowerCase()
     );
     if (existing) {

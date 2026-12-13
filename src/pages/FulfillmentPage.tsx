@@ -175,7 +175,7 @@ export function FulfillmentPage() {
             3. Pesan ke Supplier (PO) &amp; Input Resi
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Hanya pesanan yang lolos tahap Cek Bayar &amp; COD yang siap dibuatkan PO supplier. Setelah supplier mengirim, simpan nomor resinya di sini.
+            Pesanan yang lolos cek bayar siap dibuatkan PO supplier dan dicatat nomor resinya.
           </p>
         </div>
 

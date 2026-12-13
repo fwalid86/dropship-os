@@ -212,3 +212,112 @@ test('parseExtensionScrapeBatch parses JSON string arrays and skips invalid entr
   assert.equal(res.items.length, 1);
   assert.equal(res.skippedCount, 1);
 });
+
+test('generic marketplace shop names are rejected while real shop handles/URLs are preserved', () => {
+  const genericShopee = normalizeExtensionScrapeInput({
+    channel: 'Shopee',
+    title: 'Rak Handuk Tempel Dinding',
+    productUrl: 'https://shopee.co.id/Rak-Handuk-i.998877.665544',
+    price: 49000,
+    shopName: 'Seller Shopee',
+  });
+  assert.ok(genericShopee);
+  assert.equal(genericShopee.shopName, '');
+  assert.equal(genericShopee.shopUrl, 'https://shopee.co.id/shop/998877');
+
+  const tokpedFromUrl = normalizeExtensionScrapeInput({
+    channel: 'Tokopedia',
+    title: 'Rak Bumbu Dapur Besi',
+    productUrl: 'https://www.tokopedia.com/grosirid/rak-bumbu-dapur-besi',
+    price: 88000,
+    shopName: 'Seller Tokopedia',
+  });
+  assert.ok(tokpedFromUrl);
+  assert.equal(tokpedFromUrl.shopName, '');
+  assert.equal(tokpedFromUrl.shopHandle, 'grosirid');
+  assert.equal(tokpedFromUrl.shopUrl, 'https://www.tokopedia.com/grosirid');
+
+  const realShopee = normalizeExtensionScrapeInput({
+    channel: 'Shopee',
+    pageType: 'detail',
+    title: 'Rak Handuk Tempel Dinding',
+    productUrl: 'https://shopee.co.id/Rak-Handuk-i.998877.665544',
+    price: 49000,
+    shopName: 'Grosir Rumah Tangga Jakarta',
+  });
+  assert.ok(realShopee);
+
+  // Merging a later scrape that lacks a real shop name must never wipe out the real shop name
+  const merged = mergeExtensionScrapeQueue([realShopee], [genericShopee]);
+  assert.equal(merged.items[0].shopName, 'Grosir Rumah Tangga Jakarta');
+});
+
+test('rich variant details, stock 0, variantGroups, specifications, and gallery propagate cleanly', () => {
+  const item = normalizeExtensionScrapeInput({
+    channel: 'Lazada',
+    pageType: 'detail',
+    title: 'Blender Portable Mini USB 6 Mata Pisau',
+    productUrl: 'https://www.lazada.co.id/products/blender-portable-i123456-s789.html',
+    price: 69000,
+    brand: 'EcoHome',
+    sku: 'ECO-BLD-06',
+    category: 'Peralatan Dapur',
+    images: [
+      'https://img.lazcdn.com/g/p/a1.jpg',
+      'https://img.lazcdn.com/g/p/a2.jpg',
+    ],
+    variantGroups: [
+      { name: 'Warna', options: ['Pink Pastel', 'Biru Langit'] },
+      { name: 'Paket', options: ['Standar', 'Plus Sedotan'] },
+    ],
+    variants: [
+      {
+        name: 'Pink Pastel, Standar',
+        sku: 'BLD-PNK-STD',
+        attributes: 'Warna: Pink Pastel | Paket: Standar',
+        price: 69000,
+        originalPrice: 99000,
+        stock: 42,
+        imageUrl: 'https://img.lazcdn.com/g/p/pink.jpg',
+      },
+      {
+        name: 'Biru Langit, Plus Sedotan',
+        sku: 'BLD-BLU-PLS',
+        attributes: 'Warna: Biru Langit | Paket: Plus Sedotan',
+        price: 82000,
+        stock: 0,
+      },
+    ],
+    specifications: [
+      { label: 'Kapasitas', value: '380 ml' },
+      { label: 'Daya', value: 'USB Rechargeable 1500mAh' },
+    ],
+    shopName: 'EcoHome Official Store',
+    shopUrl: 'https://www.lazada.co.id/shop/ecohome-official',
+    shopRating: '4.9',
+    shopFollowers: '18.4rb',
+    shopCity: 'Kota Tangerang',
+    shopBadge: 'LazMall',
+  });
+
+  assert.ok(item);
+  assert.equal(item.brand, 'EcoHome');
+  assert.equal(item.sku, 'ECO-BLD-06');
+  assert.equal(item.images?.length, 2);
+  assert.equal(item.variantGroups?.length, 2);
+  assert.equal(item.variants.length, 2);
+  assert.equal(item.variants[0].sku, 'BLD-PNK-STD');
+  assert.equal(item.variants[0].price, 69000);
+  assert.equal(item.variants[0].originalPrice, 99000);
+  assert.equal(item.variants[0].stock, 42);
+  assert.equal(item.variants[1].stock, 0);
+  assert.equal(item.specifications?.length, 2);
+  assert.equal(item.shopHandle, 'ecohome-official');
+  assert.equal(item.shopRating, 4.9);
+
+  const researchInput = convertScrapeItemToResearchInput(item);
+  assert.equal(researchInput.brand, 'EcoHome');
+  assert.equal(researchInput.skuDraft, 'ECO-BLD-06');
+  assert.equal(researchInput.variantsDraft?.length, 2);
+  assert.equal(researchInput.specifications?.length, 2);
+});

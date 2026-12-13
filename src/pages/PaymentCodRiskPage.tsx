@@ -52,6 +52,7 @@ import {
 import { PaymentCodFlowDiagram } from '../components/orders/PaymentCodFlowDiagram';
 import { ProcessVerificationWorkbench } from '../components/orders/ProcessVerificationWorkbench';
 import {
+  Accordion,
   Button,
   EmptyState,
   Modal,
@@ -88,6 +89,7 @@ export function PaymentCodRiskPage() {
   const setQuickCreateOrderOpen = useAppStore((s) => s.setQuickCreateOrderOpen);
   const pushToast = useAppStore((s) => s.pushToast);
   const activeRole = useAppStore((s) => s.activeRole);
+  const uxMode = useAppStore((s) => s.uxMode);
 
   const perms = getRolePermissions(activeRole);
   const [tab, setTab] = useState<PageTab>('queue');
@@ -386,12 +388,12 @@ export function PaymentCodRiskPage() {
             2. Cek Pembayaran &amp; Risiko COD
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Pastikan pembayaran non-COD sudah masuk atau pembeli COD aman sebelum pesanan diteruskan untuk membuat PO ke supplier.
+            Validasi pembayaran transfer atau risiko COD sebelum membuat PO ke supplier.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {perms.canReconcileMutations && (
+          {uxMode === 'advanced' && perms.canReconcileMutations && (
             <Button variant="secondary" size="sm" onClick={() => setActivePage('finance')}>
               <span>Rekonsiliasi Mutasi</span>
             </Button>
@@ -406,8 +408,33 @@ export function PaymentCodRiskPage() {
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+      {/* Ringkasan KPI & Kontrol Otomasi (Ringkas di Mode Simpel) */}
+      <Accordion
+        key={`pay-summary-${uxMode}`}
+        defaultOpen={uxMode === 'advanced'}
+        title="Ringkasan Validasi, Risiko COD & Otomasi"
+        meta={`${metrics.pendingValidationCount} perlu cek · ${metrics.highRiskCodCount} COD risiko tinggi · RTS ${formatPercent(metrics.codRtsRatePercent)}`}
+        action={
+          <Button
+            size="sm"
+            onClick={() =>
+              requestConfirm({
+                title: 'Jalankan Otomasi Validasi Pembayaran',
+                message: `Proses ${plannedAutomationCount} pesanan secara otomatis sesuai aturan pengecekan pembayaran & risiko COD aktif?`,
+                confirmLabel: `Ya, Jalankan (${plannedAutomationCount})`,
+                onConfirm: () => runPaymentAutomationBatch(),
+              })
+            }
+            disabled={plannedAutomationCount === 0}
+          >
+            <Play className="w-3.5 h-3.5" />
+            <span>Jalankan Otomasi ({plannedAutomationCount})</span>
+          </Button>
+        }
+      >
+        <div className="space-y-4">
+          {/* KPI Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
         <Surface className="p-4">
           <div className="text-xs text-slate-500 dark:text-slate-400">
             Menunggu Validasi Bayar
@@ -627,6 +654,8 @@ export function PaymentCodRiskPage() {
           </div>
         )}
       </Surface>
+        </div>
+      </Accordion>
 
       {/* Sub-navigation Segmented Tabs */}
       <div

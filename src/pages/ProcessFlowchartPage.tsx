@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { EndToEndFlowDiagram } from '../components/flowchart/EndToEndFlowDiagram';
 import { GrowthMarketingFlowDiagram } from '../components/flowchart/GrowthMarketingFlowDiagram';
-import { Button, SectionHeader, Surface } from '../components/ui/Primitives';
+import { Accordion, Button, SectionHeader, Surface } from '../components/ui/Primitives';
 import { useAppStore } from '../stores/useAppStore';
 import {
   buildConversationTracePath,
@@ -80,6 +80,7 @@ export function ProcessFlowchartPage() {
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
   const flowchartMode = useAppStore((s) => s.flowchartMode);
   const setFlowchartMode = useAppStore((s) => s.setFlowchartMode);
+  const uxMode = useAppStore((s) => s.uxMode);
 
   const orders = useAppStore((s) => s.orders);
   const conversations = useAppStore((s) => s.conversations);
@@ -496,8 +497,8 @@ export function ProcessFlowchartPage() {
           </h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {flowchartMode === 'growth'
-              ? 'Peta strategi hulu ke hilir sebelum order masuk: validasi produk winning, pencarian supplier tangan pertama, strategi pemasaran, produksi konten, hingga optimasi iklan ROAS positif.'
-              : 'Peta alur operasional lengkap mulai dari pesan WhatsApp pembeli masuk, cek stok supplier, validasi bayar/COD, PO supplier, pelacakan resi, hingga pencatatan laba bersih.'}
+              ? 'Peta strategi mulai dari riset produk, cari supplier, produksi konten, hingga iklan.'
+              : 'Peta alur order mulai dari chat WA masuk, cek bayar/COD, PO supplier, hingga selesai.'}
           </p>
         </div>
 
@@ -575,6 +576,12 @@ export function ProcessFlowchartPage() {
       {flowchartMode === 'growth' ? (
         <>
           {/* 4-Column Live Growth Pipeline Summary Strip */}
+          <Accordion
+            key={`growth-kpi-${uxMode}`}
+            defaultOpen={uxMode === 'advanced'}
+            title="Ringkasan Angka per Fase Pemasaran"
+            meta={`${growthLiveCounts.researchCount} riset · ${growthLiveCounts.verifiedFirstHandCount} supplier · ${growthLiveCounts.activeCampaignCount} iklan aktif`}
+          >
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <Surface className="p-4">
               <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -639,6 +646,7 @@ export function ProcessFlowchartPage() {
               </div>
             </Surface>
           </div>
+          </Accordion>
 
           {/* Main Growth Flowchart Surface */}
           <Surface className="p-4 space-y-4">
@@ -1159,6 +1167,12 @@ export function ProcessFlowchartPage() {
       ) : (
         <>
           {/* 4-Column Live Pipeline Summary Strip */}
+          <Accordion
+            key={`ops-kpi-${uxMode}`}
+            defaultOpen={uxMode === 'advanced'}
+            title="Ringkasan Angka per Fase Operasional"
+            meta={`${liveCounts.activeWaPraOrderCount} chat WA · ${liveCounts.validationStageCount} cek bayar · ${liveCounts.poAndShippingCount} PO & kirim · ${liveCounts.closingCount} selesai`}
+          >
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
             <Surface className="p-4">
               <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -1213,6 +1227,7 @@ export function ProcessFlowchartPage() {
               </div>
             </Surface>
           </div>
+          </Accordion>
 
           {/* Main Flowchart Surface */}
           <Surface className="p-4 space-y-4">

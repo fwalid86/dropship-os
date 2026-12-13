@@ -59,6 +59,36 @@ interface NavGroup {
   items: Array<{ id: NavPage; label: string; icon: React.ComponentType<{ className?: string }> }>;
 }
 
+export const SIMPLE_NAV_GROUPS: NavGroup[] = [
+  {
+    label: 'Mulai',
+    items: [
+      { id: 'overview', label: 'Beranda', icon: LayoutDashboard },
+      { id: 'beginner-guide', label: 'Panduan Pemula', icon: GraduationCap },
+    ],
+  },
+  {
+    label: 'Alur Harian',
+    items: [
+      { id: 'orders', label: '1. Pesanan Masuk', icon: ShoppingCart },
+      { id: 'payment-validation', label: '2. Cek Bayar & COD', icon: ShieldAlert },
+      { id: 'fulfillment', label: '3. Pesan ke Supplier', icon: Truck },
+      { id: 'world', label: '4. Lacak Pengiriman', icon: MapIcon },
+    ],
+  },
+  {
+    label: 'Toko & Keuangan',
+    items: [
+      { id: 'research', label: 'Riset Produk', icon: Compass },
+      { id: 'products', label: 'Produk & Harga', icon: Package },
+      { id: 'suppliers', label: 'Mitra Supplier', icon: Building2 },
+      { id: 'inbox', label: 'Chat Pembeli', icon: MessageSquare },
+      { id: 'finance', label: 'Keuangan', icon: Wallet },
+      { id: 'settings', label: 'Pengaturan', icon: Settings },
+    ],
+  },
+];
+
 export const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Mulai Hari Ini',
@@ -148,6 +178,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const theme = useAppStore((s) => s.theme);
   const toggleTheme = useAppStore((s) => s.toggleTheme);
+  const uxMode = useAppStore((s) => s.uxMode);
+  const setUxMode = useAppStore((s) => s.setUxMode);
   const businesses = useAppStore((s) => s.businesses);
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
   const setActiveBusinessId = useAppStore((s) => s.setActiveBusinessId);
@@ -170,6 +202,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [notifOpen, setNotifOpen] = useState(false);
   const [bizMenuOpen, setBizMenuOpen] = useState(false);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+
+  const visibleNavGroups = uxMode === 'simple' ? SIMPLE_NAV_GROUPS : NAV_GROUPS;
 
   const perms = getRolePermissions(activeRole);
   const activeBiz = businesses.find((b) => b.id === activeBusinessId) || businesses[0];
@@ -249,7 +283,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Navigation Groups */}
         <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-5">
-          {NAV_GROUPS.map((group) => (
+          {visibleNavGroups.map((group) => (
             <div key={group.label}>
               {!sidebarCollapsed && (
                 <div className="px-2.5 pb-1.5 text-[11px] font-medium tracking-wide text-slate-400 dark:text-slate-500">
@@ -298,8 +332,52 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           ))}
         </nav>
 
-        {/* Bottom Collapse Toggle */}
-        <div className="p-3 border-t border-slate-200 dark:border-slate-800 shrink-0">
+        {/* UX Mode Toggle (Simpel / Lengkap) & Collapse */}
+        <div className="p-3 border-t border-slate-200 dark:border-slate-800 shrink-0 space-y-2">
+          {!sidebarCollapsed ? (
+            <div className="space-y-1">
+              <div
+                role="group"
+                aria-label="Mode tampilan menu"
+                className="grid grid-cols-2 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
+              >
+                <button
+                  type="button"
+                  onClick={() => setUxMode('simple')}
+                  data-testid="ux-mode-simple"
+                  className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    uxMode === 'simple'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Simpel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUxMode('advanced')}
+                  data-testid="ux-mode-advanced"
+                  className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                    uxMode === 'advanced'
+                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Lengkap
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setUxMode(uxMode === 'simple' ? 'advanced' : 'simple')}
+              title={uxMode === 'simple' ? 'Mode Simpel (klik untuk Lengkap)' : 'Mode Lengkap (klik untuk Simpel)'}
+              className="hidden lg:flex w-full items-center justify-center py-1.5 rounded-lg text-[11px] font-mono font-semibold text-blue-600 dark:text-blue-400 bg-blue-600/10 hover:bg-blue-600/15 cursor-pointer"
+            >
+              {uxMode === 'simple' ? 'SMP' : 'LKP'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={toggleSidebar}
@@ -411,61 +489,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          {/* Right: Role Switcher, Cloud Status, Search, Quick Action, Theme, Notifications, Profile */}
+          {/* Right: Search, Quick Action, Theme, Notifications, Profile */}
           <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-            <select
-              value={activeRole}
-              onChange={(e) => {
-                const nextRole = e.target.value as TeamRole;
-                if (nextRole === activeRole) return;
-                requestConfirm({
-                  title: `Ubah Peran ke ${nextRole}?`,
-                  message: `Hak akses antarmuka dan otorisasi tindakan akan berubah mengikuti peran ${nextRole}.`,
-                  confirmLabel: 'Ya, Ubah Peran',
-                  onConfirm: () => switchActiveRole(nextRole),
-                });
-              }}
-              aria-label="Peran operator aktif"
-              data-testid="topbar-role-select"
-              className="hidden xl:block px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
-            >
-              {ROLE_OPTIONS.map((role) => (
-                <option key={role} value={role}>
-                  Peran: {role}
-                </option>
-              ))}
-            </select>
-
-            <button
-              type="button"
-              onClick={() => handleNavClick('settings')}
-              title={
-                firebaseUserInfo
-                  ? `Cloud Sync (${firebaseSyncStatus}): ${firebaseUserInfo.email}`
-                  : 'Mode Lokal Browser (Masuk Google di Pengaturan untuk Sync Cloud)'
-              }
-              aria-label="Status sinkronisasi cloud"
-              className="hidden md:inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
-            >
-              <Cloud
-                className={`w-3.5 h-3.5 ${
-                  firebaseSyncStatus === 'SYNCED'
-                    ? 'text-emerald-500'
-                    : firebaseSyncStatus === 'SYNCING'
-                      ? 'text-blue-500'
-                      : firebaseSyncStatus === 'ERROR'
-                        ? 'text-red-500'
-                        : 'text-slate-400'
-                }`}
-              />
-              <span className="hidden 2xl:inline">
-                {firebaseSyncStatus === 'SYNCED'
-                  ? 'Cloud'
-                  : firebaseSyncStatus === 'SYNCING'
-                    ? 'Sync...'
-                    : 'Lokal'}
-              </span>
-            </button>
 
             <button
               type="button"
@@ -578,46 +603,123 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 <ChevronDown className="w-3.5 h-3.5 text-slate-400 hidden sm:block" />
               </button>
               {profileMenuOpen && (
-                <div className="absolute right-0 mt-1.5 w-56 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-1.5 z-50">
-                  <div className="px-2.5 py-2 border-b border-slate-100 dark:border-slate-800 mb-1 space-y-0.5">
-                    <div className="text-xs font-semibold">
-                      {firebaseUserInfo?.displayName || activeOperatorName || player.ownerName}
+                <>
+                  <div
+                    className="fixed inset-0 z-40"
+                    onClick={() => setProfileMenuOpen(false)}
+                    aria-hidden="true"
+                  />
+                  <div className="absolute right-0 mt-1.5 w-64 bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-2 z-50 space-y-1.5">
+                    <div className="px-2 py-1.5 border-b border-slate-100 dark:border-slate-800 space-y-0.5">
+                      <div className="text-xs font-semibold truncate">
+                        {firebaseUserInfo?.displayName || activeOperatorName || player.ownerName}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {activeRole} · Lv {levelInfo.level}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-400">
-                      Peran: {activeRole} · Lv {levelInfo.level}
+
+                    {/* Cloud Sync & Role controls moved out of topbar */}
+                    <div className="px-2 py-1.5 space-y-2 border-b border-slate-100 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActivePage('settings');
+                          setProfileMenuOpen(false);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 text-left text-[11px] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <Cloud
+                            className={`w-3.5 h-3.5 ${
+                              firebaseSyncStatus === 'SYNCED'
+                                ? 'text-emerald-500'
+                                : firebaseSyncStatus === 'SYNCING'
+                                  ? 'text-blue-500'
+                                  : firebaseSyncStatus === 'ERROR'
+                                    ? 'text-red-500'
+                                    : 'text-slate-400'
+                            }`}
+                          />
+                          <span>
+                            {firebaseSyncStatus === 'SYNCED'
+                              ? 'Cloud Tersinkron'
+                              : firebaseSyncStatus === 'SYNCING'
+                                ? 'Menyinkronkan...'
+                                : 'Penyimpanan Lokal'}
+                          </span>
+                        </span>
+                        <span className="text-blue-600 dark:text-blue-400 font-medium">Atur</span>
+                      </button>
+
+                      <div>
+                        <label
+                          htmlFor="profile-role-select"
+                          className="block text-[10px] text-slate-400 mb-1"
+                        >
+                          Peran Operator Aktif
+                        </label>
+                        <select
+                          id="profile-role-select"
+                          value={activeRole}
+                          onChange={(e) => {
+                            const nextRole = e.target.value as TeamRole;
+                            if (nextRole === activeRole) return;
+                            setProfileMenuOpen(false);
+                            requestConfirm({
+                              title: `Ubah Peran ke ${nextRole}?`,
+                              message: `Hak akses antarmuka dan otorisasi tindakan akan berubah mengikuti peran ${nextRole}.`,
+                              confirmLabel: 'Ya, Ubah Peran',
+                              onConfirm: () => switchActiveRole(nextRole),
+                            });
+                          }}
+                          aria-label="Peran operator aktif"
+                          data-testid="topbar-role-select"
+                          className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                        >
+                          {ROLE_OPTIONS.map((role) => (
+                            <option key={role} value={role}>
+                              {role}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="space-y-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActivePage('achievements');
+                          setProfileMenuOpen(false);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Profil & Pencapaian
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActivePage('world');
+                          setProfileMenuOpen(false);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Lacak Pengiriman
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActivePage('settings');
+                          setProfileMenuOpen(false);
+                        }}
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Pengaturan Bisnis
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActivePage('achievements');
-                      setProfileMenuOpen(false);
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    Profil & Pencapaian
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActivePage('world');
-                      setProfileMenuOpen(false);
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    Lacak Pengiriman
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActivePage('settings');
-                      setProfileMenuOpen(false);
-                    }}
-                    className="w-full text-left px-2.5 py-1.5 rounded-lg text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    Pengaturan Bisnis
-                  </button>
-                </div>
+                </>
               )}
             </div>
           </div>

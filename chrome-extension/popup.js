@@ -47,6 +47,21 @@
   let scannedItems = [];
   let selectedIndices = new Set();
   let currentContext = null;
+  let activeTabId = null;
+
+  function formatRupiah(num) {
+    const n = Number(num);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    return `Rp ${Math.round(n).toLocaleString('id-ID')}`;
+  }
+
+  function formatStockLabel(stock) {
+    if (stock === undefined || stock === null || stock === '') return '';
+    const num = Number(stock);
+    if (!Number.isFinite(num)) return String(stock);
+    if (num === 0) return 'Habis';
+    return `Stok ${num.toLocaleString('id-ID')}`;
+  }
 
   function setStatus(text, kind = '') {
     elStatusBanner.textContent = text;
@@ -79,14 +94,18 @@
     });
   }
 
-  function createDetailCell(label, value) {
+  function createDetailCell(label, valueNodeOrText) {
     const cell = document.createElement('div');
     const l = document.createElement('div');
     l.className = 'detail-cell-label';
     l.textContent = label;
     const v = document.createElement('div');
     v.className = 'detail-cell-val tabular';
-    v.textContent = value;
+    if (typeof valueNodeOrText === 'string') {
+      v.textContent = valueNodeOrText;
+    } else if (valueNodeOrText) {
+      v.appendChild(valueNodeOrText);
+    }
     cell.appendChild(l);
     cell.appendChild(v);
     return cell;
@@ -99,6 +118,7 @@
       'Halaman Detail',
       item.shopCity || 'Indonesia',
       item.shopBadge || '',
+      item.brand ? `Brand: ${item.brand}` : '',
     ]
       .filter(Boolean)
       .join(' · ');
@@ -107,25 +127,90 @@
     elDetailPrice.textContent = item.price || 'Rp 0';
     elDetailOrigPrice.textContent = item.originalPrice || '';
 
+    let shopNodeOrText = item.shopName || (item.shopHandle ? `@${item.shopHandle}` : 'Belum terbaca');
+    if (item.shopUrl && /^https?:\/\//i.test(item.shopUrl) && (item.shopName || item.shopHandle)) {
+      const link = document.createElement('a');
+      link.className = 'detail-shop-link';
+      link.href = item.shopUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = item.shopName || `@${item.shopHandle}`;
+      shopNodeOrText = link;
+    }
+
+    const stockStr = formatStockLabel(item.stock);
+    const ratingExtra = item.shopRating ? ` · Toko ★${item.shopRating}` : '';
+
     elDetailGrid.replaceChildren(
       createDetailCell('Terjual', item.soldText || 'Belum terbaca'),
       createDetailCell(
         'Rating',
-        item.rating ? `${item.rating}/5${item.reviewCount ? ` (${item.reviewCount})` : ''}` : '-'
+        item.rating
+          ? `${item.rating}/5${item.reviewCount ? ` (${item.reviewCount})` : ''}${ratingExtra}`
+          : '-'
       ),
-      createDetailCell('Toko', item.shopName || '-'),
-      createDetailCell('Berat / Stok', [item.weightText || '-', item.stock ? `Stok ${item.stock}` : ''].filter(Boolean).join(' · '))
+      createDetailCell('Toko Real', shopNodeOrText),
+      createDetailCell(
+        'Berat / Stok',
+        [item.weightText || '-', stockStr].filter(Boolean).join(' · ')
+      )
     );
 
-    const variantNames = Array.isArray(item.variants)
-      ? item.variants.map((v) => v.name).filter(Boolean)
-      : [];
-    elDetailVariants.textContent =
-      variantNames.length > 0
-        ? `Varian (${variantNames.length}): ${variantNames.slice(0, 6).join(', ')}`
-        : item.description
-          ? `Deskripsi: ${item.description.slice(0, 140)}...`
-          : 'Siap dikirim ke Inbox Riset Dropship OS.';
+    elDetailVariants.replaceChildren();
+    const variants = Array.isArray(item.variants) ? item.variants.filter((v) => v && v.name) : [];
+    const specs = Array.isArray(item.specifications) ? item.specifications : [];
+    const imagesCount = Array.isArray(item.images) ? item.images.length : item.imageUrl ? 1 : 0;
+
+    if (variants.length > 0) {
+      const header = document.createElement('div');
+      header.textContent = `Varian (${variants.length}) · ${imagesCount} foto · ${specs.length} spesifikasi`;
+      elDetailVariants.appendChild(header);
+
+      const list = document.createElement('div');
+      list.className = 'detail-variants-list';
+      variants.slice(0, 12).forEach((v) => {
+        const row = document.createElement('div');
+        row.className = 'detail-variant-row';
+
+        const nameEl = document.createElement('span');
+        nameEl.className = 'detail-variant-name';
+        nameEl.textContent = v.sku ? `${v.name} [${v.sku}]` : v.name;
+
+        const metaParts = [];
+        if (v.price > 0) metaParts.push(formatRupiah(v.price));
+        const st = formatStockLabel(v.stock);
+        if (st) metaParts.push(st);
+
+        const metaEl = document.createElement('span');
+        metaEl.className = 'detail-variant-meta tabular';
+        metaEl.textContent = metaParts.join(' · ') || 'Varian';
+
+        row.appendChild(nameEl);
+        row.appendChild(metaEl);
+        list.appendChild(row);
+      });
+      elDetailVariants.appendChild(list);
+    } else if (item.description) {
+      const desc = document.createElement('div');
+      desc.textContent = `Deskripsi: ${item.description.slice(0, 140)}...`;
+      elDetailVariants.appendChild(desc);
+    } else {
+      const ready = document.createElement('div');
+      ready.textContent = 'Siap dikirim ke Inbox Riset Dropship OS.';
+      elDetailVariants.appendChild(ready);
+    }
+
+    if (specs.length > 0) {
+      const specDiv = document.createElement('div');
+      specDiv.className = 'detail-specs-preview';
+      specDiv.textContent =
+        'Spek: ' +
+        specs
+          .slice(0, 4)
+          .map((s) => `${s.label}: ${s.value}`)
+          .join(' · ');
+      elDetailVariants.appendChild(specDiv);
+    }
   }
 
   function renderSearchList() {
@@ -140,7 +225,8 @@
         return (
           (item.title || '').toLowerCase().includes(q) ||
           (item.shopCity || '').toLowerCase().includes(q) ||
-          (item.shopName || '').toLowerCase().includes(q)
+          (item.shopName || '').toLowerCase().includes(q) ||
+          (item.shopHandle || '').toLowerCase().includes(q)
         );
       });
 
@@ -170,13 +256,18 @@
         titleEl.className = 'search-row-title';
         titleEl.textContent = item.title;
 
+        const shopDisplay = item.shopName || (item.shopHandle ? `@${item.shopHandle}` : '');
+        const variantCount = Array.isArray(item.variants) ? item.variants.length : 0;
+
         const metaEl = document.createElement('div');
         metaEl.className = 'search-row-meta tabular';
         metaEl.textContent = [
           item.price,
           item.soldText || '',
+          shopDisplay,
           item.shopCity || '',
           item.shopBadge || '',
+          variantCount > 0 ? `${variantCount} varian` : '',
         ]
           .filter(Boolean)
           .join(' · ');
@@ -207,12 +298,42 @@
     elBtnSendSelected.disabled = selectedIndices.size === 0;
   }
 
-  function sendItems(items, triggerBtn = null) {
+  function enrichItemsBeforeSend(items) {
+    return new Promise((resolve) => {
+      const needsEnrich =
+        activeTabId &&
+        currentContext &&
+        currentContext.pageType === 'search' &&
+        items.some((it) => !it.shopName || !it.variants || it.variants.length === 0);
+
+      if (!needsEnrich) {
+        resolve(items);
+        return;
+      }
+
+      setStatus(`Mengambil detail varian & nama toko (${items.length} produk)...`);
+      chrome.tabs.sendMessage(activeTabId, { type: 'DSO_ENRICH_ITEMS', items }, (resp) => {
+        if (chrome.runtime.lastError || !resp || !Array.isArray(resp.items)) {
+          resolve(items);
+          return;
+        }
+        // Sync enriched items back into scannedItems so UI updates
+        const byUrl = new Map(resp.items.map((it) => [it.productUrl, it]));
+        scannedItems = scannedItems.map((oldItem) => byUrl.get(oldItem.productUrl) || oldItem);
+        renderSearchList();
+        resolve(resp.items);
+      });
+    });
+  }
+
+  async function sendItems(items, triggerBtn = null) {
     if (!items || items.length === 0) return;
     if (triggerBtn) triggerBtn.disabled = true;
-    setStatus(`Mengirim ${items.length} produk ke Dropship OS...`);
 
-    chrome.runtime.sendMessage({ type: 'DSO_SAVE_SCRAPES', items }, (resp) => {
+    const payloadItems = await enrichItemsBeforeSend(items);
+    setStatus(`Mengirim ${payloadItems.length} produk ke Dropship OS...`);
+
+    chrome.runtime.sendMessage({ type: 'DSO_SAVE_SCRAPES', items: payloadItems }, (resp) => {
       if (triggerBtn) triggerBtn.disabled = false;
       refreshLocalQueueCount();
 
@@ -233,12 +354,14 @@
 
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab || !tab.id) {
+      activeTabId = null;
       elSubtitle.textContent = 'Tab tidak terdeteksi';
       showOnlyView(elStateUnsupported);
       setStatus('Buka salah satu marketplace yang didukung.');
       return;
     }
 
+    activeTabId = tab.id;
     chrome.tabs.sendMessage(tab.id, { type: 'DSO_SCAN_PAGE' }, (resp) => {
       if (chrome.runtime.lastError || !resp || !resp.supported) {
         elSubtitle.textContent = 'Bukan halaman marketplace';

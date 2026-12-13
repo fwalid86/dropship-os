@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { useAppStore } from '../stores/useAppStore';
 import { requestConfirm } from '../stores/useConfirmStore';
-import { DropshipStateData } from '../types/domain';
+import { DropshipStateData, TeamRole } from '../types/domain';
 import { DEFAULT_COMMUNICATION_CONFIG } from '../utils/communicationTemplates';
 import { validateAndParseBackupJson } from '../utils/backupSchema';
 import { getRolePermissions } from '../utils/rbac';
@@ -21,18 +21,29 @@ import { POSTGRES_SCHEMA_BLUEPRINT, repository } from '../services/repository';
 import { signInWithGooglePopup, signOutFirebase } from '../lib/firebase';
 import { Button, ConfirmDialog, SectionHeader, Surface } from '../components/ui/Primitives';
 
+const SETTINGS_ROLE_OPTIONS: TeamRole[] = [
+  'Owner',
+  'Finance Officer',
+  'Operations Lead',
+  'CS & Order Admin',
+  'Marketing Specialist',
+];
+
 export function SettingsPage() {
   const activeBusinessId = useAppStore((s) => s.activeBusinessId);
   const businesses = useAppStore((s) => s.businesses);
   const orders = useAppStore((s) => s.orders);
   const products = useAppStore((s) => s.products);
   const theme = useAppStore((s) => s.theme);
+  const uxMode = useAppStore((s) => s.uxMode);
   const activeRole = useAppStore((s) => s.activeRole);
+  const switchActiveRole = useAppStore((s) => s.switchActiveRole);
   const firebaseUserInfo = useAppStore((s) => s.firebaseUserInfo);
   const firebaseWorkspaceId = useAppStore((s) => s.firebaseWorkspaceId);
   const firebaseSyncStatus = useAppStore((s) => s.firebaseSyncStatus);
   const firebaseLastSyncedAt = useAppStore((s) => s.firebaseLastSyncedAt);
   const setTheme = useAppStore((s) => s.setTheme);
+  const setUxMode = useAppStore((s) => s.setUxMode);
   const setActiveBusinessId = useAppStore((s) => s.setActiveBusinessId);
   const setCreateBusinessOpen = useAppStore((s) => s.setCreateBusinessOpen);
   const setActivePage = useAppStore((s) => s.setActivePage);
@@ -357,10 +368,30 @@ export function SettingsPage() {
           </form>
         </Surface>
 
-        {/* Appearance */}
+        {/* Appearance, UX Mode & Role */}
         <Surface className="p-4 space-y-4 text-xs">
-          <SectionHeader title="Tampilan Antarmuka" />
+          <SectionHeader title="Tampilan &amp; Peran Operator" />
           <div className="space-y-2">
+            <div className="font-medium">Mode Tampilan Menu</div>
+            <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant={uxMode === 'simple' ? 'primary' : 'secondary'}
+                onClick={() => setUxMode('simple')}
+              >
+                Mode Simpel (Pemula)
+              </Button>
+              <Button
+                size="sm"
+                variant={uxMode === 'advanced' ? 'primary' : 'secondary'}
+                onClick={() => setUxMode('advanced')}
+              >
+                Mode Lengkap (23 Modul)
+              </Button>
+            </div>
+          </div>
+
+          <div className="space-y-2 pt-3 border-t border-slate-100 dark:border-slate-800">
             <div className="font-medium">Tema Antarmuka</div>
             <div className="flex gap-2">
               <Button
@@ -380,12 +411,33 @@ export function SettingsPage() {
             </div>
           </div>
 
-          <div className="space-y-1.5 pt-3 border-t border-slate-100 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-            <div className="font-medium text-slate-700 dark:text-slate-200">
-              Urutan Operasional Harian Toko
-            </div>
-            <p className="leading-relaxed">
-              1. Pesanan Masuk → 2. Cek Bayar &amp; COD → 3. Pesan ke Supplier (PO) &amp; Input Resi → 4. Lacak Pengiriman hingga selesai.
+          <div className="space-y-1.5 pt-3 border-t border-slate-100 dark:border-slate-800">
+            <label htmlFor="settings-role-select" className="block font-medium">
+              Peran Operator Aktif
+            </label>
+            <select
+              id="settings-role-select"
+              value={activeRole}
+              onChange={(e) => {
+                const nextRole = e.target.value as TeamRole;
+                if (nextRole === activeRole) return;
+                requestConfirm({
+                  title: `Ubah Peran ke ${nextRole}?`,
+                  message: `Hak akses antarmuka dan otorisasi tindakan akan berubah mengikuti peran ${nextRole}.`,
+                  confirmLabel: 'Ya, Ubah Peran',
+                  onConfirm: () => switchActiveRole(nextRole),
+                });
+              }}
+              className="w-full px-3 py-2 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs"
+            >
+              {SETTINGS_ROLE_OPTIONS.map((role) => (
+                <option key={role} value={role}>
+                  {role}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-slate-400">
+              Untuk dropshipper solo, gunakan peran Owner agar semua akses terbuka.
             </p>
           </div>
         </Surface>

@@ -1296,6 +1296,7 @@ export interface ProductResearchItem {
   name: string;
   skuDraft: string;
   category: string;
+  brand?: string;
   stage: ProductResearchStage;
   targetChannel: ChannelType;
   referenceUrl?: string;
@@ -1312,6 +1313,8 @@ export interface ProductResearchItem {
   estimatedCodRtsPercent: number;
   supplierQuotes: ResearchSupplierQuote[];
   selectedQuoteId?: string;
+  variantsDraft?: ExtensionScrapeVariant[];
+  specifications?: Array<{ label: string; value: string }>;
   competitorReviewNotes: string;
   notes: string;
   aiAnalysis?: ProductResearchAiAnalysis;
@@ -1333,8 +1336,22 @@ export type ExtensionScrapeStatus = 'NEW' | 'PROMOTED_RESEARCH' | 'DISMISSED';
 
 export interface ExtensionScrapeVariant {
   name: string;
+  sku?: string;
+  attributes?: string;
   price?: number;
+  originalPrice?: number;
   stock?: number;
+  imageUrl?: string;
+}
+
+export interface ExtensionScrapeVariantGroup {
+  name: string;
+  options: string[];
+}
+
+export interface ExtensionScrapeSpecification {
+  label: string;
+  value: string;
 }
 
 export interface ExtensionScrapeItem {
@@ -1346,7 +1363,10 @@ export interface ExtensionScrapeItem {
   title: string;
   productUrl: string;
   imageUrl?: string;
+  images?: string[];
   category?: string;
+  brand?: string;
+  sku?: string;
   price: number;
   originalPrice?: number;
   priceMin?: number;
@@ -1359,12 +1379,17 @@ export interface ExtensionScrapeItem {
   stock?: number;
   weightGrams?: number;
   variants: ExtensionScrapeVariant[];
+  variantGroups?: ExtensionScrapeVariantGroup[];
+  specifications?: ExtensionScrapeSpecification[];
   description?: string;
   reviewHighlights?: string;
   shopName: string;
+  shopHandle?: string;
   shopBadge?: string;
   shopCity: string;
   shopUrl?: string;
+  shopRating?: number;
+  shopFollowers?: string;
   scrapedAt: string;
   updatedAt: string;
   sourceTransport: 'API' | 'TAB_BRIDGE' | 'JSON_IMPORT';
